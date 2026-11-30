@@ -165,7 +165,9 @@ internal sealed partial class ShuanglingDesktop
 
     private void UpdateMood(long now)
     {
+        string socialMood = socialEmotion.Label(DateTime.UtcNow);
         string mood = lifeSleeping ? "熟睡" : CompanionQuiet || state == Work ? "专注安静" :
+            socialMood != null ? socialMood :
             now < lifeHappyUntil || state == Wave || state == Jump ? "开心" :
             state == Sulk ? "闹别扭" :
             now < lifeGlanceUntil || state == Inspect ? "好奇" :
@@ -255,6 +257,8 @@ internal sealed partial class ShuanglingDesktop
             else if (taskbarSitting) pose = seatedSprite;
             else if (now >= lifeGlanceAt && now < lifeGlanceUntil && !CompanionQuiet)
                 pose = sprites[9 + lifeGlanceDirection / 8, lifeGlanceDirection % 8];
+            else if (socialEmotion.At(DateTime.UtcNow) == "sleepy" && !CompanionQuiet && lifeSprites.Length == 4 && now % 5400 < 850)
+                pose = lifeSprites[1];
         }
         if (pose == null) return false;
         if (picture.Source != pose) picture.Source = pose;

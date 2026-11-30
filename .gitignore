@@ -7,3 +7,7 @@ desktop-pet.*
 *.user
 bin/
 obj/
+personality.json
+personality.json.pending
+personality.log
+personality.log.old

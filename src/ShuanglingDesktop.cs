@@ -37,6 +37,7 @@ internal sealed partial class ShuanglingDesktop : Window
     private const int RoamStartDelay = 3800;
     private static readonly int[] RoamPlayReactions = { Wave, AskForAttention };
     private const int WindowPoll = 350;
+    private const int GripPoll = 52;
     private const int PeekMotionDelay = 120;
     private const int PeekMotionDuration = 260;
     private const int PeekEmergenceDuration = 840;
@@ -102,6 +103,9 @@ internal sealed partial class ShuanglingDesktop : Window
     private long nextWindowCheck, nextPeekPlay, peekReturnAt, peekPopStarted, peekIdleStarted, repositionAfter;
     private double peekReveal, peekStartReveal;
     private IntPtr peekOwner;
+    private IntPtr thrownFromWindow;
+    private ScreenRect lastGripCover;
+    private long lastGripSample, lastGripMovement, thrownUntil;
     private int peekWidth, peekHeight;
     private PeekPlacement peek;
 
@@ -128,8 +132,7 @@ internal sealed partial class ShuanglingDesktop : Window
         sprites = ReadSprites();
         wallSprites = ReadWallSprites();
         Title = "大肥龙桌宠";
-        Width = 144;
-        Height = 156;
+        LoadPetSize();
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true;
@@ -178,9 +181,14 @@ internal sealed partial class ShuanglingDesktop : Window
         menu.Items.Add(fullScreenMenu);
         freeRoamMenu.Click += delegate { SetFreeRoam(freeRoamMenu.IsChecked); };
         menu.Items.Add(freeRoamMenu);
+        AddPetSizeMenu(menu);
         AddCompanionMenu(menu);
         AddRecycleMenu(menu);
         AddLifeMenu(menu);
+        InitializePersonality(menu);
+        proactiveSwitch.IsChecked = identities.Data.Proactive;
+        proactiveSwitch.Click += delegate { SetProactive(proactiveSwitch.IsChecked); };
+        menu.Items.Add(proactiveSwitch);
         SyncRoamMenus();
         SyncTopmostMenus();
         ApplyTopmost();
@@ -211,6 +219,8 @@ internal sealed partial class ShuanglingDesktop : Window
         ConnectRecycleDrop();
         Closed += delegate {
             timer.Stop();
+            if (socialRequest != null) socialRequest.Cancel();
+            if (personalityWindow != null) personalityWindow.Close();
             CloseCompanion();
             if (trayIcon != null)
             {
@@ -368,6 +378,7 @@ internal sealed partial class ShuanglingDesktop : Window
         PositionSpeechBubble();
         if (DrawRecyclePose(now)) { if (lifeSleeping) InterruptLifestyle(); return; }
         UpdateWindowBehavior(now);
+        PersonalityTick(now);
         if (peekApproaching && !pressed && !picture.ContextMenu.IsOpen) AdvancePeekApproach(now);
         if (peekGliding && !pressed && !picture.ContextMenu.IsOpen) AdvancePeekPop(now);
         UpdatePeekVisual(now);
@@ -710,7 +721,9 @@ internal sealed partial class ShuanglingDesktop : Window
         menu.Items.Add(trayAlwaysOnTopMenu);
         menu.Items.Add(trayFullScreenMenu);
         menu.Items.Add(trayFreeRoamMenu);
+        AddPetSizeTray(menu);
         menu.Items.Add("学习与陪伴", null, delegate { OpenCompanion(0); });
+        menu.Items.Add("人格与主动对话", null, delegate { OpenPersonality(); });
         menu.Items.Add("坐到任务栏", null, delegate { SitOnTaskbar(true); });
         menu.Items.Add("分析剪贴板", null, delegate { AnalyzeClipboard(); });
         menu.Items.Add("退出大肥龙", null, delegate { Close(); });
@@ -793,7 +806,7 @@ internal sealed partial class ShuanglingDesktop : Window
     private void UpdateWindowBehavior(long now)
     {
         if (handle == IntPtr.Zero || now < nextWindowCheck) return;
-        nextWindowCheck = now + WindowPoll;
+        nextWindowCheck = now + (hasPeek ? GripPoll : WindowPoll);
         TrackForeground(GetForegroundWindow(), now);
     }
 
@@ -818,6 +831,34 @@ internal sealed partial class ShuanglingDesktop : Window
         if (UpdateSeat()) return;
         if (alwaysOnTop || peekLeaving) return;
         if (pressed || state != Idle || picture.ContextMenu.IsOpen || now < repositionAfter) return;
+        if (owner == thrownFromWindow && now < thrownUntil) return;
+
+        bool hanging = hasPeek && owner == peekOwner && !peekApproaching && !peekPopped;
+        if (hasPeek && owner == peekOwner && hasForeground && !foregroundFullScreen)
+        {
+            int dx = foreground.Left - lastGripCover.Left;
+            int dy = foreground.Top - lastGripCover.Top;
+            long interval = now - lastGripSample;
+            if (hanging && lastGripSample != 0 && interval > 0)
+            {
+                bool sameSize = Math.Abs((foreground.Right - foreground.Left) - (lastGripCover.Right - lastGripCover.Left)) < 8 &&
+                    Math.Abs((foreground.Bottom - foreground.Top) - (lastGripCover.Bottom - lastGripCover.Top)) < 8;
+                if (sameSize && IsFastGripMotion(dx, dy, interval))
+                {
+                    ThrowFromGrip(owner, current, screen.WorkArea, now);
+                    return;
+                }
+                if (dx != 0 || dy != 0 || !foreground.Equals(lastGripCover))
+                {
+                    lastGripMovement = now;
+                    anchor.Left += dx; anchor.Right += dx; anchor.Top += dy; anchor.Bottom += dy;
+                    IntPtr movedMonitor = MonitorFromRect(ref anchor, 2);
+                    if (movedMonitor != monitor) GetMonitorInfo(movedMonitor, ref screen);
+                }
+            }
+            lastGripCover = foreground;
+            lastGripSample = now;
+        }
 
         int overlap = hasForeground ? OverlapArea(anchor, foreground) : 0;
         int required = hasPeek && owner == peekOwner ? 1 : (anchor.Right - anchor.Left) * (anchor.Bottom - anchor.Top) / 6;
@@ -836,17 +877,25 @@ internal sealed partial class ShuanglingDesktop : Window
         }
 
         PeekPlacement candidate;
-        if (!TryFindPeek(anchor, foreground, screen.WorkArea, out candidate))
+        if (!TryFindPeek(anchor, foreground, screen.WorkArea, hanging ? (WallEdge?)peek.Edge : null, out candidate))
         {
             PositionPet(owner, current.Left, current.Top);
             ClearPeek();
             return;
         }
 
-        if (!hasPeek || peekOwner != owner || !peek.Equals(candidate))
+        if (hanging && !peek.Equals(candidate))
+        {
+            peek = candidate;
+            PositionPet(owner, peek.X, peek.Y);
+        }
+        else if (!hasPeek || peekOwner != owner || !peek.Equals(candidate))
         {
             peek = candidate;
             peekOwner = owner;
+            lastGripCover = foreground;
+            lastGripSample = now;
+            lastGripMovement = now;
             peekWidth = current.Right - current.Left;
             peekHeight = current.Bottom - current.Top;
             hasPeek = true;
@@ -863,11 +912,31 @@ internal sealed partial class ShuanglingDesktop : Window
             StartPeekMotion(now);
             Play(Jump);
         }
-        else if (!peekApproaching && !peekPopped && peek.CanPop && now >= nextPeekPlay && !picture.IsMouseOver && !CompanionQuiet)
+        else if (!peekApproaching && !peekPopped && peek.CanPop && now >= nextPeekPlay && now - lastGripMovement >= 650 && !picture.IsMouseOver && !CompanionQuiet)
         {
             BeginPeekPlay(now, true);
             nextPeekPlay = now + random.Next(26000, 42001);
         }
+    }
+
+    private static bool IsFastGripMotion(int dx, int dy, long milliseconds)
+    {
+        if (milliseconds <= 0 || milliseconds > 420) return false;
+        double distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
+        return distance >= 24 && distance * 1000 / Math.Max(40, milliseconds) >= 690;
+    }
+
+    private void ThrowFromGrip(IntPtr owner, ScreenRect current, ScreenRect area, long now)
+    {
+        WallEdge direction = peek.Edge;
+        thrownFromWindow = owner;
+        thrownUntil = now + 5500;
+        LeavePeek(owner, current, now);
+        if (!peekLeaving) return;
+        int dx = direction == WallEdge.Right ? -64 : direction == WallEdge.Left ? 64 : 0;
+        int dy = direction == WallEdge.Below ? -52 : direction == WallEdge.Above ? 52 : 0;
+        peek.OutX = Clamp(current.Left + dx, area.Left, Math.Max(area.Left, area.Right - peekWidth));
+        peek.OutY = Clamp(current.Top + dy, area.Top, Math.Max(area.Top, area.Bottom - peekHeight));
     }
 
     private void StartPeekApproach(ScreenRect from, long now)
@@ -1011,7 +1080,7 @@ internal sealed partial class ShuanglingDesktop : Window
         return width * height;
     }
 
-    private static bool TryFindPeek(ScreenRect home, ScreenRect cover, ScreenRect area, out PeekPlacement best)
+    private static bool TryFindPeek(ScreenRect home, ScreenRect cover, ScreenRect area, WallEdge? preferred, out PeekPlacement best)
     {
         best = new PeekPlacement();
         int score = int.MaxValue;
@@ -1029,14 +1098,14 @@ internal sealed partial class ShuanglingDesktop : Window
             {
                 int visible = Math.Min(leftGap, width * 3 / 5);
                 ConsiderPeek(home, area, new PeekPlacement(cover.Left - visible, y, cover.Left - width, y,
-                    WallEdge.Right, visible / (double)width), ref best, ref score);
+                    WallEdge.Right, visible / (double)width), preferred, ref best, ref score);
             }
             int rightGap = area.Right - cover.Right;
             if (rightGap >= width / 2 && cover.Right >= area.Left)
             {
                 int visible = Math.Min(rightGap, width * 3 / 5);
                 ConsiderPeek(home, area, new PeekPlacement(cover.Right - width + visible, y, cover.Right, y,
-                    WallEdge.Left, 1 - visible / (double)width), ref best, ref score);
+                    WallEdge.Left, 1 - visible / (double)width), preferred, ref best, ref score);
             }
         }
 
@@ -1050,19 +1119,19 @@ internal sealed partial class ShuanglingDesktop : Window
             {
                 int visible = Math.Min(topGap, height / 2);
                 ConsiderPeek(home, area, new PeekPlacement(x, cover.Top - visible, x, cover.Top - height,
-                    WallEdge.Below, visible / (double)height), ref best, ref score);
+                    WallEdge.Below, visible / (double)height), preferred, ref best, ref score);
             }
             if (area.Bottom - cover.Bottom >= height && cover.Bottom >= area.Top)
             {
                 int overlap = height / 5;
                 ConsiderPeek(home, area, new PeekPlacement(x, cover.Bottom - overlap, x, cover.Bottom,
-                    WallEdge.Above, overlap / (double)height), ref best, ref score);
+                    WallEdge.Above, overlap / (double)height), preferred, ref best, ref score);
             }
         }
         return score != int.MaxValue;
     }
 
-    private static void ConsiderPeek(ScreenRect home, ScreenRect area, PeekPlacement candidate, ref PeekPlacement best, ref int score)
+    private static void ConsiderPeek(ScreenRect home, ScreenRect area, PeekPlacement candidate, WallEdge? preferred, ref PeekPlacement best, ref int score)
     {
         int width = home.Right - home.Left;
         int height = home.Bottom - home.Top;
@@ -1070,7 +1139,9 @@ internal sealed partial class ShuanglingDesktop : Window
         candidate.CanPop = candidate.OutX >= area.Left && candidate.OutX + width <= area.Right
                            && candidate.OutY >= area.Top && candidate.OutY + height <= area.Bottom;
         int distance = Math.Abs(home.Left - candidate.X) + Math.Abs(home.Top - candidate.Y) + (candidate.CanPop ? 0 : 24);
-        if (distance >= score) return;
+        bool preferredEdge = candidate.Edge == preferred;
+        bool currentPreferred = score != int.MaxValue && best.Edge == preferred;
+        if (currentPreferred && !preferredEdge || preferredEdge == currentPreferred && distance >= score) return;
         score = distance;
         best = candidate;
     }
@@ -1094,6 +1165,7 @@ internal sealed partial class ShuanglingDesktop : Window
         peekApproaching = peekReachedEdge = false;
         peekReveal = 0;
         peekOwner = IntPtr.Zero;
+        lastGripSample = 0;
     }
 
     private void UpdatePeekVisual(long now)

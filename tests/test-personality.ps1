@@ -1,0 +1,12 @@
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$outputDir = Join-Path $root 'dist'
+[void][IO.Directory]::CreateDirectory($outputDir)
+$output = Join-Path $outputDir 'PersonalityTests.exe'
+$modules = @('PersonalityStore.cs','PersonaMemory.cs','ProactivePolicy.cs','PetEmotion.cs','PersonaModel.cs') | ForEach-Object { Join-Path $root "src\$_" }
+$test = Join-Path $PSScriptRoot 'PersonalityTests.cs'
+& "$framework\csc.exe" /nologo /target:exe /codepage:65001 "/out:$output" "/reference:$framework\System.Net.Http.dll" "/reference:$framework\System.Web.Extensions.dll" @modules $test
+if ($LASTEXITCODE -ne 0) { throw 'Personality test compilation failed.' }
+& $output
+if ($LASTEXITCODE -ne 0) { throw 'Personality tests failed.' }

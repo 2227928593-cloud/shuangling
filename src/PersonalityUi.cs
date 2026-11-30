@@ -1,0 +1,325 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using Microsoft.Win32;
+
+internal sealed partial class ShuanglingDesktop
+{
+    private readonly MenuItem proactiveSwitch = new MenuItem { Header = "主动对话", IsCheckable = true };
+    private Window personalityWindow;
+    private TextBlock personalityStatus, activePersonaLabel;
+    private ComboBox profilePicker;
+    private TextBox personaName, personaDescription, personaPrompt, personaIdea, socialHistory, memoryHistory;
+    private Slider initiativeSlider, closenessSlider, humorSlider;
+    private CheckBox proactiveOption;
+    private int editorVersion;
+    private bool loadingProfiles;
+
+    private void OpenPersonality()
+    {
+        if (personalityWindow != null) { personalityWindow.Activate(); return; }
+        personalityWindow = new Window {
+            Title = "大肥龙 · 人格与对话", Width = 665, Height = 700, MinWidth = 490, MinHeight = 440,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, Background = new SolidColorBrush(Color.FromRgb(247, 243, 251))
+        };
+        var shell = new DockPanel { Margin = new Thickness(18) };
+        personalityStatus = Label("");
+        personalityStatus.Foreground = new SolidColorBrush(Color.FromRgb(93, 62, 116));
+        DockPanel.SetDock(personalityStatus, Dock.Bottom);
+        shell.Children.Add(personalityStatus);
+        var tabs = new TabControl();
+        tabs.Items.Add(new TabItem { Header = "人格", Content = Scroll(ProfileEditor()) });
+        tabs.Items.Add(new TabItem { Header = "对话与记忆", Content = Scroll(ChatEditor()) });
+        tabs.Items.Add(new TabItem { Header = "主动设置与模型", Content = Scroll(SocialSettings()) });
+        shell.Children.Add(tabs);
+        personalityWindow.Content = shell;
+        personalityWindow.Closed += delegate {
+            editorVersion++;
+            personalityWindow = null; personalityStatus = null; activePersonaLabel = null;
+            socialHistory = memoryHistory = null;
+            proactiveOption = null;
+        };
+        personalityWindow.Show();
+        RefreshSocialHistory();
+    }
+
+    private static ScrollViewer Scroll(object child)
+    {
+        return new ScrollViewer { Content = child, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private static TextBox SocialBox(int limit, double height = 0)
+    {
+        var field = new TextBox { MaxLength = limit, Margin = new Thickness(0, 2, 0, 5), Padding = new Thickness(5), TextWrapping = TextWrapping.Wrap };
+        if (height > 0) { field.AcceptsReturn = true; field.Height = height; field.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; }
+        return field;
+    }
+
+    private static Slider SliderRow(Panel panel, string name, int min, int max, int value)
+    {
+        var label = Label(name + "  " + value);
+        var slider = new Slider { Minimum = min, Maximum = max, Value = value, TickFrequency = 1, IsSnapToTickEnabled = true };
+        slider.ValueChanged += delegate { label.Text = name + "  " + (int)slider.Value; };
+        panel.Children.Add(label);
+        panel.Children.Add(slider);
+        return slider;
+    }
+
+    private FrameworkElement ProfileEditor()
+    {
+        var panel = FormPanel();
+        profilePicker = new ComboBox { DisplayMemberPath = "Name", Margin = new Thickness(0, 4, 0, 3) };
+        profilePicker.SelectionChanged += delegate {
+            if (loadingProfiles) return;
+            editorVersion++;
+            WriteDraft(profilePicker.SelectedItem as PetPersona ?? new PetPersona());
+        };
+        panel.Children.Add(Label("人格预设和自定义角色"));
+        panel.Children.Add(profilePicker);
+        var folder = new WrapPanel();
+        folder.Children.Add(FormButton("切换到选中人格", delegate {
+            var chosen = profilePicker.SelectedItem as PetPersona;
+            if (chosen == null) { SocialStatus("先保存这个草稿。"); return; }
+            identities.Data.Active = chosen.Id; ChangePersonality(); SavePersonality();
+            RefreshSocialHistory(); SocialStatus("当前人格已切换为「" + chosen.Name + "」。");
+        }));
+        folder.Children.Add(FormButton("新建草稿", delegate { profilePicker.SelectedIndex = -1; editorVersion++; WriteDraft(new PetPersona()); }));
+        folder.Children.Add(FormButton("保存", SaveDraft));
+        folder.Children.Add(FormButton("删除", DeleteProfile));
+        folder.Children.Add(FormButton("导入 JSON", ImportPersona));
+        folder.Children.Add(FormButton("导出 JSON", ExportPersona));
+        panel.Children.Add(folder);
+        panel.Children.Add(Label("编辑预设后保存，会创建一个可独立切换的自定义人格。"));
+        panel.Children.Add(Label("名称"));
+        panel.Children.Add(personaName = SocialBox(40));
+        panel.Children.Add(Label("角色简介"));
+        panel.Children.Add(personaDescription = SocialBox(500, 49));
+        panel.Children.Add(Label("System Prompt"));
+        panel.Children.Add(personaPrompt = SocialBox(5000, 114));
+        initiativeSlider = SliderRow(panel, "主动程度", 0, 100, 50);
+        closenessSlider = SliderRow(panel, "亲密表达", 0, 100, 50);
+        humorSlider = SliderRow(panel, "幽默程度", 0, 100, 50);
+        panel.Children.Add(FormButton("预览一句话和动作", PreviewPersona));
+        panel.Children.Add(Label("用自然语言描述角色，让已配置的模型生成人格草稿。"));
+        panel.Children.Add(personaIdea = SocialBox(1500, 63));
+        panel.Children.Add(FormButton("AI 生成草稿", GeneratePersona));
+        ReloadProfiles(identities.Active.Id);
+        return panel;
+    }
+
+    private PetPersona ReadDraft()
+    {
+        var draft = new PetPersona { Name = personaName.Text, Description = personaDescription.Text, Prompt = personaPrompt.Text,
+            Initiative = (int)initiativeSlider.Value, Closeness = (int)closenessSlider.Value, Humor = (int)humorSlider.Value };
+        draft.Normalize();
+        return draft;
+    }
+
+    private void WriteDraft(PetPersona draft)
+    {
+        if (personaName == null || humorSlider == null) return;
+        personaName.Text = draft.Name ?? ""; personaDescription.Text = draft.Description ?? ""; personaPrompt.Text = draft.Prompt ?? "";
+        initiativeSlider.Value = draft.Initiative; closenessSlider.Value = draft.Closeness; humorSlider.Value = draft.Humor;
+    }
+
+    private void ReloadProfiles(string id)
+    {
+        loadingProfiles = true;
+        profilePicker.ItemsSource = identities.Profiles.ToArray();
+        profilePicker.SelectedItem = profilePicker.Items.Cast<PetPersona>().FirstOrDefault(p => p.Id == id);
+        loadingProfiles = false;
+        WriteDraft(profilePicker.SelectedItem as PetPersona ?? new PetPersona());
+    }
+
+    private void SaveDraft()
+    {
+        try
+        {
+            var draft = ReadDraft();
+            if (draft.Prompt.Length == 0) { SocialStatus("请填写 System Prompt。"); return; }
+            var previous = profilePicker.SelectedItem as PetPersona;
+            var saved = identities.SaveProfile(draft, previous == null ? null : previous.Id);
+            editorVersion++;
+            if (identities.Active.Id == saved.Id) ChangePersonality();
+            ReloadProfiles(saved.Id);
+            if (SavePersonality()) SocialStatus("人格已保存。点击「切换到选中人格」即可使用。");
+        }
+        catch (Exception error) { identities.Log("profile", error.GetType().Name); SocialStatus("保存失败，请检查人格数量和输入。"); }
+    }
+
+    private void DeleteProfile()
+    {
+        var chosen = profilePicker.SelectedItem as PetPersona;
+        if (chosen == null || chosen.Id.StartsWith("preset-")) { SocialStatus("只能删除自定义人格。"); return; }
+        if (MessageBox.Show(personalityWindow, "删除这个人格及其本地对话和记忆？", "删除人格", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (!identities.Delete(chosen.Id)) return;
+        ChangePersonality(); ReloadProfiles(identities.Active.Id); RefreshSocialHistory();
+        if (SavePersonality()) SocialStatus("人格已删除。");
+    }
+
+    private void ImportPersona()
+    {
+        var dialog = new OpenFileDialog { Filter = "人格 JSON (*.json)|*.json", CheckFileExists = true };
+        if (dialog.ShowDialog(personalityWindow) != true) return;
+        try { var value = identities.Import(dialog.FileName); editorVersion++; ReloadProfiles(value.Id); if (SavePersonality()) SocialStatus("已作为新人格导入。"); }
+        catch (Exception error) { identities.Log("import", error.GetType().Name); SocialStatus("导入失败，请确认文件是有效的人格 JSON。"); }
+    }
+
+    private void ExportPersona()
+    {
+        var dialog = new SaveFileDialog { Filter = "人格 JSON (*.json)|*.json", FileName = "personality-profile.json", AddExtension = true };
+        if (dialog.ShowDialog(personalityWindow) != true) return;
+        try { identities.Export(dialog.FileName, ReadDraft()); SocialStatus("已导出人格设定。"); }
+        catch (Exception error) { identities.Log("export", error.GetType().Name); SocialStatus("无法写入导出文件。"); }
+    }
+
+    private bool generatingPersona;
+    private async void PreviewPersona()
+    {
+        var draft = ReadDraft();
+        var chosen = profilePicker.SelectedItem as PetPersona;
+        if (chosen != null && chosen.Id.StartsWith("preset-") && draft.Prompt == chosen.Prompt) draft.Id = chosen.Id;
+        var context = SocialContext();
+        var memory = new PersonaMemory();
+        memory.AddTurn("user", "用一句话让我感受一下你的语气。", DateTime.UtcNow);
+        int revision = editorVersion;
+        try
+        {
+            PersonaReply sample;
+            using (var request = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
+                sample = PersonaModel.Configured(identities.Data)
+                    ? await personaModel.ReplyAsync(identities.Data, draft, memory, context, null, false, request.Token)
+                    : LocalReply(draft, memory, context, "timer-1", true);
+            if (revision != editorVersion || personalityWindow == null) return;
+            if (String.IsNullOrWhiteSpace(sample.Text)) { SocialStatus("这次预览没有收到对白。"); return; }
+            SocialRender(sample, false);
+            SocialStatus("预览 · " + sample.Text);
+        }
+        catch (Exception error) { identities.Log("preview", error.GetType().Name); SocialStatus("预览失败，请检查模型配置。"); }
+    }
+    private async void GeneratePersona()
+    {
+        string idea = personaIdea.Text.Trim();
+        if (idea.Length == 0 || generatingPersona) return;
+        if (!PersonaModel.Configured(identities.Data)) { SocialStatus("请先保存模型服务地址和模型名。"); return; }
+        generatingPersona = true;
+        int revision = editorVersion;
+        SocialStatus("正在生成角色草稿…");
+        try
+        {
+            using (var request = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
+            {
+                var result = await personaModel.GenerateAsync(identities.Data, idea, request.Token);
+                if (revision != editorVersion || personalityWindow == null) return;
+                profilePicker.SelectedIndex = -1;
+                WriteDraft(result);
+                SocialStatus("草稿生成完成，可继续编辑后保存。");
+            }
+        }
+        catch (Exception error) { identities.Log("generate", error.GetType().Name); SocialStatus("生成失败，请核对模型配置或稍后重试。"); }
+        finally { generatingPersona = false; }
+    }
+
+    private FrameworkElement ChatEditor()
+    {
+        var panel = FormPanel();
+        panel.Children.Add(activePersonaLabel = Label(""));
+        panel.Children.Add(socialHistory = SocialBox(0, 230));
+        socialHistory.IsReadOnly = true;
+        var input = SocialBox(1000, 60);
+        panel.Children.Add(input);
+        var controls = new WrapPanel();
+        controls.Children.Add(FormButton("发送", delegate {
+            if (socialRequest != null) { SocialStatus("她还在想上一条消息。"); return; }
+            string value = input.Text.Trim();
+            if (value.Length == 0) return;
+            var profile = identities.Active;
+            identities.MemoryFor(profile.Id).AddTurn("user", value, DateTime.UtcNow);
+            input.Clear(); SavePersonality(); RefreshSocialHistory();
+            RunSocial(profile, SocialContext(), null, false);
+        }));
+        controls.Children.Add(FormButton("略过这次", delegate {
+            foreach (var memory in identities.Data.Memory.Values.Where(m => m != null)) memory.AwaitingReply = false;
+            ResetProactive(); SavePersonality(); RefreshSocialHistory(); SocialStatus("已略过待回复的主动消息。");
+        }));
+        panel.Children.Add(controls);
+        panel.Children.Add(Label("记住的事 · 明确添加的内容只归当前人格"));
+        panel.Children.Add(memoryHistory = SocialBox(0, 95));
+        memoryHistory.IsReadOnly = true;
+        var note = SocialBox(350);
+        panel.Children.Add(note);
+        panel.Children.Add(FormButton("添加记忆", delegate {
+            if (note.Text.Trim().Length == 0) return;
+            identities.MemoryFor(identities.Active.Id).AddNote(note.Text);
+            note.Clear(); SavePersonality(); RefreshSocialHistory();
+        }));
+        return panel;
+    }
+
+    private void RefreshSocialHistory()
+    {
+        if (activePersonaLabel == null) return;
+        var profile = identities.Active;
+        var memory = identities.MemoryFor(profile.Id);
+        activePersonaLabel.Text = "正在对话 · " + profile.Name + (memory.AwaitingReply ? "（等你回应）" : "");
+        socialHistory.Text = String.Join("\n\n", memory.Turns.Select(t => (t.Role == "user" ? "你" : profile.Name) + "  " + t.Text));
+        socialHistory.ScrollToEnd();
+        memoryHistory.Text = String.Join("\n", memory.Notes);
+    }
+
+    private FrameworkElement SocialSettings()
+    {
+        var settings = identities.Data;
+        var panel = FormPanel();
+        panel.Children.Add(proactiveOption = Option("允许她主动开口", settings.Proactive, SetProactive));
+        panel.Children.Add(Option("对话勿扰", settings.Quiet, delegate(bool v) { settings.Quiet = v; ChangePersonality(); SavePersonality(); }));
+        panel.Children.Add(Option("随机定时", settings.Timer, delegate(bool v) { settings.Timer = v; ResetProactive(); SavePersonality(); }));
+        panel.Children.Add(Option("环境事件（切换应用类别或回到电脑）", settings.Events, delegate(bool v) { settings.Events = v; ResetProactive(); SavePersonality(); }));
+        panel.Children.Add(Option("智能判断（本地筛选，可用模型进一步判断）", settings.Smart, delegate(bool v) { settings.Smart = v; ResetProactive(); SavePersonality(); }));
+        var frequency = SliderRow(panel, "平均间隔（分钟）", PersonalityData.MinimumFrequency, 180, settings.Frequency);
+        var cooldown = SliderRow(panel, "最短冷却（分钟）", PersonalityData.MinimumCooldown, 180, settings.Cooldown);
+        panel.Children.Add(FormButton("保存频率和冷却", delegate {
+            settings.Frequency = (int)frequency.Value; settings.Cooldown = (int)cooldown.Value; ChangePersonality(); SavePersonality(); SocialStatus("互动设置已保存。");
+        }));
+        panel.Children.Add(Label("模型配置 · 留空使用本地对白"));
+        panel.Children.Add(Label("完整 Chat Completions 地址，例如 https://api.openai.com/v1/chat/completions"));
+        var endpoint = SocialBox(500); endpoint.Text = settings.Endpoint ?? ""; panel.Children.Add(endpoint);
+        panel.Children.Add(Label("模型名"));
+        var model = SocialBox(120); model.Text = settings.Model ?? ""; panel.Children.Add(model);
+        panel.Children.Add(Label("密钥从 Windows 环境变量 SHUANGLING_API_KEY 读取。启用联网模型后，回答会发送角色设定、近期对话、显式记忆和基本活动类别。"));
+        panel.Children.Add(FormButton("保存模型配置", delegate {
+            string proposed = endpoint.Text.Trim();
+            string tag = model.Text.Trim();
+            try
+            {
+                if (proposed.Length != 0 || tag.Length != 0)
+                {
+                    proposed = PersonaModel.Endpoint(proposed).AbsoluteUri;
+                    if (tag.Length == 0) throw new ArgumentException("请填写模型名。");
+                }
+                settings.Endpoint = proposed; settings.Model = tag;
+                ChangePersonality();
+                if (SavePersonality()) SocialStatus(proposed.Length == 0 ? "已切换到本地对白。" : "模型配置已保存。");
+            }
+            catch (ArgumentException error) { SocialStatus(error.Message); }
+        }));
+        return panel;
+    }
+
+    private void SetProactive(bool enabled)
+    {
+        identities.Data.Proactive = enabled;
+        proactiveSwitch.IsChecked = enabled;
+        if (proactiveOption != null) proactiveOption.IsChecked = enabled;
+        ChangePersonality(); SavePersonality();
+        SocialStatus(enabled ? "主动对话已开启。" : "主动对话已关闭。");
+    }
+
+    private void SocialStatus(string message)
+    {
+        if (personalityStatus != null) personalityStatus.Text = message;
+    }
+}
