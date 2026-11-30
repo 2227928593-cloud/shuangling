@@ -19,6 +19,9 @@ internal sealed partial class ShuanglingDesktop
 {
     private const string StartupName = "大肥龙桌宠";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private readonly MenuItem startupQuick = new MenuItem { Header = "开机自启", IsCheckable = true };
+    private readonly System.Windows.Forms.ToolStripMenuItem startupTray = new System.Windows.Forms.ToolStripMenuItem("开机自启");
+    private CheckBox startupSettings;
     private readonly TextBlock companionEffect = new TextBlock {
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
         IsHitTestVisible = false, FontSize = 14, FontWeight = FontWeights.SemiBold,
@@ -336,6 +339,38 @@ internal sealed partial class ShuanglingDesktop
         }
         catch (UnauthorizedAccessException) { ShowEffect("无法修改开机设置"); }
         catch (System.Security.SecurityException) { ShowEffect("无法修改开机设置"); }
+        catch (IOException) { ShowEffect("无法修改开机设置"); }
+        finally { RefreshStartupOptions(); }
+    }
+
+    private void AddQuickStartup(ContextMenu menu)
+    {
+        startupQuick.Click += delegate { ChangeStartup(startupQuick.IsChecked); };
+        menu.Items.Add(startupQuick);
+        menu.Opened += delegate { RefreshStartupOptions(); };
+        RefreshStartupOptions();
+    }
+
+    private void AddTrayStartup(System.Windows.Forms.ContextMenuStrip menu)
+    {
+        startupTray.Click += delegate { ChangeStartup(!startupTray.Checked); };
+        menu.Items.Add(startupTray);
+        menu.Opening += delegate { RefreshStartupOptions(); };
+        RefreshStartupOptions();
+    }
+
+    private void RefreshStartupOptions()
+    {
+        try
+        {
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey))
+                companion.Startup = key != null && !String.IsNullOrWhiteSpace(key.GetValue(StartupName) as string);
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (System.Security.SecurityException) { }
+        catch (IOException) { }
+        startupQuick.IsChecked = startupTray.Checked = companion.Startup;
+        if (startupSettings != null) startupSettings.IsChecked = companion.Startup;
     }
 
     private static string HolidayName(DateTime date)

@@ -24,7 +24,7 @@ internal sealed partial class ShuanglingDesktop
         companionTabs.Items.Add(new TabItem { Header = "设置", Content = SettingsPanel() });
         companionTabs.SelectedIndex = tab;
         companionWindow.Content = companionTabs;
-        companionWindow.Closed += delegate { companionWindow = null; tasksView = memoriesView = null; focusStatus = weatherStatus = null; };
+        companionWindow.Closed += delegate { companionWindow = null; tasksView = memoriesView = null; focusStatus = weatherStatus = null; startupSettings = null; };
         companionWindow.Show();
     }
 
@@ -93,7 +93,8 @@ internal sealed partial class ShuanglingDesktop
             companion.Voice = v; if (!v) CancelSpeech(); SaveCompanion();
         }));
         panel.Children.Add(FormButton("试听开心问候", delegate { Say("你好！今天也一起加油。", Wave, true); }));
-        panel.Children.Add(Option("登录 Windows 后启动并问候，关机时道别", companion.Startup, ChangeStartup));
+        panel.Children.Add(startupSettings = Option("登录 Windows 后启动并问候，关机时道别", companion.Startup, ChangeStartup));
+        RefreshStartupOptions();
         panel.Children.Add(Option("节日动画", companion.Holiday, delegate(bool v) { companion.Holiday = v; SaveCompanion(); }));
         panel.Children.Add(FormButton("试玩节日动画", delegate { if (!CompanionQuiet) Celebrate("节日快乐"); }));
         panel.Children.Add(Label("天气换装 · 输入城市后联网查天气"));

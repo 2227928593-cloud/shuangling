@@ -183,6 +183,7 @@ internal sealed partial class ShuanglingDesktop : Window
         menu.Items.Add(freeRoamMenu);
         AddPetSizeMenu(menu);
         AddCompanionMenu(menu);
+        AddQuickStartup(menu);
         AddRecycleMenu(menu);
         AddLifeMenu(menu);
         InitializePersonality(menu);
@@ -722,6 +723,7 @@ internal sealed partial class ShuanglingDesktop : Window
         menu.Items.Add(trayFullScreenMenu);
         menu.Items.Add(trayFreeRoamMenu);
         AddPetSizeTray(menu);
+        AddTrayStartup(menu);
         menu.Items.Add("学习与陪伴", null, delegate { OpenCompanion(0); });
         menu.Items.Add("人格与主动对话", null, delegate { OpenPersonality(); });
         menu.Items.Add("坐到任务栏", null, delegate { SitOnTaskbar(true); });
