@@ -1,0 +1,1296 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
+
+internal sealed partial class ShuanglingDesktop : Window
+{
+    private const int CellWidth = 192;
+    private const int CellHeight = 208;
+    private const int Idle = 0;
+    private const int MoveRight = 1;
+    private const int MoveLeft = 2;
+    private const int Wave = 3;
+    private const int Jump = 4;
+    private const int Sulk = 5;
+    private const int AskForAttention = 6;
+    private const int Work = 7;
+    private const int Inspect = 8;
+    private const int HoverDelay = 1400;
+    private const int ClickGap = 750;
+    private const int FinalClickStage = 7;
+    private const int ActivityPoll = 1200;
+    private const int AwayThreshold = 45000;
+    private const int WalkDuration = 780;
+    private const int WalkDistance = 60;
+    private const int RoamStartDelay = 3800;
+    private static readonly int[] RoamPlayReactions = { Wave, AskForAttention };
+    private const int WindowPoll = 350;
+    private const int PeekMotionDelay = 120;
+    private const int PeekMotionDuration = 260;
+    private const int PeekEmergenceDuration = 840;
+    private const double WallRightAnchor = 115.0 / CellWidth;
+    private const double WallLeftAnchor = 77.0 / CellWidth;
+    private const double WallBelowAnchor = 104.0 / CellHeight;
+    private const double WallAboveAnchor = 42.0 / CellHeight;
+    private static readonly int[] SingleClickReactions = { Wave, AskForAttention, Inspect };
+    private static readonly int[] ExtraReactions = { Sulk, AskForAttention, Work, Inspect };
+    private static readonly int[][] Timings = {
+        new[] { 280, 110, 110, 140, 140, 320 },
+        new[] { 120, 120, 120, 120, 120, 120, 120, 220 },
+        new[] { 120, 120, 120, 120, 120, 120, 120, 220 },
+        new[] { 140, 140, 140, 280 },
+        new[] { 140, 140, 140, 140, 280 },
+        new[] { 140, 140, 140, 140, 140, 140, 140, 240 },
+        new[] { 150, 150, 150, 150, 150, 260 },
+        new[] { 120, 120, 120, 120, 120, 220 },
+        new[] { 150, 150, 150, 150, 150, 280 }
+    };
+
+    private readonly BitmapSource[,] sprites;
+    private readonly Dictionary<WallEdge, BitmapSource> wallSprites;
+    private readonly Image picture = new Image { Stretch = Stretch.Uniform };
+    private readonly Image wallPicture = new Image { Stretch = Stretch.Uniform, IsHitTestVisible = false, Opacity = 0 };
+    private readonly RotateTransform wallLean = new RotateTransform();
+    private readonly TranslateTransform wallOffset = new TranslateTransform();
+    private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(26) };
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private readonly Random random = new Random();
+    private readonly Queue<int> clickReactions = new Queue<int>();
+    private readonly MenuItem activityStatus = new MenuItem { IsEnabled = false };
+    private readonly MenuItem alwaysOnTopMenu = new MenuItem { Header = "始终置顶", IsCheckable = true };
+    private readonly MenuItem fullScreenMenu = new MenuItem { Header = "全屏时置顶", IsCheckable = true };
+    private readonly MenuItem freeRoamMenu = new MenuItem { Header = "自由走动（置顶时）", IsCheckable = true };
+    private readonly Forms.ToolStripMenuItem trayAlwaysOnTopMenu = new Forms.ToolStripMenuItem("始终置顶");
+    private readonly Forms.ToolStripMenuItem trayFullScreenMenu = new Forms.ToolStripMenuItem("全屏时置顶");
+    private readonly Forms.ToolStripMenuItem trayFreeRoamMenu = new Forms.ToolStripMenuItem("自由走动（置顶时）");
+    private readonly string autonomyOffFile = Path.Combine(
+        Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.autonomy-off");
+    private readonly string fullScreenFile = Path.Combine(
+        Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.fullscreen-topmost");
+    private readonly string alwaysOnTopFile = Path.Combine(
+        Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.always-topmost");
+    private readonly string roamOffFile = Path.Combine(
+        Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.roam-off");
+    private Forms.NotifyIcon trayIcon;
+    private IntPtr handle;
+    private int state, frame, lastRandom = -1, lastSingle = -1, clickCount;
+    private long frameDeadline, hoverDeadline, lastClick;
+    private ScreenPoint pressPoint, windowAtPress, lastDragPoint, hoverPoint;
+    private bool pressed, dragging, hoverReacted;
+    private bool autonomyEnabled, greetingPending, walking, roaming, freeRoamEnabled, roamPlayNext, roamFollowUp;
+    private long nextActivityCheck, nextAutonomousAction, nextRoamAction, walkStarted;
+    private Activity activity = Activity.Unavailable;
+    private int walkFrom, walkTo, walkFromY, walkToY, walkDuration;
+    private bool alwaysOnTop, floatInFullScreen, foregroundFullScreen, hasPeek, peekPopped, peekGliding;
+    private bool peekReturning, peekFollowUp, peekLeaving;
+    private bool peekApproaching, peekReachedEdge;
+    private ScreenPoint peekApproachFrom;
+    private int peekTravelDuration;
+    private long peekApproachStarted;
+    private long nextWindowCheck, nextPeekPlay, peekReturnAt, peekPopStarted, peekIdleStarted, repositionAfter;
+    private double peekReveal, peekStartReveal;
+    private IntPtr peekOwner;
+    private int peekWidth, peekHeight;
+    private PeekPlacement peek;
+
+    private enum Activity { Unavailable, Coding, Browsing, Documents, Files, Communications, Other, Away }
+    private enum WallEdge { Right, Left, Below, Above }
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        bool created;
+        using (var instance = new System.Threading.Mutex(true, @"Local\ShuanglingDesktopPet", out created))
+        {
+            if (!created) return;
+            var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+            var pet = new ShuanglingDesktop();
+            if (Array.IndexOf(args, "--login") >= 0) pet.Loaded += delegate { pet.GreetLogin(); };
+            app.SessionEnding += delegate { pet.GreetShutdown(); };
+            app.Run(pet);
+        }
+    }
+
+    private ShuanglingDesktop()
+    {
+        sprites = ReadSprites();
+        wallSprites = ReadWallSprites();
+        Title = "大肥龙桌宠";
+        Width = 144;
+        Height = 156;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        UseLayoutRounding = true;
+        RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(wallPicture, BitmapScalingMode.HighQuality);
+        var overlay = new Grid();
+        overlay.Children.Add(picture);
+        overlay.Children.Add(wallPicture);
+        overlay.Children.Add(companionEffect);
+        var wallTransform = new TransformGroup();
+        wallTransform.Children.Add(wallLean);
+        wallTransform.Children.Add(wallOffset);
+        wallPicture.RenderTransform = wallTransform;
+        Content = overlay;
+
+        Rect desktop = SystemParameters.WorkArea;
+        Left = desktop.Right - Width - 24;
+        Top = desktop.Bottom - Height - 12;
+
+        var menu = new ContextMenu();
+        AddReaction(menu, "挥手", Wave);
+        AddReaction(menu, "跳一下", Jump);
+        AddReaction(menu, "撒娇", AskForAttention);
+        AddReaction(menu, "闹别扭", Sulk);
+        AddReaction(menu, "认真工作", Work);
+        AddReaction(menu, "歪头观察", Inspect);
+        var surprise = new MenuItem { Header = "随机互动（鼠标中键）" };
+        surprise.Click += delegate { PlayRandomReaction(); };
+        menu.Items.Add(surprise);
+        menu.Items.Add(new Separator());
+        autonomyEnabled = !File.Exists(autonomyOffFile);
+        var autonomous = new MenuItem { Header = "自主行动", IsCheckable = true, IsChecked = autonomyEnabled };
+        autonomous.Click += delegate { SetAutonomy(autonomous.IsChecked); };
+        menu.Items.Add(autonomous);
+        menu.Items.Add(activityStatus);
+        alwaysOnTop = File.Exists(alwaysOnTopFile);
+        floatInFullScreen = File.Exists(fullScreenFile);
+        freeRoamEnabled = !File.Exists(roamOffFile);
+        alwaysOnTopMenu.Click += delegate { SetAlwaysOnTop(alwaysOnTopMenu.IsChecked); };
+        fullScreenMenu.Click += delegate { SetFullScreenOption(fullScreenMenu.IsChecked); };
+        menu.Items.Add(alwaysOnTopMenu);
+        menu.Items.Add(fullScreenMenu);
+        freeRoamMenu.Click += delegate { SetFreeRoam(freeRoamMenu.IsChecked); };
+        menu.Items.Add(freeRoamMenu);
+        AddCompanionMenu(menu);
+        AddRecycleMenu(menu);
+        AddLifeMenu(menu);
+        SyncRoamMenus();
+        SyncTopmostMenus();
+        ApplyTopmost();
+        ShowActivityStatus();
+        menu.Opened += delegate { SuspendAutonomy(); };
+        menu.Items.Add(new Separator());
+        var exit = new MenuItem { Header = "退出大肥龙" };
+        exit.Click += delegate { Close(); };
+        menu.Items.Add(exit);
+        picture.ContextMenu = menu;
+
+        SourceInitialized += delegate {
+            var source = (HwndSource)PresentationSource.FromVisual(this);
+            handle = source.Handle;
+            source.AddHook(KeepDesktopFocus);
+            CreateTrayIcon();
+        };
+        picture.MouseLeftButtonDown += BeginPress;
+        picture.MouseMove += ContinuePress;
+        picture.MouseLeftButtonUp += EndPress;
+        picture.MouseUp += delegate(object sender, MouseButtonEventArgs e) {
+            if (e.ChangedButton != MouseButton.Middle || pressed) return;
+            PlayRandomReaction();
+            e.Handled = true;
+        };
+        picture.LostMouseCapture += delegate { CancelPress(); };
+        timer.Tick += delegate { Animate(); };
+        ConnectRecycleDrop();
+        Closed += delegate {
+            timer.Stop();
+            CloseCompanion();
+            if (trayIcon != null)
+            {
+                trayIcon.Visible = false;
+                trayIcon.ContextMenuStrip.Dispose();
+                trayIcon.Icon.Dispose();
+                trayIcon.Dispose();
+            }
+        };
+        Play(Idle);
+        timer.Start();
+    }
+
+    private void AddReaction(ContextMenu menu, string label, int reaction)
+    {
+        var item = new MenuItem { Header = label };
+        item.Click += delegate { PlayReaction(reaction); };
+        menu.Items.Add(item);
+    }
+
+    private void PlayReaction(int reaction)
+    {
+        InterruptLifestyle();
+        SuspendAutonomy();
+        RevealPeekForInteraction(clock.ElapsedMilliseconds);
+        ResetClickSequence();
+        hoverReacted = true;
+        Play(reaction);
+    }
+
+    private void PlayRandomReaction()
+    {
+        lastRandom = PickDifferent(ExtraReactions.Length, lastRandom);
+        PlayReaction(ExtraReactions[lastRandom]);
+    }
+
+    private int PickDifferent(int count, int previous)
+    {
+        if (previous < 0) return random.Next(count);
+        int choice = random.Next(count - 1);
+        return choice >= previous ? choice + 1 : choice;
+    }
+
+    private void ResetClickSequence()
+    {
+        clickCount = 0;
+        clickReactions.Clear();
+    }
+
+    private void ReactToLeftClick(long now)
+    {
+        InterruptLifestyle();
+        lifeHappyUntil = now + 6500;
+        SuspendAutonomy();
+        RevealPeekForInteraction(now);
+        if (now - lastClick > ClickGap) ResetClickSequence();
+        lastClick = now;
+        hoverReacted = true;
+
+        if (clickCount == FinalClickStage)
+        {
+            if (state == Idle)
+            {
+                clickReactions.Enqueue(AskForAttention);
+                Play(Inspect);
+            }
+            return;
+        }
+
+        switch (++clickCount)
+        {
+            case 1:
+                lastSingle = PickDifferent(SingleClickReactions.Length, lastSingle);
+                Play(SingleClickReactions[lastSingle]);
+                SpeakClickLater(now, state);
+                break;
+            case 2:
+                Play(Jump);
+                break;
+            case 3:
+                QueueClickReaction(Wave);
+                break;
+            case 5:
+                QueueClickReaction(Sulk);
+                break;
+            case FinalClickStage:
+                QueueClickReaction(Inspect);
+                QueueClickReaction(AskForAttention);
+                break;
+        }
+    }
+
+    private void QueueClickReaction(int reaction)
+    {
+        if (state == Idle) Play(reaction);
+        else clickReactions.Enqueue(reaction);
+    }
+
+    private static BitmapSource[,] ReadSprites()
+    {
+        var result = new BitmapSource[11, 8];
+        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Shuangling.png"))
+        {
+            var decoder = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            BitmapSource atlas = decoder.Frames[0];
+            if (atlas.PixelWidth != 8 * CellWidth || atlas.PixelHeight != 11 * CellHeight)
+                throw new InvalidOperationException("Unexpected sprite sheet dimensions.");
+            for (int row = 0; row < result.GetLength(0); row++)
+            {
+                int count = row >= 9 ? 8 : Timings[row].Length;
+                for (int col = 0; col < count; col++)
+                {
+                    var sprite = new CroppedBitmap(atlas, new Int32Rect(col * CellWidth, row * CellHeight, CellWidth, CellHeight));
+                    sprite.Freeze();
+                    result[row, col] = sprite;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static Dictionary<WallEdge, BitmapSource> ReadWallSprites()
+    {
+        var result = new Dictionary<WallEdge, BitmapSource>();
+        var names = new Dictionary<WallEdge, string> {
+            { WallEdge.Right, "wall-right" }, { WallEdge.Left, "wall-left" }, { WallEdge.Below, "wall-below" }, { WallEdge.Above, "wall-above" }
+        };
+        foreach (var pose in names)
+        {
+            using (var image = Assembly.GetExecutingAssembly().GetManifestResourceStream(pose.Value + ".png"))
+            {
+                var decoder = new PngBitmapDecoder(image, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                BitmapSource sprite = decoder.Frames[0];
+                if (sprite.PixelWidth != CellWidth || sprite.PixelHeight != CellHeight)
+                    throw new InvalidOperationException("Unexpected wall-cling sprite dimensions.");
+                sprite.Freeze();
+                result.Add(pose.Key, sprite);
+            }
+        }
+        return result;
+    }
+
+    private void Play(int requestedState)
+    {
+        state = requestedState;
+        frame = 0;
+        frameDeadline = clock.ElapsedMilliseconds + Timings[state][0];
+        picture.Source = sprites[state, 0];
+    }
+
+    private void Animate()
+    {
+        long now = clock.ElapsedMilliseconds;
+        CompanionTick(now);
+        PositionSpeechBubble();
+        if (DrawRecyclePose(now)) { if (lifeSleeping) InterruptLifestyle(); return; }
+        UpdateWindowBehavior(now);
+        if (peekApproaching && !pressed && !picture.ContextMenu.IsOpen) AdvancePeekApproach(now);
+        if (peekGliding && !pressed && !picture.ContextMenu.IsOpen) AdvancePeekPop(now);
+        UpdatePeekVisual(now);
+        UpdateLife(now);
+        if (DrawLifePose(now)) return;
+        UpdateAutonomy(now);
+        if (DrawCompanionPose(now)) return;
+        if (state == Idle && !pressed && !picture.ContextMenu.IsOpen && ((hasPeek && !peekPopped) || ReactToHover() || ShowGaze())) return;
+        if (now >= frameDeadline)
+        {
+            frame++;
+            if (frame == Timings[state].Length)
+            {
+                if (state >= Wave)
+                {
+                    if (clickReactions.Count != 0) Play(clickReactions.Dequeue());
+                    else if (peekFollowUp && state == Jump)
+                    {
+                        peekFollowUp = false;
+                        Play(random.Next(2) == 0 ? Wave : AskForAttention);
+                    }
+                    else if (roamFollowUp && state == Jump)
+                    {
+                        roamFollowUp = false;
+                        Play(RoamPlayReactions[random.Next(RoamPlayReactions.Length)]);
+                    }
+                    else Play(Idle);
+                    return;
+                }
+                frame = 0;
+            }
+            frameDeadline = now + Timings[state][frame];
+        }
+        BitmapSource current = sprites[state, frame];
+        if (picture.Source != current) picture.Source = current;
+    }
+
+    private void SetAutonomy(bool enabled)
+    {
+        if (!enabled) InterruptLifestyle();
+        autonomyEnabled = enabled;
+        activity = Activity.Unavailable;
+        greetingPending = false;
+        nextActivityCheck = 0;
+        nextWindowCheck = 0;
+        SuspendAutonomy();
+        if (CanFreeRoam) nextRoamAction = clock.ElapsedMilliseconds + RoamStartDelay;
+        ShowActivityStatus();
+        try
+        {
+            if (enabled) File.Delete(autonomyOffFile);
+            else using (File.Create(autonomyOffFile)) { }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void SuspendAutonomy()
+    {
+        long now = clock.ElapsedMilliseconds;
+        nextAutonomousAction = now + 12000;
+        nextRoamAction = now + 10000;
+        roamFollowUp = false;
+        if (!walking) return;
+        StopWalk();
+    }
+
+    private void UpdateAutonomy(long now)
+    {
+        if (!autonomyEnabled || CompanionQuiet || lifeSleeping || taskbarSitting || seatedWindow != IntPtr.Zero || handle == IntPtr.Zero) return;
+        if (now >= nextActivityCheck)
+        {
+            nextActivityCheck = now + ActivityPoll;
+            ObserveActivity(ReadActivity(), now);
+        }
+        if (walking)
+        {
+            if (roaming && (!(lifestyleWalking ? LifeCanWalk : CanFreeRoam) || picture.IsMouseOver))
+            {
+                nextRoamAction = now + 8000;
+                StopWalk();
+                return;
+            }
+            AdvanceWalk(now);
+            return;
+        }
+        if (state != Idle || pressed || picture.IsMouseOver || picture.ContextMenu.IsOpen || hasPeek) return;
+        if (CanFreeRoam)
+        {
+            UpdateFreeRoam(now);
+            return;
+        }
+        if (now < nextAutonomousAction || foregroundFullScreen) return;
+        int reaction = ActivityReaction(activity, greetingPending);
+        greetingPending = false;
+        nextAutonomousAction = now + random.Next(42000, 68001);
+        if (activity == Activity.Away && StartWalk(now)) return;
+        if (reaction != Idle) Play(reaction);
+    }
+
+    private void ObserveActivity(Activity observed, long now)
+    {
+        if (observed == activity) return;
+        greetingPending = activity == Activity.Away && observed != Activity.Unavailable && observed != Activity.Communications;
+        activity = observed;
+        if (walking && (roaming ? (!lifestyleWalking && !RoamActivityAllowed) : activity != Activity.Away)) StopWalk();
+        nextAutonomousAction = now + (greetingPending ? 2200 : activity == Activity.Away ? 3500 : 6000);
+        ShowActivityStatus();
+    }
+
+    private static int ActivityReaction(Activity applicable, bool greeting)
+    {
+        if (applicable == Activity.Communications || applicable == Activity.Unavailable) return Idle;
+        if (greeting) return Wave;
+        switch (applicable)
+        {
+            case Activity.Coding:
+            case Activity.Documents: return Work;
+            case Activity.Browsing:
+            case Activity.Files:
+            case Activity.Away: return Inspect;
+            default: return Idle;
+        }
+    }
+
+    private void ShowActivityStatus()
+    {
+        if (!autonomyEnabled) { activityStatus.Header = "应用感知已关闭"; return; }
+        string label;
+        switch (activity)
+        {
+            case Activity.Coding: label = "编程或 AI 工具"; break;
+            case Activity.Browsing: label = "浏览器"; break;
+            case Activity.Documents: label = "文档或表格"; break;
+            case Activity.Files: label = "文件管理"; break;
+            case Activity.Communications: label = "通讯应用 · 安静陪伴"; break;
+            case Activity.Other: label = "其他应用"; break;
+            case Activity.Away: label = "暂时离开"; break;
+            default: label = "等待识别"; break;
+        }
+        activityStatus.Header = "当前活动：" + label;
+    }
+
+    private static Activity ReadActivity()
+    {
+        IntPtr window = GetForegroundWindow();
+        if (window == IntPtr.Zero) return Activity.Unavailable;
+        uint processId;
+        GetWindowThreadProcessId(window, out processId);
+        if (processId == 0) return Activity.Unavailable;
+        string name;
+        try
+        {
+            using (Process process = Process.GetProcessById((int)processId)) name = process.ProcessName;
+        }
+        catch (ArgumentException) { return Activity.Unavailable; }
+        catch (InvalidOperationException) { return Activity.Unavailable; }
+        catch (System.ComponentModel.Win32Exception) { return Activity.Unavailable; }
+        var input = new LastInput { Size = (uint)Marshal.SizeOf(typeof(LastInput)) };
+        uint inactive = GetLastInputInfo(ref input) ? unchecked((uint)Environment.TickCount - input.Tick) : 0;
+        return ClassifyActivity(name, inactive);
+    }
+
+    private static Activity ClassifyActivity(string processName, uint inactive)
+    {
+        string normalized = processName.ToLowerInvariant();
+        switch (normalized)
+        {
+            case "lockapp": case "logonui": return Activity.Unavailable;
+            case "ms-teams": case "teams": case "zoom": case "webex": case "slack": case "dingtalk": case "feishu":
+                return Activity.Communications;
+        }
+        if (inactive >= AwayThreshold) return Activity.Away;
+        switch (normalized)
+        {
+            case "code": case "code - insiders": case "cursor": case "codex": case "chatgpt": case "devenv":
+            case "idea64": case "pycharm64": case "windsurf": case "windowsterminal": case "powershell": case "pwsh":
+                return Activity.Coding;
+            case "chrome": case "msedge": case "firefox": case "brave": case "opera": case "vivaldi": case "arc":
+                return Activity.Browsing;
+            case "winword": case "excel": case "powerpnt": case "onenote": case "wps": case "et": case "wpp":
+                return Activity.Documents;
+            case "explorer": return Activity.Files;
+            default: return Activity.Other;
+        }
+    }
+
+    private bool StartWalk(long now)
+    {
+        ScreenRect window, area;
+        if (!ReadWalkArea(out window, out area)) return false;
+        int destination = WalkTarget(window, area, random.Next(2) == 0);
+        if (destination == window.Left) return false;
+        BeginWalk(window, destination, window.Top, WalkDuration, now, false);
+        return true;
+    }
+
+    private bool CanFreeRoam { get { return autonomyEnabled && freeRoamEnabled && Topmost; } }
+    private bool RoamActivityAllowed { get { return activity != Activity.Unavailable && activity != Activity.Communications; } }
+
+    private void UpdateFreeRoam(long now)
+    {
+        if (!RoamActivityAllowed || now < nextRoamAction) return;
+        if (greetingPending)
+        {
+            greetingPending = false;
+            nextRoamAction = now + RoamStartDelay;
+            Play(Wave);
+            return;
+        }
+        if (!StartRoam(now)) FinishRoaming(now);
+    }
+
+    private bool StartRoam(long now)
+    {
+        ScreenRect window, area;
+        if (!ReadWalkArea(out window, out area)) return false;
+        ScreenPoint target;
+        if (!TryRoamTarget(window, area, random, out target)) return false;
+        int dx = target.X - window.Left;
+        int dy = target.Y - window.Top;
+        int duration = Clamp(660 + (int)(Math.Sqrt((double)dx * dx + (double)dy * dy) * 6), 1000, 4700);
+        BeginWalk(window, target.X, target.Y, duration, now, true);
+        return true;
+    }
+
+    private bool ReadWalkArea(out ScreenRect window, out ScreenRect area)
+    {
+        area = new ScreenRect();
+        if (!GetWindowRect(handle, out window)) return false;
+        var monitor = new MonitorInfo { Size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
+        IntPtr screen = MonitorFromWindow(handle, 2);
+        if (screen == IntPtr.Zero || !GetMonitorInfo(screen, ref monitor)) return false;
+        area = monitor.WorkArea;
+        return true;
+    }
+
+    private static bool TryRoamTarget(ScreenRect window, ScreenRect area, Random rng, out ScreenPoint target)
+    {
+        target = new ScreenPoint();
+        int minX = area.Left + 8;
+        int minY = area.Top + 8;
+        int maxX = area.Right - (window.Right - window.Left) - 8;
+        int maxY = area.Bottom - (window.Bottom - window.Top) - 8;
+        if (minX > maxX || minY > maxY) return false;
+        int currentX = Clamp(window.Left, minX, maxX);
+        int currentY = Clamp(window.Top, minY, maxY);
+        minX = Math.Max(minX, currentX - 520);
+        maxX = Math.Min(maxX, currentX + 520);
+        minY = Math.Max(minY, currentY - 310);
+        maxY = Math.Min(maxY, currentY + 310);
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            target.X = rng.Next(minX, maxX + 1);
+            target.Y = rng.Next(minY, maxY + 1);
+            if (Math.Abs(window.Left - target.X) + Math.Abs(window.Top - target.Y) >= 125) return true;
+        }
+        target.X = currentX - minX > maxX - currentX ? minX : maxX;
+        target.Y = currentY - minY > maxY - currentY ? minY : maxY;
+        return Math.Abs(window.Left - target.X) + Math.Abs(window.Top - target.Y) >= 60;
+    }
+
+    private void BeginWalk(ScreenRect window, int x, int y, int duration, long now, bool free)
+    {
+        walkFrom = window.Left;
+        walkTo = x;
+        walkFromY = window.Top;
+        walkToY = y;
+        walkDuration = duration;
+        walkStarted = now;
+        walking = true;
+        roaming = free;
+        Play(walkTo >= walkFrom ? MoveRight : MoveLeft);
+    }
+
+    private void StopWalk()
+    {
+        walking = roaming = lifestyleWalking = false;
+        Play(Idle);
+    }
+
+    private void StopFreeRoam()
+    {
+        roamFollowUp = false;
+        if (roaming) StopWalk();
+    }
+
+    private void FinishRoaming(long now)
+    {
+        nextRoamAction = now + random.Next(8500, 15001);
+        int reaction = ActivityReaction(activity, greetingPending);
+        if (greetingPending)
+        {
+            greetingPending = false;
+            Play(Wave);
+            return;
+        }
+        if (roamPlayNext)
+        {
+            roamFollowUp = true;
+            Play(Jump);
+        }
+        else Play(reaction == Idle ? Inspect : reaction);
+        roamPlayNext = !roamPlayNext;
+    }
+
+    private static int WalkTarget(ScreenRect window, ScreenRect area, bool right)
+    {
+        int min = area.Left;
+        int max = area.Right - (window.Right - window.Left);
+        if (window.Left < min || window.Left > max) return window.Left;
+        int direction = right ? WalkDistance : -WalkDistance;
+        int destination = window.Left + direction;
+        if (destination < min || destination > max) destination = window.Left - direction;
+        return Math.Max(min, Math.Min(max, destination));
+    }
+
+    private void AdvanceWalk(long now)
+    {
+        double progress = Math.Max(0, Math.Min(1, (now - walkStarted) / (double)walkDuration));
+        double eased = progress * progress * (3 - 2 * progress);
+        int x = walkFrom + (int)Math.Round((walkTo - walkFrom) * eased);
+        int y = walkFromY + (int)Math.Round((walkToY - walkFromY) * eased);
+        SetWindowPos(handle, IntPtr.Zero, x, y, 0, 0, 0x15);
+        if (progress < 1) return;
+        bool finishedRoam = roaming;
+        bool finishedLifeWalk = lifestyleWalking;
+        walking = roaming = lifestyleWalking = false;
+        if (finishedLifeWalk) { nextLifeAction = now + random.Next(18000, 30001); Play(Inspect); }
+        else if (finishedRoam) FinishRoaming(now);
+        else Play(Inspect);
+    }
+
+    private void CreateTrayIcon()
+    {
+        var menu = new Forms.ContextMenuStrip();
+        trayAlwaysOnTopMenu.Click += delegate { SetAlwaysOnTop(!alwaysOnTop); };
+        trayFullScreenMenu.Click += delegate { SetFullScreenOption(!floatInFullScreen); };
+        trayFreeRoamMenu.Click += delegate { SetFreeRoam(!freeRoamEnabled); };
+        menu.Items.Add(trayAlwaysOnTopMenu);
+        menu.Items.Add(trayFullScreenMenu);
+        menu.Items.Add(trayFreeRoamMenu);
+        menu.Items.Add("学习与陪伴", null, delegate { OpenCompanion(0); });
+        menu.Items.Add("坐到任务栏", null, delegate { SitOnTaskbar(true); });
+        menu.Items.Add("分析剪贴板", null, delegate { AnalyzeClipboard(); });
+        menu.Items.Add("退出大肥龙", null, delegate { Close(); });
+        var icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+        trayIcon = new Forms.NotifyIcon {
+            Text = "大肥龙桌宠",
+            Icon = icon ?? (System.Drawing.Icon)System.Drawing.SystemIcons.Application.Clone(),
+            ContextMenuStrip = menu,
+            Visible = true
+        };
+    }
+
+    private void SetFullScreenOption(bool enabled)
+    {
+        floatInFullScreen = enabled;
+        SyncTopmostMenus();
+        ApplyTopmost();
+        nextWindowCheck = 0;
+        UpdateWindowBehavior(clock.ElapsedMilliseconds);
+        SaveToggle(fullScreenFile, enabled);
+    }
+
+    private void SetAlwaysOnTop(bool enabled)
+    {
+        alwaysOnTop = enabled;
+        long now = clock.ElapsedMilliseconds;
+        if (enabled && hasPeek)
+        {
+            ClearPeek();
+            UpdatePeekVisual(now);
+        }
+        SyncTopmostMenus();
+        ApplyTopmost();
+        nextWindowCheck = 0;
+        UpdateWindowBehavior(now);
+        SaveToggle(alwaysOnTopFile, enabled);
+    }
+
+    private void SyncTopmostMenus()
+    {
+        alwaysOnTopMenu.IsChecked = trayAlwaysOnTopMenu.Checked = alwaysOnTop;
+        fullScreenMenu.IsChecked = trayFullScreenMenu.Checked = floatInFullScreen;
+        fullScreenMenu.IsEnabled = trayFullScreenMenu.Enabled = !alwaysOnTop;
+    }
+
+    private void ApplyTopmost()
+    {
+        bool requested = alwaysOnTop || (foregroundFullScreen && floatInFullScreen);
+        if (Topmost == requested) return;
+        Topmost = requested;
+        if (requested) nextRoamAction = clock.ElapsedMilliseconds + RoamStartDelay;
+        else StopFreeRoam();
+    }
+
+    private void SetFreeRoam(bool enabled)
+    {
+        freeRoamEnabled = enabled;
+        SyncRoamMenus();
+        nextRoamAction = clock.ElapsedMilliseconds + RoamStartDelay;
+        if (!enabled) StopFreeRoam();
+        SaveToggle(roamOffFile, !enabled);
+    }
+
+    private void SyncRoamMenus()
+    {
+        freeRoamMenu.IsChecked = trayFreeRoamMenu.Checked = freeRoamEnabled;
+    }
+
+    private static void SaveToggle(string path, bool enabled)
+    {
+        try
+        {
+            if (enabled) using (File.Create(path)) { }
+            else File.Delete(path);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void UpdateWindowBehavior(long now)
+    {
+        if (handle == IntPtr.Zero || now < nextWindowCheck) return;
+        nextWindowCheck = now + WindowPoll;
+        TrackForeground(GetForegroundWindow(), now);
+    }
+
+    private void TrackForeground(IntPtr owner, long now)
+    {
+        ScreenRect foreground, current;
+        var screen = new MonitorInfo { Size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
+        if (!GetWindowRect(handle, out current)) return;
+        ScreenRect anchor = current;
+        if (hasPeek)
+            anchor = new ScreenRect { Left = peek.X, Top = peek.Y, Right = peek.X + peekWidth, Bottom = peek.Y + peekHeight };
+        IntPtr monitor = MonitorFromRect(ref anchor, 2);
+        if (!GetMonitorInfo(monitor, ref screen)) return;
+        bool hasForeground = TryReadForeground(owner, out foreground);
+        if (hasForeground) lastSitCandidate = owner;
+        ObserveLifeForeground(owner, hasForeground, foreground, now);
+        foregroundFullScreen = hasForeground
+            && CoversMonitor(foreground, screen.Bounds)
+            && (!IsZoomed(owner) || (GetWindowLong(owner, -16) & 0x00C00000) == 0);
+        ApplyTopmost();
+        if (lifeSleeping || taskbarSitting) return;
+        if (UpdateSeat()) return;
+        if (alwaysOnTop || peekLeaving) return;
+        if (pressed || state != Idle || picture.ContextMenu.IsOpen || now < repositionAfter) return;
+
+        int overlap = hasForeground ? OverlapArea(anchor, foreground) : 0;
+        int required = hasPeek && owner == peekOwner ? 1 : (anchor.Right - anchor.Left) * (anchor.Bottom - anchor.Top) / 6;
+        bool covered = overlap >= Math.Max(1, required);
+        if (!covered || foregroundFullScreen || !autonomyEnabled)
+        {
+            if (hasPeek && !covered && autonomyEnabled)
+            {
+                LeavePeek(hasForeground ? owner : IntPtr.Zero, current, now);
+                return;
+            }
+            if (hasPeek) ClearPeek();
+            if (covered && !Topmost)
+                PositionPet(owner, current.Left, current.Top);
+            return;
+        }
+
+        PeekPlacement candidate;
+        if (!TryFindPeek(anchor, foreground, screen.WorkArea, out candidate))
+        {
+            PositionPet(owner, current.Left, current.Top);
+            ClearPeek();
+            return;
+        }
+
+        if (!hasPeek || peekOwner != owner || !peek.Equals(candidate))
+        {
+            peek = candidate;
+            peekOwner = owner;
+            peekWidth = current.Right - current.Left;
+            peekHeight = current.Bottom - current.Top;
+            hasPeek = true;
+            peekPopped = false;
+            peekGliding = false;
+            peekReturning = peekFollowUp = false;
+            peekReveal = 0;
+            StartPeekApproach(current, now);
+        }
+        else if (peekPopped && !peekReturning && now >= peekReturnAt && !picture.IsMouseOver)
+        {
+            peekReturning = true;
+            peekFollowUp = false;
+            StartPeekMotion(now);
+            Play(Jump);
+        }
+        else if (!peekApproaching && !peekPopped && peek.CanPop && now >= nextPeekPlay && !picture.IsMouseOver && !CompanionQuiet)
+        {
+            BeginPeekPlay(now, true);
+            nextPeekPlay = now + random.Next(26000, 42001);
+        }
+    }
+
+    private void StartPeekApproach(ScreenRect from, long now)
+    {
+        peekApproachFrom = new ScreenPoint { X = from.Left, Y = from.Top };
+        peekTravelDuration = PeekApproachDuration(peek.X - from.Left, peek.Y - from.Top);
+        peekApproachStarted = now;
+        peekReachedEdge = false;
+        peekApproaching = true;
+        PositionPet(peekOwner, from.Left, from.Top);
+    }
+
+    private static int PeekApproachDuration(int dx, int dy)
+    {
+        double distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
+        return distance < 2 ? 0 : Clamp(180 + (int)(distance * 4.6), 260, 4700);
+    }
+
+    private static double EasePeek(double time)
+    {
+        double progress = Math.Max(0, Math.Min(1, time));
+        return progress * progress * (3 - 2 * progress);
+    }
+
+    private void AdvancePeekApproach(long now)
+    {
+        long elapsed = now - peekApproachStarted;
+        if (!peekReachedEdge)
+        {
+            double movement = peekTravelDuration == 0 ? 1 : EasePeek(elapsed / (double)peekTravelDuration);
+            int x = peekApproachFrom.X + (int)Math.Round((peek.X - peekApproachFrom.X) * movement);
+            int y = peekApproachFrom.Y + (int)Math.Round((peek.Y - peekApproachFrom.Y) * movement);
+            PositionPet(peekOwner, x, y);
+            peekReachedEdge = elapsed >= peekTravelDuration;
+        }
+        if (elapsed < peekTravelDuration + PeekEmergenceDuration) return;
+        peekApproaching = false;
+        peekIdleStarted = now;
+        nextPeekPlay = now + random.Next(12000, 22001);
+    }
+
+    private void LeavePeek(IntPtr foreground, ScreenRect position, long now)
+    {
+        SuspendAutonomy();
+        if (foreground == IntPtr.Zero)
+        {
+            // The desktop is active. Raise within the ordinary band at the same coordinates.
+            SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0, 0x213);
+        }
+        else PositionPet(foreground, position.Left, position.Top);
+
+        if (peekApproaching)
+        {
+            ClearPeek();
+            Play(Jump);
+            return;
+        }
+        if (peekReveal >= 1) { ClearPeek(); return; }
+        peek.X = peek.OutX = position.Left;
+        peek.Y = peek.OutY = position.Top;
+        peekOwner = IntPtr.Zero;
+        peekLeaving = true;
+        BeginPeekPlay(now, false);
+        Play(Jump);
+    }
+
+    private void RevealPeekForInteraction(long now)
+    {
+        if (peekApproaching)
+        {
+            ClearPeek();
+            UpdatePeekVisual(now);
+            return;
+        }
+        if (!hasPeek || peekLeaving || !peek.CanPop) return;
+        if (!peekPopped || peekReturning) BeginPeekPlay(now, false);
+        peekFollowUp = false;
+        peekReturnAt = Math.Max(peekReturnAt, now + 2300);
+    }
+
+    private void BeginPeekPlay(long now, bool automatic)
+    {
+        peekPopped = true;
+        peekReturning = false;
+        peekFollowUp = automatic;
+        peekReturnAt = now + (automatic ? 3100 : 2300);
+        StartPeekMotion(now);
+        if (automatic) Play(Jump);
+    }
+
+    private void StartPeekMotion(long now)
+    {
+        peekStartReveal = peekReveal;
+        peekPopStarted = now;
+        peekGliding = true;
+    }
+
+    private void AdvancePeekPop(long now)
+    {
+        double progress = Math.Max(0, Math.Min(1, (now - peekPopStarted - PeekMotionDelay) / (double)PeekMotionDuration));
+        double eased = progress * progress * (3 - 2 * progress);
+        double destination = peekReturning ? 0 : 1;
+        peekReveal = peekStartReveal + (destination - peekStartReveal) * eased;
+        int x = peek.X + (int)Math.Round((peek.OutX - peek.X) * peekReveal);
+        int y = peek.Y + (int)Math.Round((peek.OutY - peek.Y) * peekReveal);
+        PositionPet(peekOwner, x, y);
+        peekGliding = progress < 1;
+        if (!peekGliding && peekLeaving) { ClearPeek(); return; }
+        if (peekGliding || !peekReturning) return;
+        peekReturning = false;
+        peekPopped = false;
+        peekIdleStarted = now;
+        Play(Idle);
+    }
+
+    private bool TryReadForeground(IntPtr owner, out ScreenRect bounds)
+    {
+        bounds = new ScreenRect();
+        if (owner == IntPtr.Zero || owner == handle || owner == GetShellWindow() || IsIconic(owner)) return false;
+        var type = new StringBuilder(64);
+        GetClassName(owner, type, type.Capacity);
+        string windowType = type.ToString();
+        if (windowType == "WorkerW" || windowType == "Progman" || windowType == "Shell_TrayWnd" || windowType == "Shell_SecondaryTrayWnd") return false;
+        ScreenRect candidate;
+        if (DwmGetWindowAttribute(owner, 9, out candidate, Marshal.SizeOf(typeof(ScreenRect))) != 0
+            && !GetWindowRect(owner, out candidate)) return false;
+        bounds = candidate;
+        return true;
+    }
+
+    private static bool CoversMonitor(ScreenRect window, ScreenRect screen)
+    {
+        return window.Left <= screen.Left + 3 && window.Top <= screen.Top + 3
+               && window.Right >= screen.Right - 3 && window.Bottom >= screen.Bottom - 3;
+    }
+
+    private static int OverlapArea(ScreenRect pet, ScreenRect window)
+    {
+        int width = Math.Max(0, Math.Min(pet.Right, window.Right) - Math.Max(pet.Left, window.Left));
+        int height = Math.Max(0, Math.Min(pet.Bottom, window.Bottom) - Math.Max(pet.Top, window.Top));
+        return width * height;
+    }
+
+    private static bool TryFindPeek(ScreenRect home, ScreenRect cover, ScreenRect area, out PeekPlacement best)
+    {
+        best = new PeekPlacement();
+        int score = int.MaxValue;
+        int width = home.Right - home.Left;
+        int height = home.Bottom - home.Top;
+        if (width <= 0 || height <= 0 || width > area.Right - area.Left || height > area.Bottom - area.Top) return false;
+
+        int minimumY = Math.Max(area.Top, cover.Top - height / 3);
+        int maximumY = Math.Min(area.Bottom - height, cover.Bottom - height * 2 / 3);
+        if (minimumY <= maximumY)
+        {
+            int y = Clamp(home.Top, minimumY, maximumY);
+            int leftGap = cover.Left - area.Left;
+            if (leftGap >= width / 2 && cover.Left <= area.Right)
+            {
+                int visible = Math.Min(leftGap, width * 3 / 5);
+                ConsiderPeek(home, area, new PeekPlacement(cover.Left - visible, y, cover.Left - width, y,
+                    WallEdge.Right, visible / (double)width), ref best, ref score);
+            }
+            int rightGap = area.Right - cover.Right;
+            if (rightGap >= width / 2 && cover.Right >= area.Left)
+            {
+                int visible = Math.Min(rightGap, width * 3 / 5);
+                ConsiderPeek(home, area, new PeekPlacement(cover.Right - width + visible, y, cover.Right, y,
+                    WallEdge.Left, 1 - visible / (double)width), ref best, ref score);
+            }
+        }
+
+        int minimumX = Math.Max(area.Left, cover.Left - width / 3);
+        int maximumX = Math.Min(area.Right - width, cover.Right - width * 2 / 3);
+        if (minimumX <= maximumX)
+        {
+            int x = Clamp(home.Left, minimumX, maximumX);
+            int topGap = cover.Top - area.Top;
+            if (topGap >= height * 2 / 5 && cover.Top <= area.Bottom)
+            {
+                int visible = Math.Min(topGap, height / 2);
+                ConsiderPeek(home, area, new PeekPlacement(x, cover.Top - visible, x, cover.Top - height,
+                    WallEdge.Below, visible / (double)height), ref best, ref score);
+            }
+            if (area.Bottom - cover.Bottom >= height && cover.Bottom >= area.Top)
+            {
+                int overlap = height / 5;
+                ConsiderPeek(home, area, new PeekPlacement(x, cover.Bottom - overlap, x, cover.Bottom,
+                    WallEdge.Above, overlap / (double)height), ref best, ref score);
+            }
+        }
+        return score != int.MaxValue;
+    }
+
+    private static void ConsiderPeek(ScreenRect home, ScreenRect area, PeekPlacement candidate, ref PeekPlacement best, ref int score)
+    {
+        int width = home.Right - home.Left;
+        int height = home.Bottom - home.Top;
+        if (candidate.X < area.Left || candidate.X + width > area.Right || candidate.Y < area.Top || candidate.Y + height > area.Bottom) return;
+        candidate.CanPop = candidate.OutX >= area.Left && candidate.OutX + width <= area.Right
+                           && candidate.OutY >= area.Top && candidate.OutY + height <= area.Bottom;
+        int distance = Math.Abs(home.Left - candidate.X) + Math.Abs(home.Top - candidate.Y) + (candidate.CanPop ? 0 : 24);
+        if (distance >= score) return;
+        score = distance;
+        best = candidate;
+    }
+
+    private static int Clamp(int value, int low, int high) { return Math.Max(low, Math.Min(high, value)); }
+
+    private void PositionPet(IntPtr behind, int x, int y)
+    {
+        // Inserting after a topmost window can promote the pet into the topmost group.
+        bool changeOrder = behind != IntPtr.Zero && (GetWindowLong(behind, -20) & 0x8) == 0;
+        SetWindowPos(handle, changeOrder ? behind : IntPtr.Zero, x, y, 0, 0, changeOrder ? 0x211u : 0x215u);
+    }
+
+    private void ClearPeek()
+    {
+        hasPeek = false;
+        peekPopped = false;
+        peekGliding = false;
+        peekReturning = peekFollowUp = false;
+        peekLeaving = false;
+        peekApproaching = peekReachedEdge = false;
+        peekReveal = 0;
+        peekOwner = IntPtr.Zero;
+    }
+
+    private void UpdatePeekVisual(long now)
+    {
+        if (!hasPeek || peekReveal >= 1)
+        {
+            picture.Opacity = 1;
+            wallPicture.Opacity = 0;
+            return;
+        }
+        long travelElapsed = now - peekApproachStarted;
+        if (peekApproaching && !peekReachedEdge)
+        {
+            double remaining = 1 - travelElapsed / (double)Math.Max(1, peekTravelDuration);
+            picture.Opacity = EasePeek(remaining * 3.5);
+            wallPicture.Opacity = 0;
+            int direction = peek.X < peekApproachFrom.X ? MoveLeft : MoveRight;
+            picture.Source = sprites[direction, Math.Max(0, travelElapsed / 120) % Timings[direction].Length];
+            return;
+        }
+        BitmapSource sprite = wallSprites[peek.Edge];
+        if (wallPicture.Source != sprite) wallPicture.Source = sprite;
+        double blend = Math.Max(0, Math.Min(1, (peekReveal - 0.13) / 0.63));
+        double emergence = peekApproaching ? EasePeek((travelElapsed - peekTravelDuration) / (double)PeekEmergenceDuration) : 1;
+        picture.Opacity = blend;
+        wallPicture.Opacity = (1 - blend) * emergence;
+
+        bool verticalWall = peek.Edge == WallEdge.Left || peek.Edge == WallEdge.Right;
+        double anchor = PeekArtworkAnchor(peek.Edge);
+        double width = picture.ActualWidth;
+        double height = picture.ActualHeight;
+        wallLean.CenterX = width * (verticalWall ? anchor : 0.5);
+        wallLean.CenterY = height * (verticalWall ? 0.46 : anchor);
+        wallLean.Angle = peekPopped || peekApproaching ? 0 : 0.65 * Math.Sin((now - peekIdleStarted) / 620.0);
+        double revealX = (peek.OutX - peek.X) * peekReveal * width / peekWidth;
+        double revealY = (peek.OutY - peek.Y) * peekReveal * height / peekHeight;
+        wallOffset.X = (verticalWall ? (peek.Contact - anchor) * width : 0) - revealX;
+        wallOffset.Y = (verticalWall ? 0 : (peek.Contact - anchor) * height) - revealY;
+        double hidden = 1 - emergence;
+        if (verticalWall) wallOffset.X += (peek.Edge == WallEdge.Right ? 1 : -1) * width * 0.30 * hidden;
+        else wallOffset.Y += (peek.Edge == WallEdge.Below ? 1 : -1) * height * 0.28 * hidden;
+    }
+
+    private static double PeekArtworkAnchor(WallEdge edge)
+    {
+        switch (edge)
+        {
+            case WallEdge.Right: return WallRightAnchor;
+            case WallEdge.Left: return WallLeftAnchor;
+            case WallEdge.Below: return WallBelowAnchor;
+            default: return WallAboveAnchor;
+        }
+    }
+
+    private bool ReactToHover()
+    {
+        ScreenPoint cursor;
+        if (!picture.IsMouseOver || !GetCursorPos(out cursor))
+        {
+            hoverDeadline = 0;
+            hoverReacted = false;
+            return false;
+        }
+        long now = clock.ElapsedMilliseconds;
+        if (hoverDeadline == 0 || Math.Abs(cursor.X - hoverPoint.X) > 10 || Math.Abs(cursor.Y - hoverPoint.Y) > 10)
+        {
+            hoverPoint = cursor;
+            hoverDeadline = now + HoverDelay;
+            hoverReacted = false;
+        }
+        if (hoverReacted || now < hoverDeadline) return false;
+        PlayReaction(Inspect);
+        return true;
+    }
+
+    private bool ShowGaze()
+    {
+        ScreenPoint cursor;
+        if (!picture.IsLoaded || !GetCursorPos(out cursor)) return false;
+        Point local = picture.PointFromScreen(new Point(cursor.X, cursor.Y));
+        double x = local.X - picture.ActualWidth / 2;
+        double y = local.Y - picture.ActualHeight * 0.38;
+        double distance = x * x + y * y;
+        if (distance < 25 * 25 || distance > 235 * 235) return false;
+        double angle = Math.Atan2(x, -y) * 180 / Math.PI;
+        int direction = ((int)Math.Floor((angle + 360 + 11.25) / 22.5)) % 16;
+        BitmapSource current = sprites[9 + direction / 8, direction % 8];
+        if (picture.Source != current) picture.Source = current;
+        return true;
+    }
+
+    private void BeginPress(object sender, MouseButtonEventArgs e)
+    {
+        InterruptLifestyle();
+        SuspendAutonomy();
+        ScreenRect bounds;
+        if (picture.ContextMenu.IsOpen || !GetCursorPos(out pressPoint) || !GetWindowRect(handle, out bounds)) return;
+        windowAtPress = new ScreenPoint { X = bounds.Left, Y = bounds.Top };
+        lastDragPoint = pressPoint;
+        pressed = picture.CaptureMouse();
+        dragging = false;
+        e.Handled = pressed;
+    }
+
+    private void ContinuePress(object sender, MouseEventArgs e)
+    {
+        ScreenPoint cursor;
+        if (!pressed || !GetCursorPos(out cursor)) return;
+        int dx = cursor.X - pressPoint.X;
+        int dy = cursor.Y - pressPoint.Y;
+        if (!dragging && Math.Abs(dx) < 5 && Math.Abs(dy) < 5) return;
+        if (!dragging)
+        {
+            ResetClickSequence();
+            taskbarSitting = false;
+            seatedWindow = IntPtr.Zero;
+            ClearPeek();
+        }
+        dragging = true;
+        if (state != MoveRight && state != MoveLeft) Play(dx < 0 ? MoveLeft : MoveRight);
+        int delta = cursor.X - lastDragPoint.X;
+        if (Math.Abs(delta) >= 2)
+        {
+            int direction = delta < 0 ? MoveLeft : MoveRight;
+            if (state != direction) Play(direction);
+        }
+        lastDragPoint = cursor;
+        SetWindowPos(handle, IntPtr.Zero, windowAtPress.X + dx, windowAtPress.Y + dy, 0, 0, 0x15);
+    }
+
+    private void EndPress(object sender, MouseButtonEventArgs e)
+    {
+        if (!pressed) return;
+        bool wasDrag = dragging;
+        pressed = dragging = false;
+        picture.ReleaseMouseCapture();
+        e.Handled = true;
+        if (wasDrag)
+        {
+            repositionAfter = clock.ElapsedMilliseconds + 2000;
+            ScreenPoint drop;
+            if (GetCursorPos(out drop)) TrySit(GetForegroundWindow(), true, drop.X, drop.Y);
+            Play(Idle);
+            return;
+        }
+        ReactToLeftClick(clock.ElapsedMilliseconds);
+    }
+
+    private void CancelPress()
+    {
+        if (!pressed) return;
+        pressed = dragging = false;
+        ResetClickSequence();
+        Play(Idle);
+    }
+
+    private static IntPtr KeepDesktopFocus(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message != 0x21) return IntPtr.Zero; // WM_MOUSEACTIVATE
+        handled = true;
+        return new IntPtr(3); // MA_NOACTIVATE, still deliver the click.
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct ScreenPoint { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct ScreenRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct LastInput { public uint Size, Tick; }
+    [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public uint Size; public ScreenRect Bounds, WorkArea; public uint Flags; }
+    private struct PeekPlacement
+    {
+        public int X, Y, OutX, OutY;
+        public WallEdge Edge;
+        public double Contact;
+        public bool CanPop;
+        public PeekPlacement(int x, int y, int outX, int outY, WallEdge edge, double contact)
+        {
+            X = x;
+            Y = y;
+            OutX = outX;
+            OutY = outY;
+            Edge = edge;
+            Contact = contact;
+            CanPop = false;
+        }
+    }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out ScreenPoint point);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out ScreenRect bounds);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInput input);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(ref ScreenRect bounds, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out ScreenRect bounds, int size);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+}

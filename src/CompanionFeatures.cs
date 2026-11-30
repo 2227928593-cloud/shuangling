@@ -1,0 +1,375 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
+
+internal sealed partial class ShuanglingDesktop
+{
+    private const string StartupName = "大肥龙桌宠";
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private readonly TextBlock companionEffect = new TextBlock {
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+        IsHitTestVisible = false, FontSize = 14, FontWeight = FontWeights.SemiBold,
+        Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromArgb(224, 78, 49, 108)),
+        Padding = new Thickness(5, 2, 5, 2), Visibility = Visibility.Collapsed
+    };
+    private static readonly HttpClient weatherClient = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+    private readonly JavaScriptSerializer json = new JavaScriptSerializer();
+    private readonly string companionFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "companion.json");
+    private CompanionData companion;
+    private Window companionWindow;
+    private TabControl companionTabs;
+    private TextBlock focusStatus, weatherStatus;
+    private ListBox tasksView, memoriesView;
+    private DateTime focusUntil;
+    private bool breakTime, applyingWeather;
+    private int pausedSeconds, weatherOutfit;
+    private long nextCompanionTick, effectUntil;
+    private long clickSpeechAt;
+    private int clickVoicePose;
+    private DateTime nextWeatherRefresh;
+    private string weatherSummary = "请先设置城市";
+    private object voice;
+    private BitmapSource seatedSprite;
+    private BitmapSource[] dragFrames, outfits;
+    private IntPtr seatedWindow, lastSitCandidate;
+    private double seatedAcross;
+    private bool seatedBelow;
+
+    public sealed class DayTask { public string Text { get; set; } public bool Done { get; set; } }
+    public sealed class CompanionData
+    {
+        public string Subject { get; set; }
+        public string Day { get; set; }
+        public List<DayTask> Tasks { get; set; }
+        public List<string> Memories { get; set; }
+        public bool Quiet { get; set; }
+        public bool Voice { get; set; }
+        public bool Startup { get; set; }
+        public bool Holiday { get; set; }
+        public string City { get; set; }
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+        public string HolidaySeen { get; set; }
+        public CompanionData() { Tasks = new List<DayTask>(); Memories = new List<string>(); Holiday = true; }
+    }
+
+    private bool CompanionQuiet { get { return companion != null && (companion.Quiet || (focusUntil != DateTime.MinValue && !breakTime)); } }
+
+    private void AddCompanionMenu(ContextMenu menu)
+    {
+        companion = LoadCompanion();
+        seatedSprite = ReadArt("seated.png");
+        dragFrames = ReadArtStrip("flap.png", 4);
+        outfits = ReadArtStrip("outfits.png", 3);
+        var group = new MenuItem { Header = "学习与陪伴" };
+        AddCompanionItem(group, "番茄钟与今日任务", delegate { OpenCompanion(0); });
+        AddCompanionItem(group, "专属回忆日记", delegate { OpenCompanion(1); });
+        AddCompanionItem(group, "天气、语音与问候", delegate { OpenCompanion(2); });
+        AddCompanionItem(group, "分析剪贴板", AnalyzeClipboard);
+        AddCompanionItem(group, "坐到当前窗口边缘", delegate {
+            if (!TrySit(GetForegroundWindow(), false, 0, 0) && !TrySit(lastSitCandidate, false, 0, 0))
+                Say("先点一下想坐的窗口。", Inspect, false);
+        });
+        AddCompanionItem(group, "离开窗沿", delegate { if (seatedWindow != IntPtr.Zero) { seatedWindow = IntPtr.Zero; Play(Jump); } });
+        AddCompanionItem(group, "切换勿扰", delegate { SetQuiet(!companion.Quiet); });
+        menu.Items.Add(group);
+    }
+
+    private void AddCompanionItem(MenuItem parent, string label, Action handler)
+    {
+        var item = new MenuItem { Header = label };
+        item.Click += delegate { handler(); };
+        parent.Items.Add(item);
+    }
+
+    private CompanionData LoadCompanion()
+    {
+        try { if (File.Exists(companionFile)) return json.Deserialize<CompanionData>(File.ReadAllText(companionFile)) ?? new CompanionData(); }
+        catch (IOException) { }
+        catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
+        return new CompanionData();
+    }
+
+    private void SaveCompanion()
+    {
+        string stage = companionFile + ".pending";
+        try
+        {
+            File.WriteAllText(stage, json.Serialize(companion));
+            if (File.Exists(companionFile)) File.Replace(stage, companionFile, null);
+            else File.Move(stage, companionFile);
+        }
+        catch (IOException) { ShowEffect("保存失败"); }
+        catch (UnauthorizedAccessException) { ShowEffect("保存失败"); }
+    }
+
+    private void CompanionTick(long now)
+    {
+        if (now < nextCompanionTick) return;
+        nextCompanionTick = now + 500;
+        if (now >= effectUntil) companionEffect.Visibility = Visibility.Collapsed;
+        if (now >= speechUntil && speechWindow != null && speechWindow.IsVisible) speechWindow.Hide();
+        if (clickSpeechAt != 0 && now >= clickSpeechAt)
+        {
+            clickSpeechAt = 0;
+            if (clickCount == 1 && !pressed)
+                SpeakDialogue(clickVoicePose == Wave ? "嗨，见到你真好。" : clickVoicePose == AskForAttention ? "再陪我一小会儿嘛。" : "嗯？你在看什么呀？", true);
+        }
+        DateTime utc = DateTime.UtcNow;
+        if (focusUntil != DateTime.MinValue && utc >= focusUntil) CompletePhase(utc);
+        RefreshFocusStatus();
+        if (!String.IsNullOrWhiteSpace(companion.Subject) && companion.Day != DateTime.Today.ToString("yyyy-MM-dd")) EnsureTasks(false);
+        if (!String.IsNullOrEmpty(companion.City) && utc >= nextWeatherRefresh) RefreshWeather();
+        string holiday = HolidayName(DateTime.Today);
+        string today = DateTime.Today.ToString("yyyy-MM-dd");
+        if (companion.Holiday && !CompanionQuiet && holiday != null && companion.HolidaySeen != today)
+        {
+            companion.HolidaySeen = today;
+            SaveCompanion();
+            Celebrate(holiday);
+        }
+    }
+
+    private void StartFocus(int minutes)
+    {
+        breakTime = false;
+        pausedSeconds = 0;
+        focusUntil = DateTime.UtcNow.AddMinutes(minutes);
+        SuspendAutonomy();
+        CancelSpeech();
+        if (state == Idle) Play(Work);
+        ShowEffect("陪你专注");
+        RefreshFocusStatus();
+    }
+
+    private void CompletePhase(DateTime utc)
+    {
+        if (breakTime)
+        {
+            focusUntil = DateTime.MinValue;
+            breakTime = false;
+            Say("休息结束。", Wave, true);
+            return;
+        }
+        breakTime = true;
+        focusUntil = utc.AddMinutes(5);
+        AddMemory("完成一轮专注" + (String.IsNullOrWhiteSpace(companion.Subject) ? "。" : " · " + companion.Subject));
+        Say("专注完成，休息五分钟。", Wave, true);
+    }
+
+    private void RefreshFocusStatus()
+    {
+        if (focusStatus == null) return;
+        int seconds = focusUntil == DateTime.MinValue ? pausedSeconds : Math.Max(0, (int)Math.Ceiling((focusUntil - DateTime.UtcNow).TotalSeconds));
+        focusStatus.Text = seconds == 0 ? "准备开始" : (pausedSeconds != 0 ? "已暂停 " : breakTime ? "休息 " : "专注 ")
+            + (seconds / 60).ToString("00") + ":" + (seconds % 60).ToString("00");
+    }
+
+    private void PauseOrResume()
+    {
+        if (pausedSeconds != 0)
+        {
+            focusUntil = DateTime.UtcNow.AddSeconds(pausedSeconds);
+            pausedSeconds = 0;
+            if (CompanionQuiet) SuspendAutonomy();
+        }
+        else if (focusUntil != DateTime.MinValue)
+        {
+            pausedSeconds = Math.Max(1, (int)Math.Ceiling((focusUntil - DateTime.UtcNow).TotalSeconds));
+            focusUntil = DateTime.MinValue;
+        }
+        RefreshFocusStatus();
+    }
+
+    private void EnsureTasks(bool regenerate)
+    {
+        string today = DateTime.Today.ToString("yyyy-MM-dd");
+        if (!regenerate && companion.Day == today) return;
+        string subject = companion.Subject ?? "";
+        var topics = Regex.Split(subject, "[，,、；;\\r\\n]").Select(x => x.Trim()).Where(x => x.Length > 0).Take(3).ToList();
+        companion.Day = today;
+        companion.Tasks = new List<DayTask>();
+        if (topics.Count != 0)
+        {
+            int day = DateTime.Today.DayOfYear;
+            string recall = day % 2 == 0 ? "闭卷写下 3 个要点" : "用自己的话解释一个概念";
+            string practice = day % 2 == 0 ? "做一道题或完成一个小案例" : "复现一个例子，再做一次变式练习";
+            companion.Tasks.Add(new DayTask { Text = "复习「" + topics[day % topics.Count] + "」，" + recall + "（10 分钟）" });
+            companion.Tasks.Add(new DayTask { Text = "练习「" + topics[(day + 1) % topics.Count] + "」，" + practice + "（25 分钟）" });
+            companion.Tasks.Add(new DayTask { Text = "整理「" + topics[(day + 2) % topics.Count] + "」的一个卡点，写下明天第一步（5 分钟）" });
+        }
+        SaveCompanion();
+        RefreshTasks();
+    }
+
+    private void RefreshTasks()
+    {
+        if (tasksView == null) return;
+        tasksView.Items.Clear();
+        foreach (DayTask task in companion.Tasks)
+        {
+            var box = new CheckBox { Content = task.Text, IsChecked = task.Done, Margin = new Thickness(3) };
+            box.Click += delegate { task.Done = box.IsChecked == true; SaveCompanion(); };
+            tasksView.Items.Add(box);
+        }
+    }
+
+    private void AddMemory(string entry)
+    {
+        if (String.IsNullOrWhiteSpace(entry)) return;
+        companion.Memories.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm") + "  " + entry.Trim());
+        SaveCompanion();
+        RefreshMemories();
+    }
+
+    private void RefreshMemories()
+    {
+        if (memoriesView != null) memoriesView.ItemsSource = companion.Memories.AsEnumerable().Reverse().ToArray();
+    }
+
+    private void SetQuiet(bool enabled)
+    {
+        companion.Quiet = enabled;
+        if (enabled) { SuspendAutonomy(); CancelSpeech(); }
+        SaveCompanion();
+        ShowEffect(enabled ? "安静陪伴" : "已恢复互动");
+    }
+
+    private void Talk(string words)
+    {
+        if (!companion.Voice || CompanionQuiet) return;
+        try
+        {
+            if (voice == null)
+            {
+                voice = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpVoice", true));
+                object tokens = VoiceCall(voice, "GetVoices", BindingFlags.InvokeMethod, "Language=804", "");
+                try
+                {
+                    if (Convert.ToInt32(VoiceCall(tokens, "Count", BindingFlags.GetProperty)) > 0)
+                    {
+                        object token = VoiceCall(tokens, "Item", BindingFlags.InvokeMethod, 0);
+                        VoiceCall(voice, "Voice", BindingFlags.SetProperty, token);
+                        Marshal.ReleaseComObject(token);
+                    }
+                }
+                finally { Marshal.ReleaseComObject(tokens); }
+            }
+            int rate = words.EndsWith("呀？") || state == Sulk || state == Inspect ? -1 : state == Wave || state == Jump || words.Contains("真好") ? 1 : 0;
+            VoiceCall(voice, "Rate", BindingFlags.SetProperty, rate);
+            VoiceCall(voice, "Speak", BindingFlags.InvokeMethod, words, 3);
+        }
+        catch (COMException) { ShowEffect("语音暂不可用"); }
+        catch (TargetInvocationException) { ShowEffect("语音暂不可用"); }
+        catch (InvalidOperationException) { ShowEffect("语音暂不可用"); }
+    }
+
+    private void SpeakClickLater(long now, int reaction)
+    {
+        if (!companion.Voice || CompanionQuiet) return;
+        clickVoicePose = reaction;
+        clickSpeechAt = now + ClickGap + 20;
+    }
+
+    private static object VoiceCall(object obj, string name, BindingFlags flags, params object[] args)
+    {
+        return obj.GetType().InvokeMember(name, flags, null, obj, args);
+    }
+
+    private void CancelSpeech()
+    {
+        if (voice == null) return;
+        try { VoiceCall(voice, "Speak", BindingFlags.InvokeMethod, "", 3); }
+        catch (COMException) { }
+        catch (TargetInvocationException) { }
+    }
+
+    private void ShowEffect(string message)
+    {
+        companionEffect.Text = message;
+        companionEffect.Visibility = Visibility.Visible;
+        effectUntil = clock.ElapsedMilliseconds + 2900;
+    }
+
+    private void Say(string words, int action, bool audible)
+    {
+        if (state == Idle && !pressed && !hasPeek) Play(action);
+        SpeakDialogue(words, audible);
+    }
+
+    private void GreetLogin()
+    {
+        string greeting = DateTime.Now.Hour < 12 ? "早上好，今天也一起加油。" : "欢迎回来，今天也有我陪着。";
+        Say(greeting, Wave, true);
+    }
+
+    private void GreetShutdown()
+    {
+        if (companion.Startup && !CompanionQuiet) Say("辛苦了，下次见。", Wave, true);
+    }
+
+    private void ChangeStartup(bool enabled)
+    {
+        try
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
+            {
+                if (enabled) key.SetValue(StartupName, "\"" + Assembly.GetExecutingAssembly().Location + "\" --login");
+                else key.DeleteValue(StartupName, false);
+            }
+            companion.Startup = enabled;
+            SaveCompanion();
+        }
+        catch (UnauthorizedAccessException) { ShowEffect("无法修改开机设置"); }
+        catch (System.Security.SecurityException) { ShowEffect("无法修改开机设置"); }
+    }
+
+    private static string HolidayName(DateTime date)
+    {
+        if (date.Month == 1 && date.Day == 1) return "元旦快乐";
+        if (date.Month == 10 && date.Day == 1) return "国庆快乐";
+        if (date.Month == 10 && date.Day == 31) return "万圣节快乐";
+        if (date.Month == 12 && date.Day == 25) return "圣诞快乐";
+        String lunar = String.Empty;
+        var calendar = new ChineseLunisolarCalendar();
+        if (date < calendar.MinSupportedDateTime || date > calendar.MaxSupportedDateTime) return null;
+        int month = calendar.GetMonth(date), day = calendar.GetDayOfMonth(date), leap = calendar.GetLeapMonth(calendar.GetYear(date));
+        if (leap > 0 && month == leap) return null;
+        if (leap > 0 && month > leap) month--;
+        if (month == 1 && day == 1) lunar = "春节快乐";
+        if (month == 8 && day == 15) lunar = "中秋快乐";
+        return lunar.Length == 0 ? null : lunar;
+    }
+
+    private void Celebrate(string holiday)
+    {
+        SpeakDialogue(holiday + "！", true);
+        if (state == Idle && !pressed && !hasPeek)
+        {
+            clickReactions.Enqueue(holiday.StartsWith("春节") ? Jump : holiday.StartsWith("中秋") ? Inspect : Wave);
+            clickReactions.Enqueue(holiday.StartsWith("圣诞") ? Wave : AskForAttention);
+            Play(holiday.StartsWith("中秋") ? Wave : Jump);
+        }
+    }
+
+    private void CloseCompanion()
+    {
+        if (companionWindow != null) companionWindow.Close();
+        if (speechWindow != null) speechWindow.Close();
+        if (voice != null) { CancelSpeech(); Marshal.ReleaseComObject(voice); voice = null; }
+    }
+}

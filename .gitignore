@@ -1,0 +1,9 @@
+/dist/
+companion.json
+companion.json.pending
+desktop-pet.*
+*.pending
+*.rollback
+*.user
+bin/
+obj/
