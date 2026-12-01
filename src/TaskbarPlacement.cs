@@ -116,7 +116,7 @@ internal sealed partial class ShuanglingDesktop
         return true;
     }
 
-    private static Int32Rect MeasureSeatedArt(BitmapSource sprite)
+    private static Int32Rect MeasureSpriteArt(BitmapSource sprite)
     {
         var fullCell = new Int32Rect(0, 0, CellWidth, CellHeight);
         if (sprite == null || sprite.PixelWidth != CellWidth || sprite.PixelHeight != CellHeight) return fullCell;

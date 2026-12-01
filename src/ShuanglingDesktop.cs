@@ -45,8 +45,11 @@ internal sealed partial class ShuanglingDesktop : Window
     private const int PeekPatReactionCount = 2;
     private const int PeekDragDistance = 24;
     private const int PeekDragHold = 230;
-    private const double WallRightAnchor = 115.0 / CellWidth;
-    private const double WallLeftAnchor = 77.0 / CellWidth;
+    // Keep the visible claws slightly over the clip line so their transparent edges
+    // cannot leave a gap, even when the pet turns its head.
+    private const double WallRightAnchor = 109.0 / CellWidth;
+    private const double WallLeftAnchor = 80.0 / CellWidth;
+    private const double WallGripHeight = 118.0 / CellHeight;
     private const double WallBelowAnchor = 104.0 / CellHeight;
     private const double WallAboveAnchor = 1 - WallBelowAnchor;
     private static readonly int[] SingleClickReactions = { Wave, AskForAttention, Inspect };
@@ -65,6 +68,7 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private readonly BitmapSource[,] sprites;
     private readonly Dictionary<WallEdge, BitmapSource> wallSprites;
+    private readonly Dictionary<BitmapSource, Int32Rect> spriteBounds = new Dictionary<BitmapSource, Int32Rect>();
     private readonly Image picture = new Image { Stretch = Stretch.Uniform };
     private readonly Image wallPicture = new Image { Stretch = Stretch.Uniform, IsHitTestVisible = false, Opacity = 0 };
     private readonly Grid wallLayer = new Grid();
@@ -106,7 +110,7 @@ internal sealed partial class ShuanglingDesktop : Window
     private int walkFrom, walkTo, walkFromY, walkToY, walkDuration;
     private bool alwaysOnTop, floatInFullScreen, foregroundFullScreen, hasPeek, peekPopped, peekGliding;
     private bool peekReturning, peekFollowUp, peekLeaving;
-    private bool peekApproaching, peekReachedEdge;
+    private bool peekApproaching, peekReachedEdge, peekFollowingSelectedWindow;
     private ScreenPoint peekApproachFrom;
     private int peekTravelDuration;
     private long peekApproachStarted;
@@ -838,9 +842,10 @@ internal sealed partial class ShuanglingDesktop : Window
         ScreenRect foreground, current;
         var screen = new MonitorInfo { Size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
         if (!GetWindowRect(handle, out current)) return;
+        IntPtr activeWindow = owner;
         owner = ResolvePeekForeground(owner, current, now);
         ScreenRect anchor = current;
-        if (hasPeek)
+        if (hasPeek && !peekApproaching)
             anchor = new ScreenRect { Left = peek.X, Top = peek.Y, Right = peek.X + peekWidth, Bottom = peek.Y + peekHeight };
         IntPtr monitor = MonitorFromRect(ref anchor, 2);
         if (!GetMonitorInfo(monitor, ref screen)) return;
@@ -856,6 +861,28 @@ internal sealed partial class ShuanglingDesktop : Window
         if (lifeSleeping || taskbarSitting) return;
         if (UpdateSeat()) return;
         if (alwaysOnTop || peekLeaving) return;
+        if (hasPeek && !peekApproaching && !peekPopped && !pressed && !picture.ContextMenu.IsOpen)
+        {
+            ScreenRect activeBounds = foreground;
+            bool hasActiveBounds = activeWindow == owner ? hasForeground : TryReadForeground(activeWindow, out activeBounds);
+            if (TrackCoverDrag(hasActiveBounds ? activeWindow : IntPtr.Zero, activeBounds, current, now)) return;
+        }
+        if (hasPeek && (!peekApproaching || peekReachedEdge) && hasForeground && owner != peekOwner &&
+            !foregroundFullScreen && IsWindowVisible(peekOwner))
+        {
+            ScreenRect attachedCover;
+            if (TryReadForeground(peekOwner, out attachedCover))
+            {
+                owner = peekOwner;
+                foreground = attachedCover;
+            }
+        }
+        if (peekApproaching)
+        {
+            if (!pressed && !picture.ContextMenu.IsOpen)
+                TrackPeekApproach(hasForeground ? owner : IntPtr.Zero, foreground, current, screen.WorkArea, now);
+            return;
+        }
         if (pressed || state != Idle || picture.ContextMenu.IsOpen || now < repositionAfter) return;
         if (owner == thrownFromWindow && now < thrownUntil) return;
 
@@ -886,9 +913,12 @@ internal sealed partial class ShuanglingDesktop : Window
             lastGripSample = now;
         }
 
-        int overlap = hasForeground ? OverlapArea(anchor, foreground) : 0;
-        int required = hasPeek && owner == peekOwner ? 1 : (anchor.Right - anchor.Left) * (anchor.Bottom - anchor.Top) / 6;
-        bool covered = overlap >= Math.Max(1, required);
+        bool attachedToCover = hasPeek && owner == peekOwner;
+        ScreenRect subject = attachedToCover ? anchor : hasForeground ? VisiblePetBounds(current) : current;
+        int overlap = hasForeground ? OverlapArea(subject, foreground) : 0;
+        int required = attachedToCover ? 1 : Math.Max(1, OverlapArea(subject, subject) / 6);
+        bool covered = overlap >= required && (attachedToCover || IsWindowAbovePet(owner));
+        if (!attachedToCover) anchor = current;
         if (!covered || foregroundFullScreen || !autonomyEnabled)
         {
             if (hasPeek && !covered && autonomyEnabled)
@@ -916,21 +946,7 @@ internal sealed partial class ShuanglingDesktop : Window
             PositionPet(owner, peek.X, peek.Y);
         }
         else if (!hasPeek || peekOwner != owner || !peek.Equals(candidate))
-        {
-            peek = candidate;
-            peekOwner = owner;
-            lastGripCover = foreground;
-            lastGripSample = now;
-            lastGripMovement = now;
-            peekWidth = current.Right - current.Left;
-            peekHeight = current.Bottom - current.Top;
-            hasPeek = true;
-            peekPopped = false;
-            peekGliding = false;
-            peekReturning = peekFollowUp = false;
-            peekReveal = 0;
-            StartPeekApproach(current, now);
-        }
+            StartPeekApproach(owner, foreground, current, candidate, now);
         else if (peekPopped && !peekReturning && now >= peekReturnAt && !picture.IsMouseOver)
         {
             peekReturning = true;
@@ -944,6 +960,38 @@ internal sealed partial class ShuanglingDesktop : Window
             BeginPeekPlay(now, true);
             nextPeekPlay = now + random.Next(50000, 80001);
         }
+    }
+
+    private void TrackPeekApproach(IntPtr owner, ScreenRect cover, ScreenRect current, ScreenRect area, long now)
+    {
+        bool sameCover = owner == peekOwner;
+        bool followSelection = sameCover ? peekFollowingSelectedWindow : !peekReachedEdge;
+        if (owner != IntPtr.Zero && IsWindowVisible(owner) && !foregroundFullScreen && autonomyEnabled &&
+            (followSelection || OverlapArea(current, cover) > 0))
+        {
+            if (sameCover && cover.Equals(lastGripCover)) return;
+            if (followSelection)
+            {
+                var targetMonitor = new MonitorInfo { Size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
+                if (GetMonitorInfo(MonitorFromRect(ref cover, 2), ref targetMonitor))
+                    area = targetMonitor.WorkArea;
+            }
+            PeekPlacement candidate;
+            if (TryFindPeek(current, cover, area, sameCover ? (WallEdge?)peek.Edge : null, out candidate))
+            {
+                StartPeekApproach(owner, cover, current, candidate, now, followSelection);
+                return;
+            }
+        }
+
+        SuspendAutonomy();
+        if (owner == IntPtr.Zero || (GetWindowLong(owner, -20) & 0x8) != 0)
+            SetWindowPos(handle, IntPtr.Zero, 0, 0, 0, 0, 0x213);
+        else
+            PositionPet(owner, current.Left, current.Top);
+        ClearPeek();
+        Play(Idle);
+        UpdatePeekVisual(now);
     }
 
     private IntPtr ResolvePeekForeground(IntPtr owner, ScreenRect pet, long now)
@@ -994,8 +1042,18 @@ internal sealed partial class ShuanglingDesktop : Window
         peek.OutY = Clamp(current.Top + dy, area.Top, Math.Max(area.Top, area.Bottom - peekHeight));
     }
 
-    private void StartPeekApproach(ScreenRect from, long now)
+    private void StartPeekApproach(IntPtr owner, ScreenRect cover, ScreenRect from, PeekPlacement target, long now,
+        bool followSelection = false)
     {
+        peek = target;
+        peekOwner = owner;
+        lastGripCover = cover;
+        lastGripSample = lastGripMovement = now;
+        peekWidth = from.Right - from.Left;
+        peekHeight = from.Bottom - from.Top;
+        hasPeek = true;
+        peekPopped = peekGliding = peekReturning = peekFollowUp = false;
+        peekReveal = 0;
         peekPatUntil = 0;
         holdPeekAfterPat = false;
         peekApproachFrom = new ScreenPoint { X = from.Left, Y = from.Top };
@@ -1003,6 +1061,7 @@ internal sealed partial class ShuanglingDesktop : Window
         peekApproachStarted = now;
         peekReachedEdge = false;
         peekApproaching = true;
+        peekFollowingSelectedWindow = followSelection;
         PositionPet(peekOwner, from.Left, from.Top);
     }
 
@@ -1045,12 +1104,6 @@ internal sealed partial class ShuanglingDesktop : Window
         }
         else PositionPet(foreground, position.Left, position.Top);
 
-        if (peekApproaching)
-        {
-            ClearPeek();
-            Play(Jump);
-            return;
-        }
         if (peekReveal >= 1) { ClearPeek(); return; }
         peek.X = peek.OutX = position.Left;
         peek.Y = peek.OutY = position.Top;
@@ -1121,6 +1174,32 @@ internal sealed partial class ShuanglingDesktop : Window
         int width = Math.Max(0, Math.Min(pet.Right, window.Right) - Math.Max(pet.Left, window.Left));
         int height = Math.Max(0, Math.Min(pet.Bottom, window.Bottom) - Math.Max(pet.Top, window.Top));
         return width * height;
+    }
+
+    private ScreenRect VisiblePetBounds(ScreenRect window)
+    {
+        var sprite = picture.Source as BitmapSource;
+        if (sprite == null) return window;
+        Int32Rect art;
+        if (!spriteBounds.TryGetValue(sprite, out art))
+        {
+            art = MeasureSpriteArt(sprite);
+            spriteBounds.Add(sprite, art);
+        }
+        int width = window.Right - window.Left, height = window.Bottom - window.Top;
+        return new ScreenRect {
+            Left = window.Left + art.X * width / CellWidth,
+            Top = window.Top + art.Y * height / CellHeight,
+            Right = window.Left + (int)Math.Ceiling((art.X + art.Width) * width / (double)CellWidth),
+            Bottom = window.Top + (int)Math.Ceiling((art.Y + art.Height) * height / (double)CellHeight)
+        };
+    }
+
+    private bool IsWindowAbovePet(IntPtr owner)
+    {
+        for (IntPtr above = GetPreviousWindow(handle, 3); above != IntPtr.Zero; above = GetPreviousWindow(above, 3))
+            if (above == owner) return true;
+        return false;
     }
 
     private static bool TryFindPeek(ScreenRect home, ScreenRect cover, ScreenRect area, WallEdge? preferred, out PeekPlacement best)
@@ -1200,6 +1279,7 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private void ClearPeek()
     {
+        draggedCoverWindow = IntPtr.Zero;
         peekPatUntil = 0;
         holdPeekAfterPat = false;
         hasPeek = false;
@@ -1207,7 +1287,7 @@ internal sealed partial class ShuanglingDesktop : Window
         peekGliding = false;
         peekReturning = peekFollowUp = false;
         peekLeaving = false;
-        peekApproaching = peekReachedEdge = false;
+        peekApproaching = peekReachedEdge = peekFollowingSelectedWindow = false;
         peekReveal = 0;
         peekOwner = IntPtr.Zero;
         lastGripSample = 0;
@@ -1249,7 +1329,7 @@ internal sealed partial class ShuanglingDesktop : Window
         double height = picture.ActualHeight;
         ClipPeekToExposedEdge(width, height);
         wallLean.CenterX = width * (verticalWall ? anchor : 0.5);
-        wallLean.CenterY = height * (verticalWall ? 0.46 : anchor);
+        wallLean.CenterY = height * (verticalWall ? WallGripHeight : anchor);
         wallLean.Angle = peekPopped || peekApproaching ? 0 : 0.65 * Math.Sin((now - peekIdleStarted) / 620.0) + MountedGlance(now);
         double revealX = (peek.OutX - peek.X) * peekReveal * width / peekWidth;
         double revealY = (peek.OutY - peek.Y) * peekReveal * height / peekHeight;

@@ -35,7 +35,7 @@ internal sealed partial class ShuanglingDesktop
     private void AddLifeMenu(ContextMenu menu)
     {
         lifeSprites = ReadArtStrip("life.png", 4);
-        seatedArtBounds = MeasureSeatedArt(seatedSprite);
+        seatedArtBounds = MeasureSpriteArt(seatedSprite);
         lifeEnabled = !File.Exists(lifeOffFile);
         var options = new MenuItem { Header = "情绪与作息" };
         var enabled = new MenuItem { Header = "生活作息", IsCheckable = true, IsChecked = lifeEnabled };
