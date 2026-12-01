@@ -35,8 +35,8 @@ internal sealed partial class ShuanglingDesktop
         if (Array.IndexOf(PetSizes, percent) < 0 || petSize == percent) return;
         var monitor = new MonitorInfo { Size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
         ScreenRect current;
-        bool placed = handle != IntPtr.Zero && GetWindowRect(handle, out current) &&
-            GetMonitorInfo(MonitorFromWindow(handle, 2), ref monitor);
+        IntPtr monitorHandle = handle == IntPtr.Zero ? IntPtr.Zero : MonitorFromWindow(handle, 2);
+        bool placed = monitorHandle != IntPtr.Zero && GetMonitorInfo(monitorHandle, ref monitor);
         petSize = percent;
         SuspendAutonomy();
         ClearPeek();
@@ -48,8 +48,17 @@ internal sealed partial class ShuanglingDesktop
         {
             var area = monitor.WorkArea;
             int width = current.Right - current.Left, height = current.Bottom - current.Top;
-            PositionPet(IntPtr.Zero, Clamp(current.Left, area.Left, Math.Max(area.Left, area.Right - width)),
-                Clamp(current.Top, area.Top, Math.Max(area.Top, area.Bottom - height)));
+            ScreenPoint seat;
+            ScreenRect taskbarBounds = new ScreenRect();
+            if (taskbarSitting) FindTaskbar(monitorHandle, out taskbarBounds);
+            if (taskbarSitting && TryTaskbarSeat(current, monitor, taskbarBounds, out seat))
+                PositionPet(IntPtr.Zero, seat.X, seat.Y);
+            else
+            {
+                LeaveTaskbar(false);
+                PositionPet(IntPtr.Zero, Clamp(current.Left, area.Left, Math.Max(area.Left, area.Right - width)),
+                    Clamp(current.Top, area.Top, Math.Max(area.Top, area.Bottom - height)));
+            }
         }
         repositionAfter = clock.ElapsedMilliseconds + 450;
         nextWindowCheck = 0;

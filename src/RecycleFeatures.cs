@@ -22,14 +22,14 @@ internal sealed partial class ShuanglingDesktop
         menu.Items.Add(item);
     }
 
-    private void ConnectRecycleDrop()
+    private void ConnectRecycleDrop(UIElement surface)
     {
         recycleFrames = ReadArtStrip("eat.png", 4);
-        picture.AllowDrop = true;
-        picture.PreviewDragEnter += OnRecycleDrag;
-        picture.PreviewDragOver += OnRecycleDrag;
-        picture.PreviewDragLeave += delegate { recycleHover = false; };
-        picture.PreviewDrop += OnRecycleDrop;
+        surface.AllowDrop = true;
+        surface.PreviewDragEnter += OnRecycleDrag;
+        surface.PreviewDragOver += OnRecycleDrag;
+        surface.PreviewDragLeave += delegate { recycleHover = false; };
+        surface.PreviewDrop += OnRecycleDrop;
     }
 
     private void OnRecycleDrag(object sender, DragEventArgs e)

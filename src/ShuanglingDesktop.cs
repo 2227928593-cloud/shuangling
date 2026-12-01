@@ -41,10 +41,14 @@ internal sealed partial class ShuanglingDesktop : Window
     private const int PeekMotionDelay = 120;
     private const int PeekMotionDuration = 260;
     private const int PeekEmergenceDuration = 840;
+    private const int PeekPatDuration = 820;
+    private const int PeekPatReactionCount = 2;
+    private const int PeekDragDistance = 24;
+    private const int PeekDragHold = 230;
     private const double WallRightAnchor = 115.0 / CellWidth;
     private const double WallLeftAnchor = 77.0 / CellWidth;
     private const double WallBelowAnchor = 104.0 / CellHeight;
-    private const double WallAboveAnchor = 42.0 / CellHeight;
+    private const double WallAboveAnchor = 1 - WallBelowAnchor;
     private static readonly int[] SingleClickReactions = { Wave, AskForAttention, Inspect };
     private static readonly int[] ExtraReactions = { Sulk, AskForAttention, Work, Inspect };
     private static readonly int[][] Timings = {
@@ -63,6 +67,8 @@ internal sealed partial class ShuanglingDesktop : Window
     private readonly Dictionary<WallEdge, BitmapSource> wallSprites;
     private readonly Image picture = new Image { Stretch = Stretch.Uniform };
     private readonly Image wallPicture = new Image { Stretch = Stretch.Uniform, IsHitTestVisible = false, Opacity = 0 };
+    private readonly Grid wallLayer = new Grid();
+    private readonly RectangleGeometry wallClip = new RectangleGeometry();
     private readonly RotateTransform wallLean = new RotateTransform();
     private readonly TranslateTransform wallOffset = new TranslateTransform();
     private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(26) };
@@ -70,12 +76,16 @@ internal sealed partial class ShuanglingDesktop : Window
     private readonly Random random = new Random();
     private readonly Queue<int> clickReactions = new Queue<int>();
     private readonly MenuItem activityStatus = new MenuItem { IsEnabled = false };
+    private readonly MenuItem normalLayerMenu = new MenuItem { Header = "普通", IsCheckable = true };
     private readonly MenuItem alwaysOnTopMenu = new MenuItem { Header = "始终置顶", IsCheckable = true };
-    private readonly MenuItem fullScreenMenu = new MenuItem { Header = "全屏时置顶", IsCheckable = true };
-    private readonly MenuItem freeRoamMenu = new MenuItem { Header = "自由走动（置顶时）", IsCheckable = true };
+    private readonly MenuItem fullScreenMenu = new MenuItem { Header = "仅全屏时置顶", IsCheckable = true };
+    private readonly MenuItem autonomyMenu = new MenuItem { Header = "自主行动", IsCheckable = true };
+    private readonly MenuItem freeRoamMenu = new MenuItem { Header = "置顶时自由走动", IsCheckable = true };
+    private readonly Forms.ToolStripMenuItem trayNormalLayerMenu = new Forms.ToolStripMenuItem("普通");
     private readonly Forms.ToolStripMenuItem trayAlwaysOnTopMenu = new Forms.ToolStripMenuItem("始终置顶");
-    private readonly Forms.ToolStripMenuItem trayFullScreenMenu = new Forms.ToolStripMenuItem("全屏时置顶");
-    private readonly Forms.ToolStripMenuItem trayFreeRoamMenu = new Forms.ToolStripMenuItem("自由走动（置顶时）");
+    private readonly Forms.ToolStripMenuItem trayFullScreenMenu = new Forms.ToolStripMenuItem("仅全屏时置顶");
+    private readonly Forms.ToolStripMenuItem trayAutonomyMenu = new Forms.ToolStripMenuItem("自主行动");
+    private readonly Forms.ToolStripMenuItem trayFreeRoamMenu = new Forms.ToolStripMenuItem("置顶时自由走动");
     private readonly string autonomyOffFile = Path.Combine(
         Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.autonomy-off");
     private readonly string fullScreenFile = Path.Combine(
@@ -87,9 +97,9 @@ internal sealed partial class ShuanglingDesktop : Window
     private Forms.NotifyIcon trayIcon;
     private IntPtr handle;
     private int state, frame, lastRandom = -1, lastSingle = -1, clickCount;
-    private long frameDeadline, hoverDeadline, lastClick;
+    private long frameDeadline, hoverDeadline, lastClick, pressStarted;
     private ScreenPoint pressPoint, windowAtPress, lastDragPoint, hoverPoint;
-    private bool pressed, dragging, hoverReacted;
+    private bool pressed, dragging, hoverReacted, pressedWhilePeeking;
     private bool autonomyEnabled, greetingPending, walking, roaming, freeRoamEnabled, roamPlayNext, roamFollowUp;
     private long nextActivityCheck, nextAutonomousAction, nextRoamAction, walkStarted;
     private Activity activity = Activity.Unavailable;
@@ -101,6 +111,10 @@ internal sealed partial class ShuanglingDesktop : Window
     private int peekTravelDuration;
     private long peekApproachStarted;
     private long nextWindowCheck, nextPeekPlay, peekReturnAt, peekPopStarted, peekIdleStarted, repositionAfter;
+    private long peekPatStarted, peekPatUntil;
+    private int peekPatReaction = -1;
+    private bool holdPeekAfterPat;
+    private IntPtr peekPatForeground;
     private double peekReveal, peekStartReveal;
     private IntPtr peekOwner;
     private IntPtr thrownFromWindow;
@@ -111,6 +125,7 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private enum Activity { Unavailable, Coding, Browsing, Documents, Files, Communications, Other, Away }
     private enum WallEdge { Right, Left, Below, Above }
+    private enum LayerMode { Normal, FullScreen, Always }
 
     [STAThread]
     private static void Main(string[] args)
@@ -144,7 +159,8 @@ internal sealed partial class ShuanglingDesktop : Window
         RenderOptions.SetBitmapScalingMode(wallPicture, BitmapScalingMode.HighQuality);
         var overlay = new Grid();
         overlay.Children.Add(picture);
-        overlay.Children.Add(wallPicture);
+        wallLayer.Children.Add(wallPicture);
+        overlay.Children.Add(wallLayer);
         overlay.Children.Add(companionEffect);
         var wallTransform = new TransformGroup();
         wallTransform.Children.Add(wallLean);
@@ -157,30 +173,13 @@ internal sealed partial class ShuanglingDesktop : Window
         Top = desktop.Bottom - Height - 12;
 
         var menu = new ContextMenu();
-        AddReaction(menu, "挥手", Wave);
-        AddReaction(menu, "跳一下", Jump);
-        AddReaction(menu, "撒娇", AskForAttention);
-        AddReaction(menu, "闹别扭", Sulk);
-        AddReaction(menu, "认真工作", Work);
-        AddReaction(menu, "歪头观察", Inspect);
-        var surprise = new MenuItem { Header = "随机互动（鼠标中键）" };
-        surprise.Click += delegate { PlayRandomReaction(); };
-        menu.Items.Add(surprise);
+        AddStateMenu(menu);
         menu.Items.Add(new Separator());
         autonomyEnabled = !File.Exists(autonomyOffFile);
-        var autonomous = new MenuItem { Header = "自主行动", IsCheckable = true, IsChecked = autonomyEnabled };
-        autonomous.Click += delegate { SetAutonomy(autonomous.IsChecked); };
-        menu.Items.Add(autonomous);
-        menu.Items.Add(activityStatus);
         alwaysOnTop = File.Exists(alwaysOnTopFile);
         floatInFullScreen = File.Exists(fullScreenFile);
         freeRoamEnabled = !File.Exists(roamOffFile);
-        alwaysOnTopMenu.Click += delegate { SetAlwaysOnTop(alwaysOnTopMenu.IsChecked); };
-        fullScreenMenu.Click += delegate { SetFullScreenOption(fullScreenMenu.IsChecked); };
-        menu.Items.Add(alwaysOnTopMenu);
-        menu.Items.Add(fullScreenMenu);
-        freeRoamMenu.Click += delegate { SetFreeRoam(freeRoamMenu.IsChecked); };
-        menu.Items.Add(freeRoamMenu);
+        AddLayerAndBehaviorMenu(menu);
         AddPetSizeMenu(menu);
         AddCompanionMenu(menu);
         AddQuickStartup(menu);
@@ -200,6 +199,7 @@ internal sealed partial class ShuanglingDesktop : Window
         exit.Click += delegate { Close(); };
         menu.Items.Add(exit);
         picture.ContextMenu = menu;
+        wallPicture.ContextMenu = menu;
 
         SourceInitialized += delegate {
             var source = (HwndSource)PresentationSource.FromVisual(this);
@@ -208,16 +208,17 @@ internal sealed partial class ShuanglingDesktop : Window
             CreateTrayIcon();
         };
         picture.MouseLeftButtonDown += BeginPress;
+        wallPicture.MouseLeftButtonDown += BeginPress;
         picture.MouseMove += ContinuePress;
         picture.MouseLeftButtonUp += EndPress;
-        picture.MouseUp += delegate(object sender, MouseButtonEventArgs e) {
-            if (e.ChangedButton != MouseButton.Middle || pressed) return;
-            PlayRandomReaction();
+        overlay.MouseUp += delegate(object sender, MouseButtonEventArgs e) {
+            if (e.ChangedButton != MouseButton.Middle || pressed || lifeSleeping) return;
+            if (!TryPatPeek(clock.ElapsedMilliseconds)) PlayRandomReaction();
             e.Handled = true;
         };
         picture.LostMouseCapture += delegate { CancelPress(); };
         timer.Tick += delegate { Animate(); };
-        ConnectRecycleDrop();
+        ConnectRecycleDrop(overlay);
         Closed += delegate {
             timer.Stop();
             if (socialRequest != null) socialRequest.Cancel();
@@ -235,18 +236,10 @@ internal sealed partial class ShuanglingDesktop : Window
         timer.Start();
     }
 
-    private void AddReaction(ContextMenu menu, string label, int reaction)
-    {
-        var item = new MenuItem { Header = label };
-        item.Click += delegate { PlayReaction(reaction); };
-        menu.Items.Add(item);
-    }
-
     private void PlayReaction(int reaction)
     {
         InterruptLifestyle();
         SuspendAutonomy();
-        RevealPeekForInteraction(clock.ElapsedMilliseconds);
         ResetClickSequence();
         hoverReacted = true;
         Play(reaction);
@@ -276,8 +269,11 @@ internal sealed partial class ShuanglingDesktop : Window
         InterruptLifestyle();
         lifeHappyUntil = now + 6500;
         SuspendAutonomy();
-        RevealPeekForInteraction(now);
-        if (now - lastClick > ClickGap) ResetClickSequence();
+        if (now - lastClick > ClickGap)
+        {
+            TryClickDialogue(now);
+            ResetClickSequence();
+        }
         lastClick = now;
         hoverReacted = true;
 
@@ -347,7 +343,7 @@ internal sealed partial class ShuanglingDesktop : Window
     {
         var result = new Dictionary<WallEdge, BitmapSource>();
         var names = new Dictionary<WallEdge, string> {
-            { WallEdge.Right, "wall-right" }, { WallEdge.Left, "wall-left" }, { WallEdge.Below, "wall-below" }, { WallEdge.Above, "wall-above" }
+            { WallEdge.Right, "wall-right" }, { WallEdge.Left, "wall-left" }, { WallEdge.Below, "wall-below" }
         };
         foreach (var pose in names)
         {
@@ -361,6 +357,9 @@ internal sealed partial class ShuanglingDesktop : Window
                 result.Add(pose.Key, sprite);
             }
         }
+        var upsideDown = new TransformedBitmap(result[WallEdge.Below], new RotateTransform(180));
+        upsideDown.Freeze();
+        result.Add(WallEdge.Above, upsideDown);
         return result;
     }
 
@@ -376,6 +375,7 @@ internal sealed partial class ShuanglingDesktop : Window
     {
         long now = clock.ElapsedMilliseconds;
         CompanionTick(now);
+        TryClickDialogue(now);
         PositionSpeechBubble();
         if (DrawRecyclePose(now)) { if (lifeSleeping) InterruptLifestyle(); return; }
         UpdateWindowBehavior(now);
@@ -421,6 +421,7 @@ internal sealed partial class ShuanglingDesktop : Window
     {
         if (!enabled) InterruptLifestyle();
         autonomyEnabled = enabled;
+        SyncRoamMenus();
         activity = Activity.Unavailable;
         greetingPending = false;
         nextActivityCheck = 0;
@@ -577,7 +578,8 @@ internal sealed partial class ShuanglingDesktop : Window
         return true;
     }
 
-    private bool CanFreeRoam { get { return autonomyEnabled && freeRoamEnabled && Topmost; } }
+    private bool ModeRequestsTopmost { get { return alwaysOnTop || (foregroundFullScreen && floatInFullScreen); } }
+    private bool CanFreeRoam { get { return autonomyEnabled && freeRoamEnabled && ModeRequestsTopmost; } }
     private bool RoamActivityAllowed { get { return activity != Activity.Unavailable && activity != Activity.Communications; } }
 
     private void UpdateFreeRoam(long now)
@@ -716,14 +718,20 @@ internal sealed partial class ShuanglingDesktop : Window
     private void CreateTrayIcon()
     {
         var menu = new Forms.ContextMenuStrip();
-        trayAlwaysOnTopMenu.Click += delegate { SetAlwaysOnTop(!alwaysOnTop); };
-        trayFullScreenMenu.Click += delegate { SetFullScreenOption(!floatInFullScreen); };
+        var layers = new Forms.ToolStripMenuItem("置顶模式");
+        trayNormalLayerMenu.Click += delegate { SetLayerMode(LayerMode.Normal); };
+        trayFullScreenMenu.Click += delegate { SetLayerMode(LayerMode.FullScreen); };
+        trayAlwaysOnTopMenu.Click += delegate { SetLayerMode(LayerMode.Always); };
+        layers.DropDownItems.AddRange(new Forms.ToolStripItem[] { trayNormalLayerMenu, trayFullScreenMenu, trayAlwaysOnTopMenu });
+        menu.Items.Add(layers);
+        var behavior = new Forms.ToolStripMenuItem("自动行为");
+        trayAutonomyMenu.Click += delegate { SetAutonomy(!autonomyEnabled); };
         trayFreeRoamMenu.Click += delegate { SetFreeRoam(!freeRoamEnabled); };
-        menu.Items.Add(trayAlwaysOnTopMenu);
-        menu.Items.Add(trayFullScreenMenu);
-        menu.Items.Add(trayFreeRoamMenu);
+        behavior.DropDownItems.AddRange(new Forms.ToolStripItem[] { trayAutonomyMenu, trayFreeRoamMenu });
+        menu.Items.Add(behavior);
         AddPetSizeTray(menu);
         AddTrayStartup(menu);
+        AddTrayStateMenu(menu);
         menu.Items.Add("学习与陪伴", null, delegate { OpenCompanion(0); });
         menu.Items.Add("人格与主动对话", null, delegate { OpenPersonality(); });
         menu.Items.Add("坐到任务栏", null, delegate { SitOnTaskbar(true); });
@@ -738,21 +746,31 @@ internal sealed partial class ShuanglingDesktop : Window
         };
     }
 
-    private void SetFullScreenOption(bool enabled)
+    private void AddLayerAndBehaviorMenu(ContextMenu menu)
     {
-        floatInFullScreen = enabled;
-        SyncTopmostMenus();
-        ApplyTopmost();
-        nextWindowCheck = 0;
-        UpdateWindowBehavior(clock.ElapsedMilliseconds);
-        SaveToggle(fullScreenFile, enabled);
+        var layers = new MenuItem { Header = "置顶模式" };
+        normalLayerMenu.Click += delegate { SetLayerMode(LayerMode.Normal); };
+        fullScreenMenu.Click += delegate { SetLayerMode(LayerMode.FullScreen); };
+        alwaysOnTopMenu.Click += delegate { SetLayerMode(LayerMode.Always); };
+        layers.Items.Add(normalLayerMenu);
+        layers.Items.Add(fullScreenMenu);
+        layers.Items.Add(alwaysOnTopMenu);
+        menu.Items.Add(layers);
+        var behavior = new MenuItem { Header = "自动行为" };
+        autonomyMenu.Click += delegate { SetAutonomy(autonomyMenu.IsChecked); };
+        freeRoamMenu.Click += delegate { SetFreeRoam(freeRoamMenu.IsChecked); };
+        behavior.Items.Add(autonomyMenu);
+        behavior.Items.Add(freeRoamMenu);
+        behavior.Items.Add(activityStatus);
+        menu.Items.Add(behavior);
     }
 
-    private void SetAlwaysOnTop(bool enabled)
+    private void SetLayerMode(LayerMode mode)
     {
-        alwaysOnTop = enabled;
+        alwaysOnTop = mode == LayerMode.Always;
+        floatInFullScreen = mode == LayerMode.FullScreen;
         long now = clock.ElapsedMilliseconds;
-        if (enabled && hasPeek)
+        if (alwaysOnTop && hasPeek)
         {
             ClearPeek();
             UpdatePeekVisual(now);
@@ -761,19 +779,20 @@ internal sealed partial class ShuanglingDesktop : Window
         ApplyTopmost();
         nextWindowCheck = 0;
         UpdateWindowBehavior(now);
-        SaveToggle(alwaysOnTopFile, enabled);
+        SaveToggle(alwaysOnTopFile, alwaysOnTop);
+        SaveToggle(fullScreenFile, floatInFullScreen);
     }
 
     private void SyncTopmostMenus()
     {
         alwaysOnTopMenu.IsChecked = trayAlwaysOnTopMenu.Checked = alwaysOnTop;
-        fullScreenMenu.IsChecked = trayFullScreenMenu.Checked = floatInFullScreen;
-        fullScreenMenu.IsEnabled = trayFullScreenMenu.Enabled = !alwaysOnTop;
+        fullScreenMenu.IsChecked = trayFullScreenMenu.Checked = !alwaysOnTop && floatInFullScreen;
+        normalLayerMenu.IsChecked = trayNormalLayerMenu.Checked = !alwaysOnTop && !floatInFullScreen;
     }
 
     private void ApplyTopmost()
     {
-        bool requested = alwaysOnTop || (foregroundFullScreen && floatInFullScreen);
+        bool requested = ModeRequestsTopmost || (taskbarSitting && !foregroundFullScreen);
         if (Topmost == requested) return;
         Topmost = requested;
         if (requested) nextRoamAction = clock.ElapsedMilliseconds + RoamStartDelay;
@@ -791,7 +810,9 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private void SyncRoamMenus()
     {
+        autonomyMenu.IsChecked = trayAutonomyMenu.Checked = autonomyEnabled;
         freeRoamMenu.IsChecked = trayFreeRoamMenu.Checked = freeRoamEnabled;
+        freeRoamMenu.IsEnabled = trayFreeRoamMenu.Enabled = autonomyEnabled;
     }
 
     private static void SaveToggle(string path, bool enabled)
@@ -817,6 +838,7 @@ internal sealed partial class ShuanglingDesktop : Window
         ScreenRect foreground, current;
         var screen = new MonitorInfo { Size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
         if (!GetWindowRect(handle, out current)) return;
+        owner = ResolvePeekForeground(owner, current, now);
         ScreenRect anchor = current;
         if (hasPeek)
             anchor = new ScreenRect { Left = peek.X, Top = peek.Y, Right = peek.X + peekWidth, Bottom = peek.Y + peekHeight };
@@ -829,6 +851,8 @@ internal sealed partial class ShuanglingDesktop : Window
             && CoversMonitor(foreground, screen.Bounds)
             && (!IsZoomed(owner) || (GetWindowLong(owner, -16) & 0x00C00000) == 0);
         ApplyTopmost();
+        if (alwaysOnTop || taskbarSitting)
+            UpdateTaskbarPlacement(monitor, screen, current);
         if (lifeSleeping || taskbarSitting) return;
         if (UpdateSeat()) return;
         if (alwaysOnTop || peekLeaving) return;
@@ -914,11 +938,40 @@ internal sealed partial class ShuanglingDesktop : Window
             StartPeekMotion(now);
             Play(Jump);
         }
-        else if (!peekApproaching && !peekPopped && peek.CanPop && now >= nextPeekPlay && now - lastGripMovement >= 650 && !picture.IsMouseOver && !CompanionQuiet)
+        else if (!peekApproaching && !peekPopped && peek.CanPop && now >= nextPeekPlay &&
+                 now - lastGripMovement >= 650 && !picture.IsMouseOver && !wallPicture.IsMouseOver && !CompanionQuiet)
         {
             BeginPeekPlay(now, true);
-            nextPeekPlay = now + random.Next(26000, 42001);
+            nextPeekPlay = now + random.Next(50000, 80001);
         }
+    }
+
+    private IntPtr ResolvePeekForeground(IntPtr owner, ScreenRect pet, long now)
+    {
+        if (!hasPeek || peekLeaving) return owner;
+        if (!IsWindowVisible(peekOwner) || IsIconic(peekOwner))
+        {
+            holdPeekAfterPat = false;
+            return owner;
+        }
+        if (owner == handle || (speechHandle != IntPtr.Zero && owner == speechHandle)) return peekOwner;
+        if (!holdPeekAfterPat) return owner;
+
+        ScreenPoint cursor;
+        bool cursorOnPet = GetCursorPos(out cursor) && cursor.X >= pet.Left && cursor.X < pet.Right &&
+                           cursor.Y >= pet.Top && cursor.Y < pet.Bottom;
+        bool outsideClick = !cursorOnPet && (GetAsyncKeyState(1) & 0x8000) != 0;
+        if (owner == peekOwner || cursorOnPet || (now < peekPatUntil && !outsideClick))
+        {
+            peekPatForeground = owner;
+            return peekOwner;
+        }
+
+        // Focus changes from the pat can outlast the artwork animation. Keep the existing
+        // wall until a new foreground transition or an outside click is observed.
+        if (owner == peekPatForeground && !outsideClick) return peekOwner;
+        holdPeekAfterPat = false;
+        return owner;
     }
 
     private static bool IsFastGripMotion(int dx, int dy, long milliseconds)
@@ -943,6 +996,8 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private void StartPeekApproach(ScreenRect from, long now)
     {
+        peekPatUntil = 0;
+        holdPeekAfterPat = false;
         peekApproachFrom = new ScreenPoint { X = from.Left, Y = from.Top };
         peekTravelDuration = PeekApproachDuration(peek.X - from.Left, peek.Y - from.Top);
         peekApproachStarted = now;
@@ -977,7 +1032,7 @@ internal sealed partial class ShuanglingDesktop : Window
         if (elapsed < peekTravelDuration + PeekEmergenceDuration) return;
         peekApproaching = false;
         peekIdleStarted = now;
-        nextPeekPlay = now + random.Next(12000, 22001);
+        nextPeekPlay = Math.Max(nextPeekPlay, now + random.Next(35000, 55001));
     }
 
     private void LeavePeek(IntPtr foreground, ScreenRect position, long now)
@@ -1003,20 +1058,6 @@ internal sealed partial class ShuanglingDesktop : Window
         peekLeaving = true;
         BeginPeekPlay(now, false);
         Play(Jump);
-    }
-
-    private void RevealPeekForInteraction(long now)
-    {
-        if (peekApproaching)
-        {
-            ClearPeek();
-            UpdatePeekVisual(now);
-            return;
-        }
-        if (!hasPeek || peekLeaving || !peek.CanPop) return;
-        if (!peekPopped || peekReturning) BeginPeekPlay(now, false);
-        peekFollowUp = false;
-        peekReturnAt = Math.Max(peekReturnAt, now + 2300);
     }
 
     private void BeginPeekPlay(long now, bool automatic)
@@ -1159,6 +1200,8 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private void ClearPeek()
     {
+        peekPatUntil = 0;
+        holdPeekAfterPat = false;
         hasPeek = false;
         peekPopped = false;
         peekGliding = false;
@@ -1176,6 +1219,8 @@ internal sealed partial class ShuanglingDesktop : Window
         {
             picture.Opacity = 1;
             wallPicture.Opacity = 0;
+            wallPicture.IsHitTestVisible = false;
+            wallLayer.Clip = null;
             return;
         }
         long travelElapsed = now - peekApproachStarted;
@@ -1184,6 +1229,8 @@ internal sealed partial class ShuanglingDesktop : Window
             double remaining = 1 - travelElapsed / (double)Math.Max(1, peekTravelDuration);
             picture.Opacity = EasePeek(remaining * 3.5);
             wallPicture.Opacity = 0;
+            wallPicture.IsHitTestVisible = false;
+            wallLayer.Clip = null;
             int direction = peek.X < peekApproachFrom.X ? MoveLeft : MoveRight;
             picture.Source = sprites[direction, Math.Max(0, travelElapsed / 120) % Timings[direction].Length];
             return;
@@ -1194,21 +1241,77 @@ internal sealed partial class ShuanglingDesktop : Window
         double emergence = peekApproaching ? EasePeek((travelElapsed - peekTravelDuration) / (double)PeekEmergenceDuration) : 1;
         picture.Opacity = blend;
         wallPicture.Opacity = (1 - blend) * emergence;
+        wallPicture.IsHitTestVisible = wallPicture.Opacity > 0.15 && !peekPopped && !peekLeaving;
 
         bool verticalWall = peek.Edge == WallEdge.Left || peek.Edge == WallEdge.Right;
         double anchor = PeekArtworkAnchor(peek.Edge);
         double width = picture.ActualWidth;
         double height = picture.ActualHeight;
+        ClipPeekToExposedEdge(width, height);
         wallLean.CenterX = width * (verticalWall ? anchor : 0.5);
         wallLean.CenterY = height * (verticalWall ? 0.46 : anchor);
-        wallLean.Angle = peekPopped || peekApproaching ? 0 : 0.65 * Math.Sin((now - peekIdleStarted) / 620.0);
+        wallLean.Angle = peekPopped || peekApproaching ? 0 : 0.65 * Math.Sin((now - peekIdleStarted) / 620.0) + MountedGlance(now);
         double revealX = (peek.OutX - peek.X) * peekReveal * width / peekWidth;
         double revealY = (peek.OutY - peek.Y) * peekReveal * height / peekHeight;
         wallOffset.X = (verticalWall ? (peek.Contact - anchor) * width : 0) - revealX;
         wallOffset.Y = (verticalWall ? 0 : (peek.Contact - anchor) * height) - revealY;
         double hidden = 1 - emergence;
         if (verticalWall) wallOffset.X += (peek.Edge == WallEdge.Right ? 1 : -1) * width * 0.30 * hidden;
-        else wallOffset.Y += (peek.Edge == WallEdge.Below ? 1 : -1) * height * 0.28 * hidden;
+        else wallOffset.Y += (peek.Edge == WallEdge.Above ? -(1 - anchor) : 0.28) * height * hidden;
+        if (!peekPopped && !peekLeaving && now < peekPatUntil)
+            ApplyPeekPatMotion(now, verticalWall, width, height);
+    }
+
+    private void ClipPeekToExposedEdge(double width, double height)
+    {
+        if (peekReveal != 0 || peekLeaving)
+        {
+            wallLayer.Clip = null;
+            return;
+        }
+        double contact = Math.Max(0, Math.Min(1, peek.Contact));
+        Rect visible;
+        switch (peek.Edge)
+        {
+            case WallEdge.Right: visible = new Rect(0, 0, contact * width, height); break;
+            case WallEdge.Left: visible = new Rect(contact * width, 0, (1 - contact) * width, height); break;
+            case WallEdge.Below: visible = new Rect(0, 0, width, contact * height); break;
+            default: visible = new Rect(0, contact * height, width, (1 - contact) * height); break;
+        }
+        if (wallClip.Rect != visible) wallClip.Rect = visible;
+        if (wallLayer.Clip != wallClip) wallLayer.Clip = wallClip;
+    }
+
+    private bool TryPatPeek(long now)
+    {
+        if (!hasPeek || (peekReveal >= 1 && !peekReturning)) return false;
+        // Clicks during the transition never change the direction of the peek.
+        if (peekLeaving || (peekPopped && !peekReturning) || (peekApproaching && !peekReachedEdge)) return true;
+        ResetClickSequence();
+        clickSpeechAt = 0;
+        peekPatReaction = PickDifferent(PeekPatReactionCount, peekPatReaction);
+        peekPatStarted = now;
+        peekPatUntil = now + PeekPatDuration;
+        holdPeekAfterPat = true;
+        peekPatForeground = GetForegroundWindow();
+        nextPeekPlay = Math.Max(nextPeekPlay, now + random.Next(35000, 55001));
+        socialEmotion.Set(peekPatReaction == 1 ? "shy" : "happy", DateTime.UtcNow);
+        return true;
+    }
+
+    private void ApplyPeekPatMotion(long now, bool verticalWall, double width, double height)
+    {
+        double phase = (now - peekPatStarted) / (double)PeekPatDuration;
+        double pulse = Math.Sin(Math.PI * phase);
+        double direction = peek.Edge == WallEdge.Right || peek.Edge == WallEdge.Below ? 1 : -1;
+        if (peekPatReaction == 0)
+        {
+            wallLean.Angle += 8 * pulse * Math.Sin(2 * Math.PI * phase) * direction;
+            return;
+        }
+        double inward = 0.085 * pulse * direction;
+        if (verticalWall) wallOffset.X += width * inward;
+        else wallOffset.Y += height * inward;
     }
 
     private static double PeekArtworkAnchor(WallEdge edge)
@@ -1261,12 +1364,14 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private void BeginPress(object sender, MouseButtonEventArgs e)
     {
-        InterruptLifestyle();
+        if (!lifeSleeping) InterruptLifestyle();
         SuspendAutonomy();
         ScreenRect bounds;
         if (picture.ContextMenu.IsOpen || !GetCursorPos(out pressPoint) || !GetWindowRect(handle, out bounds)) return;
         windowAtPress = new ScreenPoint { X = bounds.Left, Y = bounds.Top };
         lastDragPoint = pressPoint;
+        pressedWhilePeeking = hasPeek && !peekLeaving && peekReveal < 1;
+        pressStarted = clock.ElapsedMilliseconds;
         pressed = picture.CaptureMouse();
         dragging = false;
         e.Handled = pressed;
@@ -1275,24 +1380,36 @@ internal sealed partial class ShuanglingDesktop : Window
     private void ContinuePress(object sender, MouseEventArgs e)
     {
         ScreenPoint cursor;
-        if (!pressed || !GetCursorPos(out cursor)) return;
+        if (!pressed || e.LeftButton != MouseButtonState.Pressed || !GetCursorPos(out cursor)) return;
+        MovePressedPet(cursor);
+    }
+
+    private void MovePressedPet(ScreenPoint cursor)
+    {
         int dx = cursor.X - pressPoint.X;
         int dy = cursor.Y - pressPoint.Y;
-        if (!dragging && Math.Abs(dx) < 5 && Math.Abs(dy) < 5) return;
         if (!dragging)
         {
+            if (pressedWhilePeeking && clock.ElapsedMilliseconds - pressStarted < PeekDragHold) return;
+            double dragDistance = pressedWhilePeeking
+                ? PeekDragDistance * peekWidth / Math.Max(1, picture.ActualWidth) : 5;
+            if (Math.Abs(dx) < dragDistance && Math.Abs(dy) < dragDistance) return;
+            if (lifeSleeping) ResetSleepClick(clock.ElapsedMilliseconds);
             ResetClickSequence();
-            taskbarSitting = false;
+            LeaveTaskbar(false);
             seatedWindow = IntPtr.Zero;
             ClearPeek();
         }
         dragging = true;
-        if (state != MoveRight && state != MoveLeft) Play(dx < 0 ? MoveLeft : MoveRight);
         int delta = cursor.X - lastDragPoint.X;
-        if (Math.Abs(delta) >= 2)
+        if (!lifeSleeping)
         {
-            int direction = delta < 0 ? MoveLeft : MoveRight;
-            if (state != direction) Play(direction);
+            if (state != MoveRight && state != MoveLeft) Play(dx < 0 ? MoveLeft : MoveRight);
+            if (Math.Abs(delta) >= 2)
+            {
+                int direction = delta < 0 ? MoveLeft : MoveRight;
+                if (state != direction) Play(direction);
+            }
         }
         lastDragPoint = cursor;
         SetWindowPos(handle, IntPtr.Zero, windowAtPress.X + dx, windowAtPress.Y + dy, 0, 0, 0x15);
@@ -1302,24 +1419,34 @@ internal sealed partial class ShuanglingDesktop : Window
     {
         if (!pressed) return;
         bool wasDrag = dragging;
+        bool wasPeekPress = pressedWhilePeeking;
         pressed = dragging = false;
         picture.ReleaseMouseCapture();
         e.Handled = true;
+        FinishPetPress(wasDrag, wasPeekPress, clock.ElapsedMilliseconds);
+    }
+
+    private void FinishPetPress(bool wasDrag, bool wasPeekPress, long now)
+    {
         if (wasDrag)
         {
-            repositionAfter = clock.ElapsedMilliseconds + 2000;
+            repositionAfter = now + 2000;
+            if (lifeSleeping) { ResetSleepClick(now); return; }
             ScreenPoint drop;
             if (GetCursorPos(out drop)) TrySit(GetForegroundWindow(), true, drop.X, drop.Y);
             Play(Idle);
             return;
         }
-        ReactToLeftClick(clock.ElapsedMilliseconds);
+        if (lifeSleeping) HandleSleepClick(now);
+        else if (wasPeekPress) TryPatPeek(now);
+        else if (!TryPatPeek(now)) ReactToLeftClick(now);
     }
 
     private void CancelPress()
     {
         if (!pressed) return;
         pressed = dragging = false;
+        if (lifeSleeping) { ResetSleepClick(clock.ElapsedMilliseconds); return; }
         ResetClickSequence();
         Play(Idle);
     }
@@ -1353,6 +1480,7 @@ internal sealed partial class ShuanglingDesktop : Window
         }
     }
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out ScreenPoint point);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out ScreenRect bounds);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();

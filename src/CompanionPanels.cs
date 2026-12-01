@@ -97,12 +97,16 @@ internal sealed partial class ShuanglingDesktop
         RefreshStartupOptions();
         panel.Children.Add(Option("节日动画", companion.Holiday, delegate(bool v) { companion.Holiday = v; SaveCompanion(); }));
         panel.Children.Add(FormButton("试玩节日动画", delegate { if (!CompanionQuiet) Celebrate("节日快乐"); }));
-        panel.Children.Add(Label("天气换装 · 输入城市后联网查天气"));
+        panel.Children.Add(Label("天气换装 · 中国大陆城市支持本地搜索，其他城市可联网搜索。"));
         var row = new WrapPanel();
-        var city = new TextBox { Text = companion.City ?? "", MinWidth = 165, MaxLength = 80, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+        var city = new TextBox { Text = (companion.City ?? "").Split('·')[0].Trim(), MinWidth = 165, MaxLength = 80, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         row.Children.Add(city);
-        row.Children.Add(FormButton("查找城市", delegate { FindWeatherCity(city.Text); }));
+        row.Children.Add(FormButton("查找城市", delegate { FindWeatherCity(city.Text, name => city.Text = name); }));
+        city.KeyDown += delegate(object sender, System.Windows.Input.KeyEventArgs e) {
+            if (e.Key == System.Windows.Input.Key.Enter) { FindWeatherCity(city.Text, name => city.Text = name); e.Handled = true; }
+        };
         row.Children.Add(FormButton("关闭换装", delegate {
+            weatherLookupVersion++;
             companion.City = null; weatherOutfit = 0; weatherSummary = "天气换装已关闭"; WeatherStatus(); SaveCompanion(); city.Clear();
         }));
         panel.Children.Add(row);
@@ -113,49 +117,43 @@ internal sealed partial class ShuanglingDesktop
 
     private void WeatherStatus() { if (weatherStatus != null) weatherStatus.Text = weatherSummary; }
 
-    private async void FindWeatherCity(string input)
+    private async void FindWeatherCity(string input, Action<string> updateSearch)
     {
         input = input.Trim();
-        if (input.Length < 2 || applyingWeather) return;
-        applyingWeather = true;
+        if (input.Length == 0 || findingCity) return;
+        findingCity = true;
+        int version = ++weatherLookupVersion;
         weatherSummary = "正在查找城市…"; WeatherStatus();
         try
         {
-            string url = "https://geocoding-api.open-meteo.com/v1/search?name=" + Uri.EscapeDataString(input) + "&count=6&language=zh";
-            var response = json.DeserializeObject(await weatherClient.GetStringAsync(url)) as Dictionary<string, object>;
-            object listing;
-            if (response == null || !response.TryGetValue("results", out listing)) { weatherSummary = "没有找到城市，可试试拼音。"; return; }
-            var matches = ((object[])listing).OfType<Dictionary<string, object>>().Where(x => x.ContainsKey("latitude") && x.ContainsKey("longitude")).ToList();
-            if (matches.Count == 0) { weatherSummary = "没有找到城市，可试试拼音。"; return; }
-            var picker = new Window { Title = "选择天气城市", Width = 380, Height = 245, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+            var matches = await PetWeatherService.FindCity(input);
+            if (version != weatherLookupVersion) return;
+            if (matches.Count == 0) { weatherSummary = "没有找到城市，可试试中文全名或拼音。"; return; }
+            var picker = new Window { Title = "选择天气城市", Width = 440, Height = 333, WindowStartupLocation = WindowStartupLocation.CenterScreen };
             if (companionWindow != null) picker.Owner = companionWindow;
             var panel = FormPanel();
-            var results = new ListBox { Height = 121 };
-            foreach (var result in matches) results.Items.Add(String.Join(" · ", new[] { Value(result, "name"), Value(result, "admin1"), Value(result, "country") }.Where(x => x.Length > 0).Distinct()));
-            results.SelectedIndex = 0;
+            var results = new ListBox { Height = 200, ItemsSource = matches, SelectedIndex = 0 };
             panel.Children.Add(results);
-            panel.Children.Add(FormButton("使用选中城市", delegate { if (results.SelectedIndex >= 0) picker.DialogResult = true; }));
+            var choose = FormButton("使用选中城市", delegate { if (results.SelectedIndex >= 0) picker.DialogResult = true; });
+            panel.Children.Add(choose);
+            results.MouseDoubleClick += delegate { if (results.SelectedIndex >= 0) picker.DialogResult = true; };
             picker.Content = panel;
             if (picker.ShowDialog() == true)
             {
-                var selected = matches[results.SelectedIndex];
-                companion.City = results.SelectedItem.ToString();
-                companion.Latitude = Convert.ToDouble(selected["latitude"], CultureInfo.InvariantCulture);
-                companion.Longitude = Convert.ToDouble(selected["longitude"], CultureInfo.InvariantCulture);
+                var selected = (WeatherPlace)results.SelectedItem;
+                companion.City = selected.ToString();
+                companion.Latitude = selected.Latitude;
+                companion.Longitude = selected.Longitude;
+                weatherOutfit = 0;
                 nextWeatherRefresh = DateTime.MinValue;
-                weatherSummary = "等待获取 " + companion.City + " 的天气";
+                weatherSummary = "已选择 " + companion.City + "，正在等待天气";
+                updateSearch(selected.Name);
                 SaveCompanion();
             }
             else weatherSummary = companion.City ?? "请先设置城市";
         }
-        catch (Exception error) { weatherSummary = "城市查询暂不可用。"; System.Diagnostics.Debug.WriteLine(error); }
-        finally { applyingWeather = false; WeatherStatus(); }
-    }
-
-    private static string Value(Dictionary<string, object> source, string key)
-    {
-        object value;
-        return source.TryGetValue(key, out value) ? Convert.ToString(value, CultureInfo.InvariantCulture) ?? "" : "";
+        catch (Exception error) { weatherSummary = "联网搜索暂不可用，国内城市可试试中文全名。"; System.Diagnostics.Debug.WriteLine(error.GetType().Name); }
+        finally { findingCity = false; WeatherStatus(); }
     }
 
     private async void RefreshWeather()
@@ -163,27 +161,29 @@ internal sealed partial class ShuanglingDesktop
         if (applyingWeather) return;
         applyingWeather = true;
         string city = companion.City;
+        double lat = companion.Latitude, lon = companion.Longitude;
         nextWeatherRefresh = DateTime.UtcNow.AddMinutes(30);
         try
         {
-            string url = String.Format(CultureInfo.InvariantCulture,
-                "https://api.open-meteo.com/v1/forecast?latitude={0}&longitude={1}&current=temperature_2m,weather_code",
-                companion.Latitude, companion.Longitude);
-            var data = json.DeserializeObject(await weatherClient.GetStringAsync(url)) as Dictionary<string, object>;
-            if (companion.City != city) return;
-            var current = (Dictionary<string, object>)data["current"];
-            int code = Convert.ToInt32(current["weather_code"]);
-            double temperature = Convert.ToDouble(current["temperature_2m"], CultureInfo.InvariantCulture);
-            weatherOutfit = OutfitFor(code, temperature);
-            weatherSummary = city + "  " + temperature.ToString("0.#") + " °C · " + new[] { "原装", "雨衣", "冬装", "夏装" }[weatherOutfit];
+            var snapshot = await PetWeatherService.Forecast(lat, lon);
+            if (companion.City != city || companion.Latitude != lat || companion.Longitude != lon) return;
+            weatherOutfit = OutfitFor(snapshot.Code, snapshot.Temperature);
+            weatherSummary = city + "  " + snapshot.Temperature.ToString("0.#") + " °C · " + new[] { "原装", "雨衣", "冬装", "夏装" }[weatherOutfit]
+                + (snapshot.FromBackup ? " · MET Norway" : " · Open-Meteo");
+            if (snapshot.FromBackup) nextWeatherRefresh = DateTime.UtcNow.AddHours(3);
         }
         catch (Exception error)
         {
-            if (companion.City == city) { weatherSummary = city + " · 暂时无法更新天气"; nextWeatherRefresh = DateTime.UtcNow.AddMinutes(5); }
-            System.Diagnostics.Debug.WriteLine(error);
+            if (companion.City == city && companion.Latitude == lat && companion.Longitude == lon)
+            {
+                weatherSummary = city + " · 城市已保存，暂未取到天气，稍后重试";
+                nextWeatherRefresh = DateTime.UtcNow.AddMinutes(5);
+            }
+            System.Diagnostics.Debug.WriteLine(error.GetType().Name);
         }
         finally { applyingWeather = false; WeatherStatus(); }
     }
+
 
     private static int OutfitFor(int code, double temperature)
     {
@@ -279,6 +279,7 @@ internal sealed partial class ShuanglingDesktop
         int fromTop = Math.Abs(mouseY - bounds.Top), fromBottom = Math.Abs(mouseY - bounds.Bottom);
         if (byDrag && (mouseX < bounds.Left || mouseX > bounds.Right || Math.Min(fromTop, fromBottom) > 31)) return false;
         if (bounds.Right - bounds.Left < 48) return false;
+        LeaveTaskbar(false);
         seatedAcross = byDrag ? (mouseX - bounds.Left) / (double)(bounds.Right - bounds.Left) : 0.66;
         seatedBelow = byDrag && fromBottom < fromTop;
         seatedWindow = owner;

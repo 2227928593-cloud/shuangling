@@ -19,6 +19,8 @@ $resources = @(
         "/resource:$file,$name.png"
     }
 )
+$cityIndex = Join-Path $assets 'ChinaCities.tsv'
+$resources += "/resource:$cityIndex,ChinaCities.tsv"
 $references = @(
     foreach ($dll in @('System.Xaml.dll','System.Windows.Forms.dll','System.Drawing.dll','System.Net.Http.dll',
                       'System.Web.Extensions.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','WPF\WindowsBase.dll')) {

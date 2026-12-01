@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -28,7 +27,6 @@ internal sealed partial class ShuanglingDesktop
         Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromArgb(224, 78, 49, 108)),
         Padding = new Thickness(5, 2, 5, 2), Visibility = Visibility.Collapsed
     };
-    private static readonly HttpClient weatherClient = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
     private readonly string companionFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "companion.json");
     private CompanionData companion;
@@ -37,11 +35,15 @@ internal sealed partial class ShuanglingDesktop
     private TextBlock focusStatus, weatherStatus;
     private ListBox tasksView, memoriesView;
     private DateTime focusUntil;
-    private bool breakTime, applyingWeather;
+    private bool breakTime, applyingWeather, findingCity;
+    private int weatherLookupVersion;
     private int pausedSeconds, weatherOutfit;
     private long nextCompanionTick, effectUntil;
-    private long clickSpeechAt;
+    private long loginGreetingAt;
+    private long clickSpeechAt, nextClickDialogue;
     private int clickVoicePose;
+    private int clicksBeforeDialogue;
+    private string lastClickLine;
     private DateTime nextWeatherRefresh;
     private string weatherSummary = "请先设置城市";
     private object voice;
@@ -126,11 +128,11 @@ internal sealed partial class ShuanglingDesktop
         nextCompanionTick = now + 500;
         if (now >= effectUntil) companionEffect.Visibility = Visibility.Collapsed;
         if (now >= speechUntil && speechWindow != null && speechWindow.IsVisible) speechWindow.Hide();
-        if (clickSpeechAt != 0 && now >= clickSpeechAt)
+        if (loginGreetingAt != 0 && now >= loginGreetingAt)
         {
-            clickSpeechAt = 0;
-            if (clickCount == 1 && !pressed)
-                SpeakDialogue(clickVoicePose == Wave ? "嗨，见到你真好。" : clickVoicePose == AskForAttention ? "再陪我一小会儿嘛。" : "嗯？你在看什么呀？", true);
+            uint inactive;
+            ReadInactivity(out inactive);
+            TryLoginGreeting(now, inactive);
         }
         DateTime utc = DateTime.UtcNow;
         if (focusUntil != DateTime.MinValue && utc >= focusUntil) CompletePhase(utc);
@@ -283,9 +285,43 @@ internal sealed partial class ShuanglingDesktop
 
     private void SpeakClickLater(long now, int reaction)
     {
-        if (!companion.Voice || CompanionQuiet) return;
+        clickSpeechAt = 0;
+        if (now < nextClickDialogue) return;
         clickVoicePose = reaction;
-        clickSpeechAt = now + ClickGap + 20;
+        clickSpeechAt = now + ClickGap + 1;
+    }
+
+    private bool TryClickDialogue(long now)
+    {
+        if (clickSpeechAt == 0 || now < clickSpeechAt) return false;
+        clickSpeechAt = 0;
+        if (clickCount != 1 || pressed || lifeSleeping || recycleBusy || recycleHover) return false;
+        if (clicksBeforeDialogue > 0) { clicksBeforeDialogue--; return false; }
+        string[] lines = ClickLines(identities.Active, clickVoicePose);
+        int index = PickDifferent(lines.Length, Array.IndexOf(lines, lastClickLine));
+        lastClickLine = lines[index];
+        clicksBeforeDialogue = random.Next(1, 3);
+        nextClickDialogue = now + 3000;
+        SpeakDialogue(lastClickLine, !identities.Data.Quiet);
+        return true;
+    }
+
+    private static string[] ClickLines(PetPersona profile, int reaction)
+    {
+        switch (profile.Id)
+        {
+            case "preset-tsundere": return new[] { "哼，刚好有空理你。", "谁在等你了？我只是路过。", "再点一下也不是不行。" };
+            case "preset-aloof": return new[] { "嗯，我在。", "找我？", "听到了。" };
+            case "preset-sister": return new[] { "我在呢，慢慢来。", "伸个懒腰也好。", "来，分你一点好心情。" };
+            case "preset-sarcastic": return new[] { "收到，龙鳞震动了一下。", "本龙今日出勤加一。", "戳得很准，奖励你一个歪头。" };
+            case "preset-energy": return new[] { "来击个掌！", "大肥龙，收到！", "哎嘿，今天也很有劲！" };
+        }
+        if (profile.Humor >= 75) return new[] { "哔，龙龙已激活。", "检测到一只点我的手。", "本龙的反应速度还可以吧？" };
+        if (reaction == Wave) return new[] { "嗨，见到你真好。", "我在这里呀。", "挥个爪爪！" };
+        if (reaction == AskForAttention) return profile.Closeness >= 50
+            ? new[] { "再陪我一小会儿嘛。", "今天也想黏你一小会儿。", "可以摸摸我的龙角吗？" }
+            : new[] { "碰个爪。", "有空来找我玩。", "嗯，我在呢。" };
+        return new[] { "嗯？你在看什么呀？", "有什么好玩的？", "我也来瞧一眼。" };
     }
 
     private static object VoiceCall(object obj, string name, BindingFlags flags, params object[] args)
@@ -316,8 +352,18 @@ internal sealed partial class ShuanglingDesktop
 
     private void GreetLogin()
     {
+        loginGreetingAt = clock.ElapsedMilliseconds + 4000;
+    }
+
+    private bool TryLoginGreeting(long now, uint inactive)
+    {
+        if (loginGreetingAt == 0 || now < loginGreetingAt || inactive > 15000 || !IsVisible || foregroundFullScreen ||
+            pressed || recycleBusy || state != Idle || picture.ContextMenu.IsOpen || (speechWindow != null && speechWindow.IsVisible)) return false;
+        loginGreetingAt = 0;
+        if (lifeSleeping) WakeLifecycle(now, false);
         string greeting = DateTime.Now.Hour < 12 ? "早上好，今天也一起加油。" : "欢迎回来，今天也有我陪着。";
         Say(greeting, Wave, true);
+        return true;
     }
 
     private void GreetShutdown()
