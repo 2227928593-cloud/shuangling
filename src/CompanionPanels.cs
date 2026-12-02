@@ -97,7 +97,7 @@ internal sealed partial class ShuanglingDesktop
         RefreshStartupOptions();
         panel.Children.Add(Option("节日动画", companion.Holiday, delegate(bool v) { companion.Holiday = v; SaveCompanion(); }));
         panel.Children.Add(FormButton("试玩节日动画", delegate { if (!CompanionQuiet) Celebrate("节日快乐"); }));
-        panel.Children.Add(Label("天气换装 · 中国大陆城市支持本地搜索，其他城市可联网搜索。"));
+        panel.Children.Add(Label("天气动作 · 下雨抖翅、天冷缩身、天热扇风。中国大陆城市支持本地搜索。"));
         var row = new WrapPanel();
         var city = new TextBox { Text = (companion.City ?? "").Split('·')[0].Trim(), MinWidth = 165, MaxLength = 80, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         row.Children.Add(city);
@@ -105,9 +105,9 @@ internal sealed partial class ShuanglingDesktop
         city.KeyDown += delegate(object sender, System.Windows.Input.KeyEventArgs e) {
             if (e.Key == System.Windows.Input.Key.Enter) { FindWeatherCity(city.Text, name => city.Text = name); e.Handled = true; }
         };
-        row.Children.Add(FormButton("关闭换装", delegate {
+        row.Children.Add(FormButton("关闭天气动作", delegate {
             weatherLookupVersion++;
-            companion.City = null; weatherOutfit = 0; weatherSummary = "天气换装已关闭"; WeatherStatus(); SaveCompanion(); city.Clear();
+            companion.City = null; SetWeatherReaction(WeatherReaction.None); weatherSummary = "天气动作已关闭"; WeatherStatus(); SaveCompanion(); city.Clear();
         }));
         panel.Children.Add(row);
         weatherStatus = Label(weatherSummary);
@@ -144,7 +144,7 @@ internal sealed partial class ShuanglingDesktop
                 companion.City = selected.ToString();
                 companion.Latitude = selected.Latitude;
                 companion.Longitude = selected.Longitude;
-                weatherOutfit = 0;
+                SetWeatherReaction(WeatherReaction.None);
                 nextWeatherRefresh = DateTime.MinValue;
                 weatherSummary = "已选择 " + companion.City + "，正在等待天气";
                 updateSearch(selected.Name);
@@ -167,8 +167,8 @@ internal sealed partial class ShuanglingDesktop
         {
             var snapshot = await PetWeatherService.Forecast(lat, lon);
             if (companion.City != city || companion.Latitude != lat || companion.Longitude != lon) return;
-            weatherOutfit = OutfitFor(snapshot.Code, snapshot.Temperature);
-            weatherSummary = city + "  " + snapshot.Temperature.ToString("0.#") + " °C · " + new[] { "原装", "雨衣", "冬装", "夏装" }[weatherOutfit]
+            SetWeatherReaction(ReactionForWeather(snapshot.Code, snapshot.Temperature));
+            weatherSummary = city + "  " + snapshot.Temperature.ToString("0.#") + " °C · " + new[] { "天气平常", "抖掉雨水", "缩身发抖", "扑翼扇风" }[(int)weatherReaction]
                 + (snapshot.FromBackup ? " · MET Norway" : " · Open-Meteo");
             if (snapshot.FromBackup) nextWeatherRefresh = DateTime.UtcNow.AddHours(3);
         }
@@ -184,13 +184,6 @@ internal sealed partial class ShuanglingDesktop
         finally { applyingWeather = false; WeatherStatus(); }
     }
 
-
-    private static int OutfitFor(int code, double temperature)
-    {
-        if (code >= 71 && code <= 77 || code == 85 || code == 86 || temperature <= 8) return 2;
-        if (code >= 51) return 1;
-        return temperature >= 26 ? 3 : 0;
-    }
 
     private void AnalyzeClipboard()
     {
@@ -265,8 +258,6 @@ internal sealed partial class ShuanglingDesktop
         BitmapSource pose = null;
         if (dragging && dragFrames.Length == 4) pose = dragFrames[(now / 106) % 4];
         else if (seatedWindow != IntPtr.Zero && state == Idle) pose = seatedSprite;
-        else if (state == Idle && !pressed && !hasPeek && weatherOutfit > 0 && weatherOutfit <= outfits.Length && !ShowGaze())
-            pose = outfits[weatherOutfit - 1];
         if (pose == null) return false;
         if (picture.Source != pose) picture.Source = pose;
         return true;

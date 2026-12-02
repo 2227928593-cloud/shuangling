@@ -37,7 +37,7 @@ internal sealed partial class ShuanglingDesktop
     private DateTime focusUntil;
     private bool breakTime, applyingWeather, findingCity;
     private int weatherLookupVersion;
-    private int pausedSeconds, weatherOutfit;
+    private int pausedSeconds;
     private long nextCompanionTick, effectUntil;
     private long loginGreetingAt;
     private long clickSpeechAt, nextClickDialogue;
@@ -48,7 +48,7 @@ internal sealed partial class ShuanglingDesktop
     private string weatherSummary = "请先设置城市";
     private object voice;
     private BitmapSource seatedSprite;
-    private BitmapSource[] dragFrames, outfits;
+    private BitmapSource[] dragFrames;
     private IntPtr seatedWindow, lastSitCandidate;
     private double seatedAcross;
     private bool seatedBelow;
@@ -78,7 +78,6 @@ internal sealed partial class ShuanglingDesktop
         companion = LoadCompanion();
         seatedSprite = ReadArt("seated.png");
         dragFrames = ReadArtStrip("flap.png", 4);
-        outfits = ReadArtStrip("outfits.png", 3);
         var group = new MenuItem { Header = "学习与陪伴" };
         AddCompanionItem(group, "番茄钟与今日任务", delegate { OpenCompanion(0); });
         AddCompanionItem(group, "专属回忆日记", delegate { OpenCompanion(1); });

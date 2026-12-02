@@ -134,16 +134,7 @@ internal sealed partial class ShuanglingDesktop : Window
     [STAThread]
     private static void Main(string[] args)
     {
-        bool created;
-        using (var instance = new System.Threading.Mutex(true, @"Local\ShuanglingDesktopPet", out created))
-        {
-            if (!created) return;
-            var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
-            var pet = new ShuanglingDesktop();
-            if (Array.IndexOf(args, "--login") >= 0) pet.Loaded += delegate { pet.GreetLogin(); };
-            app.SessionEnding += delegate { pet.GreetShutdown(); };
-            app.Run(pet);
-        }
+        RunPetWithShell(args);
     }
 
     private ShuanglingDesktop()
@@ -178,6 +169,7 @@ internal sealed partial class ShuanglingDesktop : Window
 
         var menu = new ContextMenu();
         AddStateMenu(menu);
+        AddToyMenu(menu);
         menu.Items.Add(new Separator());
         autonomyEnabled = !File.Exists(autonomyOffFile);
         alwaysOnTop = File.Exists(alwaysOnTopFile);
@@ -188,6 +180,7 @@ internal sealed partial class ShuanglingDesktop : Window
         AddCompanionMenu(menu);
         AddQuickStartup(menu);
         AddRecycleMenu(menu);
+        AddShellRecycleMenu(menu);
         AddLifeMenu(menu);
         InitializePersonality(menu);
         proactiveSwitch.IsChecked = identities.Data.Proactive;
@@ -225,6 +218,8 @@ internal sealed partial class ShuanglingDesktop : Window
         ConnectRecycleDrop(overlay);
         Closed += delegate {
             timer.Stop();
+            CancelToy();
+            CloseFireScene();
             if (socialRequest != null) socialRequest.Cancel();
             if (personalityWindow != null) personalityWindow.Close();
             CloseCompanion();
@@ -378,12 +373,14 @@ internal sealed partial class ShuanglingDesktop : Window
     private void Animate()
     {
         long now = clock.ElapsedMilliseconds;
+        if (TickShellRecycle(now)) return;
         CompanionTick(now);
         TryClickDialogue(now);
         PositionSpeechBubble();
         if (DrawRecyclePose(now)) { if (lifeSleeping) InterruptLifestyle(); return; }
         UpdateWindowBehavior(now);
         PersonalityTick(now);
+        if (TickToy(now)) return;
         if (peekApproaching && !pressed && !picture.ContextMenu.IsOpen) AdvancePeekApproach(now);
         if (peekGliding && !pressed && !picture.ContextMenu.IsOpen) AdvancePeekPop(now);
         UpdatePeekVisual(now);
@@ -391,7 +388,8 @@ internal sealed partial class ShuanglingDesktop : Window
         if (DrawLifePose(now)) return;
         UpdateAutonomy(now);
         if (DrawCompanionPose(now)) return;
-        if (state == Idle && !pressed && !picture.ContextMenu.IsOpen && ((hasPeek && !peekPopped) || ReactToHover() || ShowGaze())) return;
+        if (state == Idle && !pressed && !picture.ContextMenu.IsOpen && ((hasPeek && !peekPopped) || ReactToHover() || ShowGaze(now))) return;
+        if (DrawWeatherAction(now)) return;
         if (now >= frameDeadline)
         {
             frame++;
@@ -444,6 +442,7 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private void SuspendAutonomy()
     {
+        CancelToy();
         long now = clock.ElapsedMilliseconds;
         nextAutonomousAction = now + 12000;
         nextRoamAction = now + 10000;
@@ -1002,6 +1001,11 @@ internal sealed partial class ShuanglingDesktop : Window
             holdPeekAfterPat = false;
             return owner;
         }
+        if (dropPeekOwner == peekOwner)
+        {
+            if (owner == dropForeground) return peekOwner;
+            dropPeekOwner = IntPtr.Zero;
+        }
         if (owner == handle || (speechHandle != IntPtr.Zero && owner == speechHandle)) return peekOwner;
         if (!holdPeekAfterPat) return owner;
 
@@ -1280,6 +1284,7 @@ internal sealed partial class ShuanglingDesktop : Window
     private void ClearPeek()
     {
         draggedCoverWindow = IntPtr.Zero;
+        dropPeekOwner = IntPtr.Zero;
         peekPatUntil = 0;
         holdPeekAfterPat = false;
         hasPeek = false;
@@ -1315,7 +1320,7 @@ internal sealed partial class ShuanglingDesktop : Window
             picture.Source = sprites[direction, Math.Max(0, travelElapsed / 120) % Timings[direction].Length];
             return;
         }
-        BitmapSource sprite = wallSprites[peek.Edge];
+        BitmapSource sprite = PeekIdleSprite(now);
         if (wallPicture.Source != sprite) wallPicture.Source = sprite;
         double blend = Math.Max(0, Math.Min(1, (peekReveal - 0.13) / 0.63));
         double emergence = peekApproaching ? EasePeek((travelElapsed - peekTravelDuration) / (double)PeekEmergenceDuration) : 1;
@@ -1426,7 +1431,24 @@ internal sealed partial class ShuanglingDesktop : Window
         return true;
     }
 
-    private bool ShowGaze()
+    private ScreenPoint gazeAnchor;
+    private long gazeStarted;
+    private bool gazeAnchored;
+
+    private bool CanHoldGaze(ScreenPoint cursor, long now)
+    {
+        const int movementTolerance = 4;
+        if (!gazeAnchored || Math.Abs(cursor.X - gazeAnchor.X) > movementTolerance ||
+            Math.Abs(cursor.Y - gazeAnchor.Y) > movementTolerance)
+        {
+            gazeAnchor = cursor;
+            gazeStarted = now;
+            gazeAnchored = true;
+        }
+        return now - gazeStarted < 2000;
+    }
+
+    private bool ShowGaze(long now)
     {
         ScreenPoint cursor;
         if (!picture.IsLoaded || !GetCursorPos(out cursor)) return false;
@@ -1434,7 +1456,7 @@ internal sealed partial class ShuanglingDesktop : Window
         double x = local.X - picture.ActualWidth / 2;
         double y = local.Y - picture.ActualHeight * 0.38;
         double distance = x * x + y * y;
-        if (distance < 25 * 25 || distance > 235 * 235) return false;
+        if (distance < 25 * 25 || distance > 235 * 235 || !CanHoldGaze(cursor, now)) return false;
         double angle = Math.Atan2(x, -y) * 180 / Math.PI;
         int direction = ((int)Math.Floor((angle + 360 + 11.25) / 22.5)) % 16;
         BitmapSource current = sprites[9 + direction / 8, direction % 8];
@@ -1513,8 +1535,8 @@ internal sealed partial class ShuanglingDesktop : Window
             repositionAfter = now + 2000;
             if (lifeSleeping) { ResetSleepClick(now); return; }
             ScreenPoint drop;
-            if (GetCursorPos(out drop)) TrySit(GetForegroundWindow(), true, drop.X, drop.Y);
             Play(Idle);
+            if (GetCursorPos(out drop)) FinishPetDrop(drop, now);
             return;
         }
         if (lifeSleeping) HandleSleepClick(now);

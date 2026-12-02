@@ -12,7 +12,7 @@ $dist = Join-Path $root 'dist'
 [void][IO.Directory]::CreateDirectory($dist)
 $output = Join-Path $dist '大肥龙桌宠.exe'
 $icon = Join-Path $assets '大肥龙.ico'
-$names = @('Shuangling', 'wall-right', 'wall-left', 'wall-above', 'wall-below', 'outfits', 'flap', 'seated', 'eat', 'life')
+$names = @('Shuangling', 'wall-right', 'wall-left', 'wall-above', 'wall-below', 'flap', 'seated', 'eat', 'life')
 $resources = @(
     foreach ($name in $names) {
         $file = Join-Path $assets "$name.png"
@@ -23,7 +23,8 @@ $cityIndex = Join-Path $assets 'ChinaCities.tsv'
 $resources += "/resource:$cityIndex,ChinaCities.tsv"
 $references = @(
     foreach ($dll in @('System.Xaml.dll','System.Windows.Forms.dll','System.Drawing.dll','System.Net.Http.dll',
-                      'System.Web.Extensions.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','WPF\WindowsBase.dll')) {
+                      'System.Web.Extensions.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','WPF\WindowsBase.dll',
+                      'WPF\UIAutomationClient.dll','WPF\UIAutomationTypes.dll')) {
         $file = Join-Path $framework $dll
         "/reference:$file"
     }
