@@ -54,7 +54,6 @@ internal sealed partial class ShuanglingDesktop
     private double seatedAcross;
     private bool seatedBelow;
 
-    public sealed class DayTask { public string Text { get; set; } public bool Done { get; set; } }
     public sealed class CompanionData
     {
         public string Subject { get; set; }
@@ -203,6 +202,11 @@ internal sealed partial class ShuanglingDesktop
             focusUntil = DateTime.MinValue;
         }
         RefreshFocusStatus();
+    }
+
+    private ToolResult ReadTodayTasks()
+    {
+        return TodayTaskQuery.Read(DateTime.Today, companion.Day, companion.Tasks);
     }
 
     private void EnsureTasks(bool regenerate)

@@ -10,7 +10,7 @@ internal sealed partial class ShuanglingDesktop
 {
     private readonly MenuItem proactiveSwitch = new MenuItem { Header = "主动对话", IsCheckable = true };
     private Window personalityWindow;
-    private TextBlock personalityStatus, activePersonaLabel, focusPreferenceStatus;
+    private TextBlock personalityStatus, activePersonaLabel, focusPreferenceStatus, taskQueryResult;
     private ComboBox profilePicker;
     private TextBox personaName, personaDescription, personaPrompt, personaIdea, socialHistory, memoryHistory;
     private Slider initiativeSlider, closenessSlider, humorSlider;
@@ -40,6 +40,7 @@ internal sealed partial class ShuanglingDesktop
             editorVersion++;
             personalityWindow = null; personalityStatus = null; activePersonaLabel = focusPreferenceStatus = null;
             socialHistory = memoryHistory = null;
+            taskQueryResult = null;
             proactiveOption = null;
         };
         personalityWindow.Show();
@@ -247,6 +248,12 @@ internal sealed partial class ShuanglingDesktop
             if (socialRequest != null) { SocialStatus("她还在想上一条消息。"); return; }
             string value = input.Text.Trim();
             if (value.Length == 0) return;
+            if (TodayTaskQuery.Matches(value))
+            {
+                input.Clear();
+                QueryTodayTasks();
+                return;
+            }
             var profile = identities.Active;
             identities.MemoryFor(profile.Id).AddTurn("user", value, DateTime.UtcNow);
             input.Clear(); SavePersonality(); RefreshSocialHistory();
@@ -256,7 +263,10 @@ internal sealed partial class ShuanglingDesktop
             foreach (var memory in identities.Data.Memory.Values.Where(m => m != null)) memory.AwaitingReply = false;
             ResetProactive(); SavePersonality(); RefreshSocialHistory(); SocialStatus("已略过待回复的主动消息。");
         }));
+        controls.Children.Add(FormButton("查询今日任务", QueryTodayTasks));
         panel.Children.Add(controls);
+        panel.Children.Add(taskQueryResult = Label(""));
+        taskQueryResult.Visibility = Visibility.Collapsed;
         panel.Children.Add(Label("记住的事 · 明确添加的内容只归当前人格"));
         panel.Children.Add(memoryHistory = SocialBox(0, 95));
         memoryHistory.IsReadOnly = true;
@@ -269,6 +279,14 @@ internal sealed partial class ShuanglingDesktop
         }));
         editor.Children.Add(Scroll(panel));
         return editor;
+    }
+
+    private void ShowTaskResult(string message)
+    {
+        if (taskQueryResult == null) return;
+        taskQueryResult.Text = message;
+        taskQueryResult.Visibility = Visibility.Visible;
+        taskQueryResult.BringIntoView();
     }
 
     private void SetFocusNextStepPreference(bool? value)

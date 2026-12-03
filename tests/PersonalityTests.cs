@@ -28,8 +28,10 @@ internal static class PersonalityTests
             FocusCooldownPersistence(root);
             FocusPreference(root);
             Emotion();
+            TodayTasks();
             Model().GetAwaiter().GetResult();
-            Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion, persisted cooldown and isolated preferences; mood expiry; HTTP request and structured model responses");
+            ToolModel().GetAwaiter().GetResult();
+            Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion, persisted cooldown and isolated preferences; mood expiry; HTTP request and structured model responses; read-only tools and timeouts");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -252,11 +254,93 @@ internal static class PersonalityTests
         Check(invalid, "malformed output accepted");
     }
 
+    private static void TodayTasks()
+    {
+        var tools = new AgentTools();
+        var done = new DayTask { Text = "completed-local", Done = true };
+        var remaining = new DayTask { Text = "pending-local" };
+        var tasks = new[] { done, remaining };
+        string savedDay = Epoch.ToString("yyyy-MM-dd");
+        int reads = 0;
+        TodayTaskQuery.Register(tools, delegate { reads++; return TodayTaskQuery.Read(Epoch, savedDay, tasks); });
+        string name = TodayTaskQuery.ToolName;
+        var offline = TodayTaskQuery.LocalCall();
+        Check(TodayTaskQuery.Matches("今天还有哪些学习任务没完成？") &&
+            TodayTaskQuery.Matches("帮我看看今天有哪些没完成的任务") &&
+            !TodayTaskQuery.Matches("明天有哪些任务没完成") &&
+            !TodayTaskQuery.Matches("不要查询今天还有哪些任务没完成"), "only explicit local query intent");
+        Check(tools.Execute(offline, null, ToolAccess.ReadOnly).Status == ToolStatus.Denied, "no tool permission for unsolicited interactions");
+        Check(tools.Execute(offline, "other_permission", ToolAccess.ReadOnly).Status == ToolStatus.Denied, "local authorization is bound to one tool");
+        var unknown = AgentToolCall.Parse("{\"name\":\"unregistered\",\"arguments\":{}}");
+        Check(tools.Execute(unknown, name, ToolAccess.ReadOnly).Status == ToolStatus.UnknownTool, "unregistered tool rejected");
+        var extra = AgentToolCall.Parse("{\"name\":\"get_today_tasks\",\"arguments\":{\"date\":\"yesterday\"}}");
+        Check(tools.Execute(extra, name, ToolAccess.ReadOnly).Status == ToolStatus.InvalidArguments && reads == 0,
+            "invalid arguments rejected before invoking reader");
+        foreach (string invalid in new[] { "not JSON", "{\"name\":\"get_today_tasks\",\"arguments\":[]}",
+            "{\"name\":\"get_today_tasks\",\"arguments\":null}", "{name:\"get_today_tasks\",arguments:{}}",
+            "{\"name\":\"get_today_tasks\",\"name\":\"get_today_tasks\"}", "{\"name\":\"get_today_tasks\",\"arguments\":{}}x",
+            "{\"name\":\"get_today_tasks\",\"arguments\":{},\"result\":\"fabricated\"}" })
+        {
+            bool rejected = false;
+            try { AgentToolCall.Parse(invalid); } catch (FormatException) { rejected = true; }
+            Check(rejected, "malformed or unexpected tool response rejected: " + invalid);
+        }
+
+        var result = tools.Execute(offline, name, ToolAccess.ReadOnly);
+        Check(result.Status == ToolStatus.Success && result.Text.Contains(remaining.Text) && !result.Text.Contains(done.Text),
+            "offline query shows only unchecked tasks");
+        Check(done.Done && !remaining.Done && tasks.Length == 2 && reads == 1, "query preserves source data");
+        remaining.Done = true;
+        Check(tools.Execute(offline, name, ToolAccess.ReadOnly).Text.Contains("已全部完成"), "all checked tasks");
+        savedDay = Epoch.AddDays(-1).ToString("yyyy-MM-dd");
+        Check(tools.Execute(offline, name, ToolAccess.ReadOnly).Text.Contains("还没有"), "old task list is not today's data");
+        Check(TodayTaskQuery.Read(Epoch, Epoch.ToString("yyyy-MM-dd"), new DayTask[0]).Text.Contains("还没有"),
+            "empty today list has no task data");
+    }
+
+    private static async Task ToolModel()
+    {
+        var handler = new ModelProbe { Output = "{\"name\":\"get_today_tasks\",\"arguments\":{}}" };
+        var model = new PersonaModel(new HttpClient(handler));
+        var data = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        data.Memory["preset-cute"] = new PersonaMemory { AskToRecordNextStep = true };
+        data.Memory["preset-cute"].AddNote("PRIVATE_NOTE");
+        data.Memory["preset-cute"].AddTurn("user", @"C:\PRIVATE_PATH\clip.txt", Epoch);
+        var proposed = await model.ProposeTodayTasksToolAsync(data, CancellationToken.None);
+        Check(proposed.Name == TodayTaskQuery.ToolName && proposed.Arguments.Count == 0, "model proposes a separate tool call");
+        var request = new JavaScriptSerializer().Deserialize<PersonalityTests.ToolModelRequest>(handler.Body);
+        Check(request.messages.Length == 2 && request.messages[0].role == "system" &&
+            request.messages[1].role == "user" && request.messages[1].content == TodayTaskQuery.UserQuestion &&
+            handler.Body.Contains(TodayTaskQuery.ToolName) && !handler.Body.Contains("PRIVATE") && !handler.Body.Contains("AskToRecordNextStep"),
+            "tool request contains only the tool schema and canonical query");
+        handler.Output = "{ malformed }";
+        bool invalid = false;
+        try { await model.ProposeTodayTasksToolAsync(data, CancellationToken.None); }
+        catch (FormatException) { invalid = true; }
+        Check(invalid, "malformed model tool proposal fails without data");
+        handler.BlockUntilCancelled = true;
+        bool timedOut = false;
+        using (var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(30)))
+        {
+            try { await model.ProposeTodayTasksToolAsync(data, deadline.Token); }
+            catch (OperationCanceledException) { timedOut = true; }
+        }
+        Check(timedOut, "model tool proposal honors query deadline");
+    }
+
+    public sealed class ToolModelRequest
+    {
+        public PersonaModel.Message[] messages { get; set; }
+    }
+
+
     private sealed class ModelProbe : HttpMessageHandler
     {
         public string Output, Body;
+        public bool BlockUntilCancelled;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (BlockUntilCancelled) await Task.Delay(Timeout.Infinite, cancellationToken);
             Body = await request.Content.ReadAsStringAsync();
             string body = new JavaScriptSerializer().Serialize(new { choices = new[] { new { message = new { content = Output } } } });
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };

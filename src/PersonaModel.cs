@@ -73,6 +73,16 @@ internal sealed class PersonaModel
         return reply;
     }
 
+    public async Task<AgentToolCall> ProposeTodayTasksToolAsync(PersonalityData settings, CancellationToken cancellation)
+    {
+        var messages = new[] {
+            new Message("system", "根据明确的查询意图提出一次本地只读工具请求。只返回 JSON 对象 " +
+                "{\"name\":\"" + TodayTaskQuery.ToolName + "\",\"arguments\":{}}。该工具不接受参数。"),
+            new Message("user", TodayTaskQuery.UserQuestion)
+        };
+        return AgentToolCall.Parse(await CompleteAsync(settings, messages, cancellation));
+    }
+
     public async Task<PetPersona> GenerateAsync(PersonalityData settings, string idea, CancellationToken cancellation)
     {
         var messages = new[] {

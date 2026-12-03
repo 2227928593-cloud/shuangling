@@ -12,6 +12,7 @@ internal sealed partial class ShuanglingDesktop
     private PersonalityStore identities;
     private readonly ProactivePolicy proactivePolicy = new ProactivePolicy();
     private readonly PersonaModel personaModel = new PersonaModel();
+    private readonly AgentTools agentTools = new AgentTools();
     private readonly PetEmotion socialEmotion = new PetEmotion();
     private CancellationTokenSource socialRequest;
     private Task cooldownSave;
@@ -24,6 +25,7 @@ internal sealed partial class ShuanglingDesktop
     private void InitializePersonality(ContextMenu menu)
     {
         identities = new PersonalityStore(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
+        TodayTaskQuery.Register(agentTools, ReadTodayTasks);
         Application.Current.Exit += delegate { if (cooldownSave != null) cooldownSave.GetAwaiter().GetResult(); };
         var item = new MenuItem { Header = "人格与主动对话" };
         item.Click += delegate { OpenPersonality(); };
@@ -114,6 +116,38 @@ internal sealed partial class ShuanglingDesktop
         if (topic == null) return;
         proactivePolicy.NextAttempt(now, identities.Data, profile, random);
         RunSocial(profile, context, topic, true);
+    }
+
+    private async void QueryTodayTasks()
+    {
+        if (socialRequest != null) { SocialStatus("她还在处理上一条消息。"); return; }
+        var request = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        socialRequest = request;
+        var window = personalityWindow;
+        int revision = personalityVersion;
+        ShowTaskResult("正在查询今日学习任务…");
+        try
+        {
+            var call = PersonaModel.Configured(identities.Data)
+                ? await personaModel.ProposeTodayTasksToolAsync(identities.Data, request.Token)
+                : TodayTaskQuery.LocalCall();
+            request.Token.ThrowIfCancellationRequested();
+            if (window != personalityWindow || revision != personalityVersion) return;
+            ShowTaskResult(agentTools.Execute(call, TodayTaskQuery.ToolName, ToolAccess.ReadOnly).Text);
+        }
+        catch (OperationCanceledException)
+        {
+            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("任务查询超时，请重试。");
+        }
+        catch (FormatException)
+        {
+            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("模型返回的工具请求格式无效，查询没有执行。");
+        }
+        catch (Exception)
+        {
+            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("暂时无法查询学习任务，请检查模型配置或稍后重试。");
+        }
+        finally { socialRequest = null; request.Dispose(); }
     }
 
     private async void RunSocial(PetPersona profile, InteractionContext context, string topic, bool proactive)
