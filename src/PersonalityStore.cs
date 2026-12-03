@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 internal sealed class PersonalityStore
@@ -10,6 +11,8 @@ internal sealed class PersonalityStore
     private const int MaxFileBytes = 33554432;
     private readonly string path, logPath;
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = MaxFileBytes };
+    private readonly object saveLock = new object();
+    private long saveRevision, writtenRevision;
     public PersonalityData Data { get; private set; }
 
     public PersonalityStore(string directory)
@@ -57,10 +60,34 @@ internal sealed class PersonalityStore
 
     public void Save()
     {
-        string stage = path + ".pending";
-        File.WriteAllText(stage, json.Serialize(Data), new UTF8Encoding(false));
-        if (File.Exists(path)) File.Replace(stage, path, null);
-        else File.Move(stage, path);
+        SaveSnapshot(json.Serialize(Data), ++saveRevision);
+    }
+
+    public Task SaveProactiveCooldownAsync(DateTime utc)
+    {
+        Data.LastProactive = utc.Ticks;
+        string snapshot;
+        try { snapshot = json.Serialize(Data); }
+        catch (Exception error) { return Task.Run(() => Log("save", error.GetType().Name)); }
+        long revision = ++saveRevision;
+        return Task.Run(delegate {
+            try { SaveSnapshot(snapshot, revision); }
+            catch (Exception error) { Log("save", error.GetType().Name); }
+        });
+    }
+
+    private void SaveSnapshot(string snapshot, long revision)
+    {
+        lock (saveLock)
+        {
+            // A newer save already contains the cooldown and any later settings changes.
+            if (revision <= writtenRevision) return;
+            string stage = path + ".pending";
+            File.WriteAllText(stage, snapshot, new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(stage, path, null);
+            else File.Move(stage, path);
+            writtenRevision = revision;
+        }
     }
 
     public PetPersona Import(string file)

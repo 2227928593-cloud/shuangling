@@ -24,9 +24,11 @@ internal static class PersonalityTests
         {
             Store(root);
             Policy();
+            FocusCompletionEvents();
+            FocusCooldownPersistence(root);
             Emotion();
             Model().GetAwaiter().GetResult();
-            Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; mood expiry; HTTP request and structured model responses");
+            Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion events and persisted cooldown; mood expiry; HTTP request and structured model responses");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -91,6 +93,78 @@ internal static class PersonalityTests
         policy.Reset(Epoch, settings, profile, rng);
         Check(!policy.CanSpeak(Epoch.AddSeconds(59), settings, memory, context), "short cooldown still applies");
         Check(policy.Pick(Epoch.AddMinutes(2), settings, profile, memory, context) != null, "short cadence actually triggers");
+    }
+
+    private static void FocusCompletionEvents()
+    {
+        var settings = new PersonalityData { Proactive = true };
+        var profile = new PetPersona { Initiative = 100 };
+        var memory = new PersonaMemory();
+        var context = new InteractionContext { Available = true, Focused = true };
+        var policy = new ProactivePolicy();
+        var rng = new Random(42);
+        DateTime now = Epoch.AddMinutes(25);
+        policy.Reset(Epoch, settings, profile, rng);
+
+        Guid sessionId = Guid.NewGuid();
+        var completed = new SystemEvent(sessionId, SystemEventKind.FocusCompleted, now);
+        Check(policy.TryConsumeEvent(completed, settings, profile, memory, context), "focus completion can prompt without a model");
+        policy.Reset(now, settings, profile, rng);
+        var duplicate = new SystemEvent(sessionId, SystemEventKind.FocusCompleted, now.AddMinutes(2));
+        Check(!policy.TryConsumeEvent(duplicate, settings, profile, memory, context), "same focus session prompts once even after policy reset");
+
+        var quiet = new SystemEvent(Guid.NewGuid(), SystemEventKind.FocusCompleted, now.AddMinutes(2));
+        context.Quiet = true;
+        Check(!policy.TryConsumeEvent(quiet, settings, profile, memory, context), "DND suppresses focus completion");
+        context.Quiet = false;
+        Check(!policy.TryConsumeEvent(quiet, settings, profile, memory, context), "suppressed focus completion is discarded");
+
+        settings.Quiet = true;
+        var personalityQuiet = new SystemEvent(Guid.NewGuid(), SystemEventKind.FocusCompleted, now.AddMinutes(2));
+        Check(!policy.TryConsumeEvent(personalityQuiet, settings, profile, memory, context), "personality DND suppresses focus completion");
+        settings.Quiet = false;
+        settings.Proactive = false;
+        var disabled = new SystemEvent(Guid.NewGuid(), SystemEventKind.FocusCompleted, now.AddMinutes(2));
+        Check(!policy.TryConsumeEvent(disabled, settings, profile, memory, context), "disabled proactive speech suppresses focus completion");
+        settings.Proactive = true;
+        settings.Memory["other"] = new PersonaMemory { AwaitingReply = true };
+        var awaiting = new SystemEvent(Guid.NewGuid(), SystemEventKind.FocusCompleted, now.AddMinutes(2));
+        Check(!policy.TryConsumeEvent(awaiting, settings, profile, memory, context), "unanswered message in another persona suppresses focus completion");
+        settings.Memory.Clear();
+        settings.LastProactive = now.Ticks;
+        var coolingDown = new SystemEvent(Guid.NewGuid(), SystemEventKind.FocusCompleted, now.AddMinutes(20));
+        Check(!policy.TryConsumeEvent(coolingDown, settings, profile, memory, context), "focused activity extends cooldown for focus completion");
+        var afterCooldown = new SystemEvent(Guid.NewGuid(), SystemEventKind.FocusCompleted, now.AddMinutes(31));
+        Check(policy.TryConsumeEvent(afterCooldown, settings, profile, memory, context), "a new focus completion can prompt after cooldown");
+    }
+
+    private static void FocusCooldownPersistence(string root)
+    {
+        var store = new PersonalityStore(root);
+        store.Data.Proactive = true;
+        store.Data.Cooldown = 15;
+        store.Data.Memory.Clear();
+        DateTime completed = DateTime.UtcNow.AddMinutes(-2);
+        store.SaveProactiveCooldownAsync(completed).GetAwaiter().GetResult();
+
+        var restarted = new PersonalityStore(root);
+        Check(restarted.Data.LastProactive == completed.Ticks, "focus cooldown survives reopening the store");
+        var policy = new ProactivePolicy();
+        var profile = restarted.Active;
+        var context = new InteractionContext { Available = true };
+        var memory = restarted.MemoryFor(profile.Id);
+        Check(!memory.AwaitingReply, "focus prompt does not start a pending conversation");
+        policy.Reset(completed.AddMinutes(1), restarted.Data, profile, new Random(42));
+        Check(!policy.CanSpeak(completed.AddMinutes(2), restarted.Data, memory, context), "focus cooldown still blocks after restart");
+        Check(policy.CanSpeak(completed.AddMinutes(15), restarted.Data, memory, context), "saved cooldown expires at the original time");
+
+        var pending = restarted.SaveProactiveCooldownAsync(completed.AddMinutes(1));
+        restarted.Data.Frequency = 20;
+        restarted.Save();
+        pending.GetAwaiter().GetResult();
+        var latest = new PersonalityStore(root);
+        Check(latest.Data.Frequency == 20 && latest.Data.LastProactive == completed.AddMinutes(1).Ticks,
+            "background cooldown save preserves later settings");
     }
 
     private static void Emotion()

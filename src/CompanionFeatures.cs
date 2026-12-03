@@ -35,6 +35,7 @@ internal sealed partial class ShuanglingDesktop
     private TextBlock focusStatus, weatherStatus;
     private ListBox tasksView, memoriesView;
     private DateTime focusUntil;
+    private Guid focusSessionId;
     private bool breakTime, applyingWeather, findingCity;
     private int weatherLookupVersion;
     private int pausedSeconds;
@@ -134,7 +135,7 @@ internal sealed partial class ShuanglingDesktop
             TryLoginGreeting(now, inactive);
         }
         DateTime utc = DateTime.UtcNow;
-        if (focusUntil != DateTime.MinValue && utc >= focusUntil) CompletePhase(utc);
+        CompletePhase(utc);
         RefreshFocusStatus();
         if (!String.IsNullOrWhiteSpace(companion.Subject) && companion.Day != DateTime.Today.ToString("yyyy-MM-dd")) EnsureTasks(false);
         if (!String.IsNullOrEmpty(companion.City) && utc >= nextWeatherRefresh) RefreshWeather();
@@ -152,6 +153,7 @@ internal sealed partial class ShuanglingDesktop
     {
         breakTime = false;
         pausedSeconds = 0;
+        focusSessionId = Guid.NewGuid();
         focusUntil = DateTime.UtcNow.AddMinutes(minutes);
         SuspendAutonomy();
         CancelSpeech();
@@ -162,6 +164,7 @@ internal sealed partial class ShuanglingDesktop
 
     private void CompletePhase(DateTime utc)
     {
+        if (focusUntil == DateTime.MinValue || utc < focusUntil) return;
         if (breakTime)
         {
             focusUntil = DateTime.MinValue;
@@ -172,7 +175,10 @@ internal sealed partial class ShuanglingDesktop
         breakTime = true;
         focusUntil = utc.AddMinutes(5);
         AddMemory("完成一轮专注" + (String.IsNullOrWhiteSpace(companion.Subject) ? "。" : " · " + companion.Subject));
-        Say("专注完成，休息五分钟。", Wave, true);
+        var completed = new SystemEvent(focusSessionId, SystemEventKind.FocusCompleted, utc);
+        string prompt = LocalEventPrompt(completed);
+        const string notice = "专注完成，休息五分钟。";
+        Say(prompt == null ? notice : notice + "\n" + prompt, Wave, true);
     }
 
     private void RefreshFocusStatus()

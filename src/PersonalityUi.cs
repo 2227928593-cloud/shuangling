@@ -277,7 +277,7 @@ internal sealed partial class ShuanglingDesktop
         panel.Children.Add(proactiveOption = Option("允许她主动开口", settings.Proactive, SetProactive));
         panel.Children.Add(Option("对话勿扰", settings.Quiet, delegate(bool v) { settings.Quiet = v; ChangePersonality(); SavePersonality(); }));
         panel.Children.Add(Option("随机定时", settings.Timer, delegate(bool v) { settings.Timer = v; ResetProactive(); SavePersonality(); }));
-        panel.Children.Add(Option("环境事件（切换应用类别或回到电脑）", settings.Events, delegate(bool v) { settings.Events = v; ResetProactive(); SavePersonality(); }));
+        panel.Children.Add(Option("事件提示（切换应用类别、回到电脑或完成专注）", settings.Events, delegate(bool v) { settings.Events = v; ResetProactive(); SavePersonality(); }));
         panel.Children.Add(Option("智能判断（本地筛选，可用模型进一步判断）", settings.Smart, delegate(bool v) { settings.Smart = v; ResetProactive(); SavePersonality(); }));
         var frequency = SliderRow(panel, "平均间隔（分钟）", PersonalityData.MinimumFrequency, 180, settings.Frequency);
         var cooldown = SliderRow(panel, "最短冷却（分钟）", PersonalityData.MinimumCooldown, 180, settings.Cooldown);

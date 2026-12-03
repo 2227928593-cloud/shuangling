@@ -14,6 +14,7 @@ internal sealed partial class ShuanglingDesktop
     private readonly PersonaModel personaModel = new PersonaModel();
     private readonly PetEmotion socialEmotion = new PetEmotion();
     private CancellationTokenSource socialRequest;
+    private Task cooldownSave;
     private int personalityVersion;
     private long nextPersonalityTick;
     private string socialApp, socialEvent;
@@ -23,6 +24,7 @@ internal sealed partial class ShuanglingDesktop
     private void InitializePersonality(ContextMenu menu)
     {
         identities = new PersonalityStore(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
+        Application.Current.Exit += delegate { if (cooldownSave != null) cooldownSave.GetAwaiter().GetResult(); };
         var item = new MenuItem { Header = "人格与主动对话" };
         item.Click += delegate { OpenPersonality(); };
         menu.Items.Add(item);
@@ -68,6 +70,21 @@ internal sealed partial class ShuanglingDesktop
                 !pressed && !hasPeek && !picture.ContextMenu.IsOpen && (speechWindow == null || !speechWindow.IsVisible) &&
                 category != Activity.Communications && category != Activity.Unavailable
         };
+    }
+
+    private string LocalEventPrompt(SystemEvent completed)
+    {
+        if (identities == null || completed.Kind != SystemEventKind.FocusCompleted) return null;
+        var settings = identities.Data;
+        var profile = identities.Active;
+        var context = SocialContext();
+        context.Available = context.Available && socialRequest == null && state == Idle;
+        if (!proactivePolicy.TryConsumeEvent(completed, settings, profile, identities.MemoryFor(profile.Id), context))
+            return null;
+
+        cooldownSave = identities.SaveProactiveCooldownAsync(completed.OccurredAtUtc);
+        proactivePolicy.NextAttempt(completed.OccurredAtUtc, settings, profile, random);
+        return "这一轮坚持下来了！起来伸个懒腰吧。";
     }
 
     private void PersonalityTick(long clockNow)

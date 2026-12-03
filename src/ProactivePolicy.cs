@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 internal sealed class InteractionContext
@@ -16,6 +17,7 @@ internal sealed class InteractionContext
 
 internal sealed class ProactivePolicy
 {
+    private readonly HashSet<Guid> consumedEvents = new HashSet<Guid>();
     private DateTime nextRoutine, nextAttempt;
     private string lastEvent;
     private int topicIndex;
@@ -36,6 +38,15 @@ internal sealed class ProactivePolicy
         int multiplier = (context.FullScreen ? 3 : 1) * (context.Focused ? 2 : 1);
         return settings.LastProactive <= 0 ||
             utc.Ticks - settings.LastProactive >= TimeSpan.FromMinutes(settings.Cooldown * multiplier).Ticks;
+    }
+
+    public bool TryConsumeEvent(SystemEvent occurrence, PersonalityData settings, PetPersona profile,
+        PersonaMemory memory, InteractionContext context)
+    {
+        // Suppressed events are consumed too, so they cannot be replayed later.
+        return consumedEvents.Add(occurrence.Id) && settings.Events && profile.Initiative > 0 &&
+            !settings.Memory.Values.Any(m => m != null && m.AwaitingReply) &&
+            CanSpeak(occurrence.OccurredAtUtc, settings, memory, context);
     }
 
     public string Pick(DateTime utc, PersonalityData settings, PetPersona profile, PersonaMemory memory, InteractionContext context)
