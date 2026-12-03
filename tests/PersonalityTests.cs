@@ -313,6 +313,12 @@ internal static class PersonalityTests
             request.messages[1].role == "user" && request.messages[1].content == TodayTaskQuery.UserQuestion &&
             handler.Body.Contains(TodayTaskQuery.ToolName) && !handler.Body.Contains("PRIVATE") && !handler.Body.Contains("AskToRecordNextStep"),
             "tool request contains only the tool schema and canonical query");
+        handler.Output = "{\"name\":\"create_todo\",\"arguments\":{}}";
+        var todoProposal = await model.ProposeTodoToolAsync(data, CancellationToken.None);
+        request = new JavaScriptSerializer().Deserialize<PersonalityTests.ToolModelRequest>(handler.Body);
+        Check(todoProposal.Name == TodoTool.Name && todoProposal.Arguments.Count == 0 && request.messages.Length == 2 &&
+            request.messages[1].content == "添加一条明日待办" && !handler.Body.Contains("PRIVATE") &&
+            !handler.Body.Contains("AskToRecordNextStep"), "model todo suggestion contains no private title or approval data");
         handler.Output = "{ malformed }";
         bool invalid = false;
         try { await model.ProposeTodayTasksToolAsync(data, CancellationToken.None); }

@@ -26,7 +26,11 @@ internal sealed partial class ShuanglingDesktop
     {
         identities = new PersonalityStore(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
         TodayTaskQuery.Register(agentTools, ReadTodayTasks);
-        Application.Current.Exit += delegate { if (cooldownSave != null) cooldownSave.GetAwaiter().GetResult(); };
+        TodoTool.Register(agentTools, todos);
+        Application.Current.Exit += delegate {
+            if (cooldownSave != null) cooldownSave.GetAwaiter().GetResult();
+            if (todoWrite != null) todoWrite.GetAwaiter().GetResult();
+        };
         var item = new MenuItem { Header = "人格与主动对话" };
         item.Click += delegate { OpenPersonality(); };
         menu.Items.Add(item);

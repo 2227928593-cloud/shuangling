@@ -55,6 +55,7 @@ internal sealed partial class ShuanglingDesktop
         controls.Children.Add(FormButton("暂停 / 继续", PauseOrResume));
         controls.Children.Add(FormButton("结束", delegate { focusUntil = DateTime.MinValue; pausedSeconds = 0; breakTime = false; RefreshFocusStatus(); }));
         panel.Children.Add(controls);
+        panel.Children.Add(FormButton("查看独立待办", OpenTodoList));
         panel.Children.Add(Label("填写要学的主题，用逗号分隔。每天自动生成三项任务。"));
         var subject = new TextBox { Text = companion.Subject ?? "", MaxLength = 200, Margin = new Thickness(0, 4, 0, 3) };
         panel.Children.Add(subject);

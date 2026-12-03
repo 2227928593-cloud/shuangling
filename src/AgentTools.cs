@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Xml;
 using System.Xml.Linq;
@@ -43,8 +44,8 @@ internal sealed class AgentToolCall
     }
 }
 
-internal enum ToolAccess { ReadOnly }
-internal enum ToolStatus { Success, Denied, UnknownTool, InvalidArguments }
+internal enum ToolAccess { ReadOnly, Write }
+internal enum ToolStatus { Success, Denied, UnknownTool, InvalidArguments, Failed }
 
 internal sealed class ToolResult
 {
@@ -65,6 +66,7 @@ internal sealed class AgentTools
         public ToolAccess Access;
         public Func<IDictionary<string, object>, bool> Validate;
         public Func<IDictionary<string, object>, ToolResult> Execute;
+        public Func<Guid, IDictionary<string, object>, Task<ToolResult>> WriteAsync;
     }
 
     private readonly Dictionary<string, Registration> tools = new Dictionary<string, Registration>(StringComparer.Ordinal);
@@ -72,21 +74,51 @@ internal sealed class AgentTools
     public void Register(string name, ToolAccess access, Func<IDictionary<string, object>, bool> validate,
         Func<IDictionary<string, object>, ToolResult> execute)
     {
+        if (access != ToolAccess.ReadOnly) throw new ArgumentException("Use RegisterWrite for write tools.", "access");
         tools.Add(name, new Registration { Access = access, Validate = validate, Execute = execute });
+    }
+
+    public void RegisterWrite(string name, Func<IDictionary<string, object>, bool> validate,
+        Func<Guid, IDictionary<string, object>, Task<ToolResult>> execute)
+    {
+        tools.Add(name, new Registration { Access = ToolAccess.Write, Validate = validate, WriteAsync = execute });
     }
 
     public ToolResult Execute(AgentToolCall call, string authorizedTool, ToolAccess allowedAccess)
     {
-        if (String.IsNullOrEmpty(authorizedTool))
-            return new ToolResult(ToolStatus.Denied, "这次互动没有查询工具的授权。");
+        if (String.IsNullOrEmpty(authorizedTool) || allowedAccess != ToolAccess.ReadOnly)
+            return Denied();
         Registration tool;
-        if (call == null || String.IsNullOrEmpty(call.Name) || !tools.TryGetValue(call.Name, out tool))
-            return new ToolResult(ToolStatus.UnknownTool, "模型请求了未注册的工具，已跳过。");
-        if (tool.Access != allowedAccess || call.Name != authorizedTool)
-            return new ToolResult(ToolStatus.Denied, "这次查询未授权使用该工具。");
-        if (call.Arguments == null || !tool.Validate(call.Arguments))
-            return new ToolResult(ToolStatus.InvalidArguments, "工具参数无效，查询没有执行。");
+        var error = Validate(call, allowedAccess, out tool);
+        if (error != null) return error;
+        if (call.Name != authorizedTool) return Denied();
         return tool.Execute(call.Arguments);
+    }
+
+    public Task<ToolResult> ExecuteWriteAsync(Guid requestId, AgentToolCall call, ToolApproval.Grant grant)
+    {
+        Registration tool;
+        var error = Validate(call, ToolAccess.Write, out tool);
+        if (error != null) return Task.FromResult(error);
+        var approved = grant == null ? null : grant.Consume(requestId, call);
+        if (approved == null) return Task.FromResult(Denied());
+        return tool.WriteAsync(requestId, approved.Arguments);
+    }
+
+    private ToolResult Validate(AgentToolCall call, ToolAccess access, out Registration tool)
+    {
+        tool = null;
+        if (call == null || String.IsNullOrEmpty(call.Name) || !tools.TryGetValue(call.Name, out tool))
+            return new ToolResult(ToolStatus.UnknownTool, "请求了未注册的工具，操作没有执行。");
+        if (tool.Access != access) return Denied();
+        if (call.Arguments == null || !tool.Validate(call.Arguments))
+            return new ToolResult(ToolStatus.InvalidArguments, "工具参数无效，操作没有执行。");
+        return null;
+    }
+
+    private static ToolResult Denied()
+    {
+        return new ToolResult(ToolStatus.Denied, "这次互动没有该工具的执行授权。");
     }
 }
 

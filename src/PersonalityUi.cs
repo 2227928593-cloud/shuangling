@@ -254,6 +254,13 @@ internal sealed partial class ShuanglingDesktop
                 QueryTodayTasks();
                 return;
             }
+            string title;
+            if (TodoTool.TryReadIntent(value, out title))
+            {
+                input.Clear();
+                RequestTodo(title);
+                return;
+            }
             var profile = identities.Active;
             identities.MemoryFor(profile.Id).AddTurn("user", value, DateTime.UtcNow);
             input.Clear(); SavePersonality(); RefreshSocialHistory();
@@ -264,6 +271,7 @@ internal sealed partial class ShuanglingDesktop
             ResetProactive(); SavePersonality(); RefreshSocialHistory(); SocialStatus("已略过待回复的主动消息。");
         }));
         controls.Children.Add(FormButton("查询今日任务", QueryTodayTasks));
+        controls.Children.Add(FormButton("添加明日待办", delegate { ShowTodoApproval("", DateTime.Today.AddDays(1)); }));
         panel.Children.Add(controls);
         panel.Children.Add(taskQueryResult = Label(""));
         taskQueryResult.Visibility = Visibility.Collapsed;
