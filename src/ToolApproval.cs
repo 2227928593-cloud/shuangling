@@ -7,7 +7,11 @@ internal sealed class ToolApproval
     private readonly object gate = new object();
     private string preview;
     private int revision;
-    public readonly Guid RequestId = Guid.NewGuid();
+    public readonly Guid RequestId;
+
+    public ToolApproval() : this(Guid.NewGuid()) { }
+
+    public ToolApproval(Guid requestId) { RequestId = requestId; }
 
     public void Update(AgentToolCall call)
     {

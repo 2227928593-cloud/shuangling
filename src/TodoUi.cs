@@ -12,6 +12,7 @@ internal sealed partial class ShuanglingDesktop
 {
     private readonly TodoStore todos = new TodoStore(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
     private Task<ToolResult> todoWrite;
+    private bool todoPreviewOpen;
 
     private async void RequestTodo(string title)
     {
@@ -50,9 +51,34 @@ internal sealed partial class ShuanglingDesktop
         ShowTodoApproval(title, date);
     }
 
-    private void ShowTodoApproval(string title, DateTime date)
+    private async void ShowTodoApproval(string title, DateTime date)
     {
-        var approval = new ToolApproval();
+        if (todoPreviewOpen) return;
+        todoPreviewOpen = true;
+        var owner = personalityWindow;
+        try
+        {
+            TodoItem draft;
+            try { draft = await todos.LoadDraftAsync(); }
+            catch (Exception)
+            {
+                if (owner == personalityWindow) ShowTaskResult("无法读取待办草稿，现有草稿已保留。");
+                return;
+            }
+            if (owner != personalityWindow || owner == null) return;
+            if (draft != null)
+            {
+                date = DateTime.ParseExact(draft.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                title = draft.Title;
+            }
+            ShowTodoPreview(title, date, draft);
+        }
+        finally { todoPreviewOpen = false; }
+    }
+
+    private void ShowTodoPreview(string title, DateTime date, TodoItem draft)
+    {
+        var approval = draft == null ? new ToolApproval() : new ToolApproval(draft.RequestId);
         var window = new Window {
             Title = "确认添加待办", Owner = personalityWindow, Width = 440,
             SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
@@ -77,21 +103,37 @@ internal sealed partial class ShuanglingDesktop
         panel.Children.Add(status);
 
         AgentToolCall preview = null;
-        Action update = delegate {
+        Task<bool> checkpoint = null;
+        bool closed = false;
+        bool editing = false;
+        Action update = async delegate {
             string value = entry.Text.Trim();
             preview = TodoTool.ValidTitle(value) ? TodoTool.Preview(value, date) : null;
             approval.Update(preview);
             save.IsEnabled = preview != null;
-            status.Text = preview == null ? "请输入 1–200 字的单行事项。" : "";
+            status.Text = preview == null ? "请输入 1–200 字的单行事项。" :
+                draft != null && !editing ? "已恢复上次草稿，请重新确认。" : "";
+
+            var pending = todos.SaveDraftAsync(preview == null ? null : new TodoItem {
+                RequestId = approval.RequestId, Title = value, Date = (string)preview.Arguments["date"]
+            });
+            checkpoint = pending;
+            if (!await pending && !closed && pending == checkpoint && save.IsEnabled)
+                status.Text = "草稿未保存，中断后可能无法恢复。仍可确认添加。";
         };
-        entry.TextChanged += delegate { update(); };
+        entry.TextChanged += delegate { editing = true; update(); };
         update();
 
         bool saving = false;
         window.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs args) {
             if (saving) args.Cancel = true;
         };
-        window.Closed += delegate { preview = null; approval.Update(null); };
+        window.Closed += async delegate {
+            closed = true;
+            preview = null;
+            approval.Update(null);
+            if (!await todos.SaveDraftAsync(null)) ShowTaskResult("未能清除待办草稿，请检查存储权限。");
+        };
         window.Loaded += delegate { entry.Focus(); };
 
         save.Click += async delegate {

@@ -17,12 +17,15 @@ public sealed class TodoItem
 
 internal sealed class TodoStore
 {
-    private readonly string path;
+    private readonly string path, draftPath;
     private readonly object gate = new object();
+    private readonly object draftQueue = new object();
+    private Task draftWork = Task.FromResult(false);
 
     public TodoStore(string directory)
     {
         path = Path.Combine(directory, "todos.json");
+        draftPath = Path.Combine(directory, "todo-draft.json");
     }
 
     public Task<TodoItem[]> ListAsync()
@@ -30,12 +33,63 @@ internal sealed class TodoStore
         return Task.Run(() => { lock (gate) return Read().ToArray(); });
     }
 
+    public Task<TodoItem> LoadDraftAsync()
+    {
+        return QueueDraftWork(delegate {
+            lock (gate)
+            {
+                string content;
+                try { content = File.ReadAllText(draftPath); }
+                catch (FileNotFoundException) { return null; }
+                var draft = new JavaScriptSerializer().Deserialize<TodoItem>(content);
+                if (!ValidItem(draft)) throw new InvalidDataException("Invalid todo draft.");
+                if (!Read().Any(item => item.RequestId == draft.RequestId)) return draft;
+                File.Delete(draftPath);
+                return null;
+            }
+        });
+    }
+
+    public Task<bool> SaveDraftAsync(TodoItem draft)
+    {
+        return QueueDraftWork(delegate {
+            lock (gate)
+            {
+                try
+                {
+                    if (draft == null) File.Delete(draftPath);
+                    else if (ValidItem(draft)) WriteJson(draftPath, draft);
+                    else return false;
+                    return true;
+                }
+                catch (Exception) { return false; }
+            }
+        });
+    }
+
+    public void FlushDrafts()
+    {
+        Task pending;
+        lock (draftQueue) pending = draftWork;
+        try { pending.GetAwaiter().GetResult(); }
+        catch (Exception) { /* The open preview reports draft loading failures. */ }
+    }
+
+    private Task<T> QueueDraftWork<T>(Func<T> action)
+    {
+        lock (draftQueue)
+        {
+            var next = draftWork.ContinueWith(_ => action(), TaskScheduler.Default);
+            draftWork = next;
+            return next;
+        }
+    }
+
     public Task<ToolResult> CreateAsync(Guid requestId, string title, string date)
     {
         return Task.Run(delegate {
             lock (gate)
             {
-                string stage = path + ".pending";
                 try
                 {
                     var items = Read();
@@ -46,23 +100,37 @@ internal sealed class TodoStore
                             : new ToolResult(ToolStatus.Failed, "保存失败，当前请求编号已用于其他内容。");
 
                     items.Add(new TodoItem { RequestId = requestId, Title = title, Date = date });
-                    File.WriteAllText(stage, new JavaScriptSerializer().Serialize(items), new UTF8Encoding(false));
-                    if (File.Exists(path)) File.Replace(stage, path, null);
-                    else File.Move(stage, path);
+                    WriteJson(path, items);
                     return new ToolResult(ToolStatus.Success, "已保存待办（" + date + "）。");
                 }
                 catch (Exception)
                 {
                     return new ToolResult(ToolStatus.Failed, "待办保存失败，请检查存储权限或稍后重试。");
                 }
-                finally
-                {
-                    try { if (File.Exists(stage)) File.Delete(stage); }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                }
             }
         });
+    }
+
+    private static void WriteJson(string file, object data)
+    {
+        string stage = file + ".pending";
+        try
+        {
+            File.WriteAllText(stage, new JavaScriptSerializer().Serialize(data), new UTF8Encoding(false));
+            if (File.Exists(file)) File.Replace(stage, file, null);
+            else File.Move(stage, file);
+        }
+        finally
+        {
+            try { if (File.Exists(stage)) File.Delete(stage); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static bool ValidItem(TodoItem item)
+    {
+        return item != null && item.RequestId != Guid.Empty && TodoTool.ValidTitle(item.Title) && TodoTool.ValidDate(item.Date);
     }
 
     private List<TodoItem> Read()
@@ -71,8 +139,7 @@ internal sealed class TodoStore
         try { content = File.ReadAllText(path); }
         catch (FileNotFoundException) { return new List<TodoItem>(); }
         var items = new JavaScriptSerializer().Deserialize<List<TodoItem>>(content);
-        if (items == null || items.Any(item => item == null || item.RequestId == Guid.Empty ||
-            !TodoTool.ValidTitle(item.Title) || !TodoTool.ValidDate(item.Date)))
+        if (items == null || items.Any(item => !ValidItem(item)))
             throw new InvalidDataException("Invalid todo list.");
         return items;
     }

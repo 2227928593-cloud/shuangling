@@ -19,7 +19,9 @@ internal static class TodoTests
         try
         {
             Verify(root).GetAwaiter().GetResult();
-            Console.WriteLine("PASS: local approval, immutable date and params, rejection, idempotency, independent store and failure");
+            Directory.Delete(Path.Combine(root, "todos.json"));
+            Recovery(root).GetAwaiter().GetResult();
+            Console.WriteLine("PASS: local approval, immutable date and params, rejection, idempotency, independent store, failure and draft recovery");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
@@ -31,6 +33,35 @@ internal static class TodoTests
             Directory.Delete(root);
         }
     }
+
+    private static async Task Recovery(string root)
+    {
+        var original = new TodoStore(root);
+        var draft = new TodoItem { RequestId = Guid.NewGuid(), Title = "旧内容", Date = "2026-12-04" };
+        var first = original.SaveDraftAsync(draft);
+        var updated = new TodoItem { RequestId = draft.RequestId, Title = "最后一次编辑", Date = draft.Date };
+        var last = original.SaveDraftAsync(updated);
+        Check(await first && await last, "draft writes finish");
+        var reopened = new TodoStore(root);
+        var restored = await reopened.LoadDraftAsync();
+        Check(restored.RequestId == draft.RequestId && restored.Title == updated.Title && restored.Date == draft.Date &&
+            (await reopened.ListAsync()).Length == 0, "latest draft resumes without writing a todo");
+        var tools = new AgentTools();
+        TodoTool.Register(tools, reopened);
+        var approval = new ToolApproval(restored.RequestId);
+        var call = TodoTool.Preview(restored.Title, DateTime.ParseExact(restored.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture));
+        approval.Update(call);
+        Check((await tools.ExecuteWriteAsync(restored.RequestId, call, null)).Status == ToolStatus.Denied, "restart restores no approval");
+        Check((await tools.ExecuteWriteAsync(restored.RequestId, call, approval.Confirm())).Status == ToolStatus.Success,
+            "explicitly confirming the restored preview writes one record");
+        reopened = new TodoStore(root);
+        Check(await reopened.LoadDraftAsync() == null && (await reopened.ListAsync()).Length == 1,
+            "restart after commit but before draft cleanup never asks to replay the write");
+        draft.RequestId = Guid.NewGuid();
+        Check(await reopened.SaveDraftAsync(draft) && await reopened.SaveDraftAsync(null) &&
+            await new TodoStore(root).LoadDraftAsync() == null, "discarded draft does not return");
+    }
+
 
     private static async Task Verify(string root)
     {

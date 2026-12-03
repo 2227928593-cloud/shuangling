@@ -30,6 +30,7 @@ internal sealed partial class ShuanglingDesktop
         Application.Current.Exit += delegate {
             if (cooldownSave != null) cooldownSave.GetAwaiter().GetResult();
             if (todoWrite != null) todoWrite.GetAwaiter().GetResult();
+            todos.FlushDrafts();
         };
         var item = new MenuItem { Header = "人格与主动对话" };
         item.Click += delegate { OpenPersonality(); };
