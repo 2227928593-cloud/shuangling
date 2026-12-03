@@ -79,12 +79,13 @@ internal sealed partial class ShuanglingDesktop
         var profile = identities.Active;
         var context = SocialContext();
         context.Available = context.Available && socialRequest == null && state == Idle;
-        if (!proactivePolicy.TryConsumeEvent(completed, settings, profile, identities.MemoryFor(profile.Id), context))
-            return null;
+        var memory = identities.MemoryFor(profile.Id);
+        if (!proactivePolicy.TryConsumeEvent(completed, settings, profile, memory, context)) return null;
 
         cooldownSave = identities.SaveProactiveCooldownAsync(completed.OccurredAtUtc);
         proactivePolicy.NextAttempt(completed.OccurredAtUtc, settings, profile, random);
-        return "这一轮坚持下来了！起来伸个懒腰吧。";
+        const string encouragement = "这一轮坚持下来了！起来伸个懒腰吧。";
+        return memory.AskToRecordNextStep == true ? encouragement + "要记下下一步吗？" : encouragement;
     }
 
     private void PersonalityTick(long clockNow)

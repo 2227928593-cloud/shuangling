@@ -16,6 +16,7 @@ public sealed class PersonaMemory
     public List<string> Notes { get; set; }
     public List<string> Topics { get; set; }
     public bool AwaitingReply { get; set; }
+    public bool? AskToRecordNextStep { get; set; }
     public PersonaMemory() { Turns = new List<PersonaTurn>(); Notes = new List<string>(); Topics = new List<string>(); }
 
     public void Normalize()

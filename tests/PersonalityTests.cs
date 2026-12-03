@@ -26,9 +26,10 @@ internal static class PersonalityTests
             Policy();
             FocusCompletionEvents();
             FocusCooldownPersistence(root);
+            FocusPreference(root);
             Emotion();
             Model().GetAwaiter().GetResult();
-            Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion events and persisted cooldown; mood expiry; HTTP request and structured model responses");
+            Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion, persisted cooldown and isolated preferences; mood expiry; HTTP request and structured model responses");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -167,6 +168,41 @@ internal static class PersonalityTests
             "background cooldown save preserves later settings");
     }
 
+    private static void FocusPreference(string root)
+    {
+        const string cute = "preset-cute", energy = "preset-energy";
+        File.WriteAllText(Path.Combine(root, "personality.json"),
+            "{\"Active\":\"preset-cute\",\"Proactive\":true,\"Cooldown\":12,\"Memory\":{" +
+            "\"preset-cute\":{\"Notes\":[\"old note\"],\"Turns\":[{\"Role\":\"assistant\",\"Text\":\"old reply\"}]}}}");
+        var store = new PersonalityStore(root);
+        var memory = store.MemoryFor(store.Active.Id);
+        Check(memory.AskToRecordNextStep == null && store.Data.Proactive && store.Data.Cooldown == 12 &&
+            memory.Notes.Single() == "old note" && memory.Turns.Single().Text == "old reply", "legacy settings, notes and dialogue load without a preference");
+
+        memory.AskToRecordNextStep = true;
+        memory.AddTurn("user", "不用记录下一步", Epoch);
+        Check(memory.AskToRecordNextStep == true, "declining in dialogue does not alter an explicit preference");
+        store.Data.Active = energy;
+        var other = store.MemoryFor(store.Active.Id);
+        other.AddTurn("user", "不用记录下一步", Epoch);
+        Check(other.AskToRecordNextStep == null, "declining in dialogue does not create a preference");
+        other.AskToRecordNextStep = false;
+        store.Save();
+
+        store = new PersonalityStore(root);
+        Check(store.Active.Id == energy && store.MemoryFor(energy).AskToRecordNextStep == false, "explicit no survives restart for second persona");
+        store.Data.Active = cute;
+        memory = store.MemoryFor(store.Active.Id);
+        Check(memory.AskToRecordNextStep == true, "switching back restores first persona preference");
+        memory.AskToRecordNextStep = null;
+        store.Save();
+
+        store = new PersonalityStore(root);
+        memory = store.MemoryFor(cute);
+        Check(memory.AskToRecordNextStep == null && store.MemoryFor(energy).AskToRecordNextStep == false &&
+            memory.Notes.Single() == "old note" && memory.Turns.Count == 2, "deletion restores default for only the selected persona");
+    }
+
     private static void Emotion()
     {
         var mood = new PetEmotion();
@@ -190,8 +226,17 @@ internal static class PersonalityTests
         var reply = await model.ReplyAsync(data, persona, memory, context, "timer-1", true, CancellationToken.None);
         Check(reply.Text == "Hi" && reply.Emotion == "happy" && reply.Action == "" && reply.Initiate, "structured reply allowlist");
         Check(handler.Body.Contains("pinned context") && handler.Body.Contains("be gentle") && handler.Body.Contains("hello"), "minimal request context");
+        string originalBody = handler.Body;
+        memory.AskToRecordNextStep = true;
         handler.Output = "{\"initiate\":false}";
         Check(!(await model.ReplyAsync(data, persona, memory, context, "timer-1", true, CancellationToken.None)).Initiate, "model can abstain");
+        Check(handler.Body == originalBody, "local preference does not change proactive HTTP payload");
+        memory.AskToRecordNextStep = false;
+        await model.ReplyAsync(data, persona, memory, context, null, false, CancellationToken.None);
+        string explicitNoBody = handler.Body;
+        memory.AskToRecordNextStep = null;
+        await model.ReplyAsync(data, persona, memory, context, null, false, CancellationToken.None);
+        Check(handler.Body == explicitNoBody, "local preference does not change chat HTTP payload");
         handler.Output = "{\"name\":\"Little Dragon\",\"description\":\"warm\",\"prompt\":\"a full prompt\",\"initiative\":71,\"closeness\":28,\"humor\":55}";
         Check((await model.GenerateAsync(data, "friendly dragon", CancellationToken.None)).Initiative == 71, "profile generation");
         foreach (string url in new[] { "http://example.com/v1/chat/completions", "https://user:pass@example.com/v1/chat/completions" })

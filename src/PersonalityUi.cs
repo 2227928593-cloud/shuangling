@@ -10,7 +10,7 @@ internal sealed partial class ShuanglingDesktop
 {
     private readonly MenuItem proactiveSwitch = new MenuItem { Header = "主动对话", IsCheckable = true };
     private Window personalityWindow;
-    private TextBlock personalityStatus, activePersonaLabel;
+    private TextBlock personalityStatus, activePersonaLabel, focusPreferenceStatus;
     private ComboBox profilePicker;
     private TextBox personaName, personaDescription, personaPrompt, personaIdea, socialHistory, memoryHistory;
     private Slider initiativeSlider, closenessSlider, humorSlider;
@@ -32,13 +32,13 @@ internal sealed partial class ShuanglingDesktop
         shell.Children.Add(personalityStatus);
         var tabs = new TabControl();
         tabs.Items.Add(new TabItem { Header = "人格", Content = Scroll(ProfileEditor()) });
-        tabs.Items.Add(new TabItem { Header = "对话与记忆", Content = Scroll(ChatEditor()) });
+        tabs.Items.Add(new TabItem { Header = "对话与记忆", Content = ChatEditor() });
         tabs.Items.Add(new TabItem { Header = "主动设置与模型", Content = Scroll(SocialSettings()) });
         shell.Children.Add(tabs);
         personalityWindow.Content = shell;
         personalityWindow.Closed += delegate {
             editorVersion++;
-            personalityWindow = null; personalityStatus = null; activePersonaLabel = null;
+            personalityWindow = null; personalityStatus = null; activePersonaLabel = focusPreferenceStatus = null;
             socialHistory = memoryHistory = null;
             proactiveOption = null;
         };
@@ -225,8 +225,19 @@ internal sealed partial class ShuanglingDesktop
 
     private FrameworkElement ChatEditor()
     {
+        var editor = new DockPanel();
+        var header = new StackPanel { Margin = new Thickness(16, 12, 16, 0) };
+        header.Children.Add(activePersonaLabel = Label(""));
+        header.Children.Add(focusPreferenceStatus = Label(""));
+        var preferenceControls = new WrapPanel();
+        preferenceControls.Children.Add(FormButton("询问", delegate { SetFocusNextStepPreference(true); }));
+        preferenceControls.Children.Add(FormButton("不询问", delegate { SetFocusNextStepPreference(false); }));
+        preferenceControls.Children.Add(FormButton("删除偏好", delegate { SetFocusNextStepPreference(null); }));
+        header.Children.Add(preferenceControls);
+        DockPanel.SetDock(header, Dock.Top);
+        editor.Children.Add(header);
+
         var panel = FormPanel();
-        panel.Children.Add(activePersonaLabel = Label(""));
         panel.Children.Add(socialHistory = SocialBox(0, 230));
         socialHistory.IsReadOnly = true;
         var input = SocialBox(1000, 60);
@@ -256,7 +267,20 @@ internal sealed partial class ShuanglingDesktop
             identities.MemoryFor(identities.Active.Id).AddNote(note.Text);
             note.Clear(); SavePersonality(); RefreshSocialHistory();
         }));
-        return panel;
+        editor.Children.Add(Scroll(panel));
+        return editor;
+    }
+
+    private void SetFocusNextStepPreference(bool? value)
+    {
+        var memory = identities.MemoryFor(identities.Active.Id);
+        bool? previous = memory.AskToRecordNextStep;
+        memory.AskToRecordNextStep = value;
+        if (SavePersonality())
+            SocialStatus(value.HasValue ? "当前人格的本地偏好已保存。" : "已删除偏好，恢复默认。");
+        else
+            memory.AskToRecordNextStep = previous;
+        RefreshSocialHistory();
     }
 
     private void RefreshSocialHistory()
@@ -268,6 +292,9 @@ internal sealed partial class ShuanglingDesktop
         socialHistory.Text = String.Join("\n\n", memory.Turns.Select(t => (t.Role == "user" ? "你" : profile.Name) + "  " + t.Text));
         socialHistory.ScrollToEnd();
         memoryHistory.Text = String.Join("\n", memory.Notes);
+        bool? ask = memory.AskToRecordNextStep;
+        focusPreferenceStatus.Text = "专注结束后询问是否记录下一步（仅本地） · " +
+            (ask.HasValue ? (ask.Value ? "询问" : "不询问") : "默认（不询问）");
     }
 
     private FrameworkElement SocialSettings()
