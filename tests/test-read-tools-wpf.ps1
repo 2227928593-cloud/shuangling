@@ -66,6 +66,17 @@ function Assert-FocusBusy($state) {
     Assert-Case (!(Focus-Preview) -and (Read-Result).Contains($state) -and
         (Read-PetField 'focusSessionId') -eq $session -and (Read-PetField 'focusUntil') -eq $until) "Busy focus state must be displayed without replacing session: $state"
 }
+function Rename-Preview { @($app.Windows | Where-Object { $_.Title -eq '确认修改待办标题' })[0] }
+function Rename-WhilePreviewOpen($id, $newTitle) {
+    $target = @($store.ListAsync().GetAwaiter().GetResult() | Where-Object { $_.RequestId -eq $id })[0]
+    $intent = [Enum]::Parse($assembly.GetType('ToolIntent'), 'UpdateTodo')
+    $request = $tools.BeginRequest($intent, $false, $null)
+    $call = $assembly.GetType('UpdateTodoTool').GetMethod('Preview').Invoke($null, @($target.PSObject.BaseObject, [string]$newTitle))
+    $approval = [Activator]::CreateInstance($assembly.GetType('ToolApproval'), @($request.RequestId))
+    $approval.Update($call)
+    $result = $tools.ExecuteAsync($request, $call, $approval.Confirm()).GetAwaiter().GetResult()
+    Assert-Case ($result.Status.ToString() -eq 'Success') 'Concurrent approved rename must succeed.'
+}
 function Read-Result { (Read-PetField 'taskQueryResult').Text }
 function Read-Audit {
     if ([IO.File]::Exists($auditPath)) {
@@ -419,6 +430,72 @@ public sealed class FocusProposalProbe : HttpMessageHandler
                     (Read-PetField 'focusSessionId') -eq $script:manualSession -and (Read-PetField 'focusUntil') -eq $script:manualDeadline) 'Busy after the model proposal must block preview and preserve the manual session.'
                 [Console]::WriteLine('PASS: WPF checks focus state before simulated HTTP and again before opening preview.')
                 (Read-PetField 'companionWindow').Close()
+                $settings = (Read-PetField 'identities').Data
+                $settings.Model = ''
+                $settings.Endpoint = ''
+                $script:renameId = [Guid]::NewGuid()
+                $script:renameDate = [DateTime]::Today.AddDays(-1).ToString('yyyy-MM-dd')
+                $fixtures = @(
+                    @{ RequestId = $script:renameId; Title = '原标题测试'; Date = $script:renameDate }
+                    @{ RequestId = [Guid]::NewGuid(); Title = '明日事项'; Date = [DateTime]::Today.AddDays(1).ToString('yyyy-MM-dd')
+                        TitleRevision = 2; CreatedTitle = '不得展示的创建标题' }
+                    @{ RequestId = [Guid]::NewGuid(); Title = '已完成事项'; Date = $script:renameDate; Completed = $true }
+                )
+                [IO.File]::WriteAllText($todoPath, (ConvertTo-Json -InputObject $fixtures -Compress))
+                $script:beforeRename = (Get-FileHash -LiteralPath $todoPath).Hash
+                Send-Question '修改待办标题？'
+                $script:step = 18
+            }
+            { $_ -in 18,19 } {
+                $preview = Rename-Preview
+                if (!$preview) { return }
+                $panel = $preview.Content
+                $choices = $panel.Children[1]
+                $entry = $panel.Children[4]
+                $buttons = $panel.Children[5].Children
+                Assert-Case ($choices.Items.Count -eq 2 -and $choices.Items[1].Contains('明日事项') -and
+                    !$choices.Items[1].Contains('不得展示的创建标题') -and !$entry.IsEnabled -and !$buttons[0].IsEnabled) 'Rename candidates must include all dates of unfinished rows only, with no private metadata.'
+                $choices.SelectedIndex = 0
+                Assert-Case ($panel.Children[2].Text.Contains('原标题测试') -and $panel.Children[2].Text.Contains($script:renameDate) -and
+                    $entry.Text -ceq '原标题测试' -and !$buttons[0].IsEnabled) 'Original text and read-only date must be visible and unchanged title disabled.'
+                $entry.Text = '    '
+                Assert-Case (!$buttons[0].IsEnabled) 'Blank title must disable confirmation.'
+                $entry.Text = "多行`n标题"
+                Assert-Case (!$buttons[0].IsEnabled) 'Multiline title must disable confirmation.'
+                $entry.Text = '修改后标题'
+                Assert-Case ($buttons[0].IsEnabled) 'Valid new title must enable confirmation.'
+                if ($script:step -eq 18) {
+                    Click-Button $buttons[2]
+                    Assert-Case ((Get-FileHash -LiteralPath $todoPath).Hash -eq $script:beforeRename) 'Cancel must not write.'
+                    Send-Question '修改待办标题'
+                } else {
+                    Click-Button $buttons[0]
+                }
+                $script:step++
+            }
+            20 {
+                if (Read-PetField 'todoPreviewOpen') { return }
+                $saved = [IO.File]::ReadAllText($todoPath) | ConvertFrom-Json
+                Assert-Case ($saved[0].Title -ceq '修改后标题' -and $saved[0].Date -ceq $script:renameDate -and
+                    $saved[0].CreatedTitle -ceq '原标题测试' -and $saved[0].TitleRevision -eq 1 -and !$saved[0].Completed -and
+                    $saved[1].TitleRevision -eq 2 -and (Read-Result) -ceq '已修改待办标题。') 'UI writes only the selected title and preserves creation identity.'
+                Send-Question '完成待办'
+                $script:step = 21
+            }
+            21 {
+                $preview = @($app.Windows | Where-Object { $_.Title -eq '确认完成待办' })[0]
+                if (!$preview) { return }
+                $preview.Content.Children[1].SelectedIndex = 0
+                Rename-WhilePreviewOpen $script:renameId '并发修改'
+                Rename-WhilePreviewOpen $script:renameId '修改后标题'
+                $script:afterRevert = (Get-FileHash -LiteralPath $todoPath).Hash
+                Click-Button $preview.Content.Children[2].Children[0]
+                $script:step = 22
+            }
+            22 {
+                if (Read-PetField 'todoPreviewOpen') { return }
+                Assert-Case ((Read-Result).Contains('重新预览') -and (Get-FileHash -LiteralPath $todoPath).Hash -eq $script:afterRevert) 'A real completion preview opened before rename and revert must be rejected.'
+                [Console]::WriteLine('PASS: WPF title-only preview, cancel and confirmation, plus stale completion after approved rename and revert.')
                 $script:exitCode = 0
                 $timer.Stop()
                 (Read-PetField 'personalityWindow').Close()

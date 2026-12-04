@@ -34,6 +34,7 @@ internal static class PersonalityTests
             ReadQueryIntentsAndFocus();
             NewReadToolModel(root).GetAwaiter().GetResult();
             StartFocusModel().GetAwaiter().GetResult();
+            UpdateTodoModel(root).GetAwaiter().GetResult();
             Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion, persisted cooldown and isolated preferences; mood expiry; HTTP request and structured model responses; read-only tools and timeouts");
             return 0;
         }
@@ -609,6 +610,56 @@ internal static class PersonalityTests
         expiredApproval.Update(preview);
         Check(cancelled && (await tools.ExecuteAsync(expired, preview, expiredApproval.Confirm())).Status == ToolStatus.Denied &&
             starts == 1, "timed-out focus proposal cannot start a session");
+    }
+
+    private static async Task UpdateTodoModel(string root)
+    {
+        var tools = new AgentTools(() => "persona", () => 0);
+        var store = new TodoStore(root);
+        UpdateTodoTool.Register(tools, store);
+        CompleteTodoTool.Register(tools, store);
+        Check(UpdateTodoTool.Matches(" 修改待办标题？ ") &&
+            !new[] { "不要修改待办标题", "「修改待办标题」", "修改待办标题并完成待办" }.Any(UpdateTodoTool.Matches),
+            "explicit rename intent");
+        var target = new TodoItem { RequestId = Guid.NewGuid(), Title = "PRIVATE_CURRENT", Date = "2026-12-04",
+            TitleRevision = 19, CreatedTitle = "PRIVATE_CREATION" };
+        var json = new JavaScriptSerializer();
+        File.WriteAllText(Path.Combine(root, "todos.json"), json.Serialize(new[] { target }));
+        var handler = new ModelProbe { Output = "{\"name\":\"update_todo\",\"arguments\":{}}" };
+        var model = new PersonaModel(new HttpClient(handler));
+        var data = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        var request = tools.BeginRequest(ToolIntent.UpdateTodo, true);
+        var entry = request.Catalog.Single();
+        Check(entry.Name == UpdateTodoTool.Name && entry.Access == ToolAccess.Write && !entry.CanReturnResultToModel &&
+            request.IntentText == "修改待办标题", "directory contains only update_todo");
+        var proposal = await model.ProposeToolAsync(data, request, CancellationToken.None);
+        Check(tools.ValidateProposal(request, proposal) == null && !handler.Body.Contains("PRIVATE") &&
+            !handler.Body.Contains("titleRevision") && !handler.Body.Contains(target.RequestId.ToString("D")) &&
+            !handler.Body.Contains(target.Date) && !handler.Body.Contains(CompleteTodoTool.Name),
+            "no local snapshots in model request");
+        var preview = UpdateTodoTool.Preview(target, "PRIVATE_NEW");
+        var approval = new ToolApproval(request.RequestId);
+        approval.Update(preview);
+        Check((await tools.ExecuteAsync(request, preview)).Status == ToolStatus.Denied &&
+            (await tools.ExecuteAsync(request, preview, approval.Confirm())).Status == ToolStatus.Success &&
+            handler.Calls == 1, "one proposal followed by local confirmation with no second request");
+        Check(tools.ValidateProposal(request, preview).Status == ToolStatus.InvalidArguments &&
+            tools.ValidateProposal(request, CompleteTodoTool.Preview(target)).Status == ToolStatus.Denied,
+            "reject model-supplied params and tool outside rename directory");
+
+        var expired = tools.BeginRequest(ToolIntent.UpdateTodo, true);
+        handler.BlockUntilCancelled = true;
+        bool cancelled = false;
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(30)))
+        {
+            try { await model.ProposeToolAsync(data, expired, timeout.Token); }
+            catch (OperationCanceledException) { cancelled = true; }
+        }
+        var expiredPreview = UpdateTodoTool.Preview((await store.ListAsync()).Single(), "超时不保存");
+        var expiredApproval = new ToolApproval(expired.RequestId);
+        expiredApproval.Update(expiredPreview);
+        Check(cancelled && (await tools.ExecuteAsync(expired, expiredPreview, expiredApproval.Confirm())).Status == ToolStatus.Denied &&
+            (await store.ListAsync()).Single().Title == "PRIVATE_NEW", "timed-out rename proposal cannot write");
     }
 
     private sealed class ModelProbe : HttpMessageHandler

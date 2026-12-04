@@ -15,6 +15,8 @@ public sealed class TodoItem
     public string Title { get; set; }
     public string Date { get; set; }
     public bool Completed { get; set; }
+    public int TitleRevision { get; set; }
+    public string CreatedTitle { get; set; }
 }
 
 internal sealed class TodoStore
@@ -60,7 +62,7 @@ internal sealed class TodoStore
                 try { content = File.ReadAllText(draftPath); }
                 catch (FileNotFoundException) { return null; }
                 var draft = new JavaScriptSerializer().Deserialize<TodoItem>(content);
-                if (!ValidItem(draft) || draft.Completed) throw new InvalidDataException("Invalid todo draft.");
+                if (!ValidItem(draft) || draft.Completed || draft.TitleRevision != 0) throw new InvalidDataException("Invalid todo draft.");
                 if (!Read().Any(item => item.RequestId == draft.RequestId)) return draft;
                 File.Delete(draftPath);
                 return null;
@@ -126,7 +128,7 @@ internal sealed class TodoStore
                     var items = Read();
                     var existing = items.FirstOrDefault(item => item.RequestId == requestId);
                     if (existing != null)
-                        return existing.Title == title && existing.Date == date
+                        return (existing.CreatedTitle ?? existing.Title) == title && existing.Date == date
                             ? new ToolResult(ToolStatus.Success, "这条待办已保存。")
                             : new ToolResult(ToolStatus.Failed, "保存失败，当前请求编号已用于其他内容。");
 
@@ -149,18 +151,50 @@ internal sealed class TodoStore
             {
                 if (!tryBegin()) return AgentTools.Denied();
                 var items = Read();
-                var id = Guid.Parse((string)approved["targetId"]);
-                var matches = items.Where(item => item.RequestId == id).ToArray();
-                if (matches.Length != 1 || matches[0].Title != (string)approved["title"] || matches[0].Date != (string)approved["date"])
-                    return new ToolResult(ToolStatus.Failed, "目标待办已变化或无法唯一确定，请重新预览。");
-                if (!matches[0].Completed)
+                var target = FindApprovedTarget(items, approved);
+                if (target == null) return StaleTarget();
+                if (!target.Completed)
                 {
-                    matches[0].Completed = true;
+                    target.Completed = true;
                     WriteJson(path, items);
                 }
                 return new ToolResult(ToolStatus.Success, "这条待办已完成。");
             }
         });
+    }
+
+    public Task<ToolResult> UpdateTitleAsync(Guid operationId, IDictionary<string, object> approved, Func<bool> tryBegin)
+    {
+        return Task.Run(delegate {
+            lock (gate)
+            {
+                if (!tryBegin()) return AgentTools.Denied();
+                var items = Read();
+                var target = FindApprovedTarget(items, approved);
+                if (target == null || target.Completed) return StaleTarget();
+
+                target.TitleRevision = checked(target.TitleRevision + 1);
+                target.CreatedTitle = target.CreatedTitle ?? target.Title;
+                target.Title = (string)approved["newTitle"];
+                WriteJson(path, items);
+                return new ToolResult(ToolStatus.Success, "已修改待办标题。");
+            }
+        });
+    }
+
+    private static TodoItem FindApprovedTarget(List<TodoItem> items, IDictionary<string, object> approved)
+    {
+        var id = Guid.Parse((string)approved["targetId"]);
+        var matches = items.Where(item => item.RequestId == id).ToArray();
+        if (matches.Length != 1) return null;
+        var target = matches[0];
+        return target.Title == (string)approved["title"] && target.Date == (string)approved["date"] &&
+            target.TitleRevision == (int)approved["titleRevision"] ? target : null;
+    }
+
+    private static ToolResult StaleTarget()
+    {
+        return new ToolResult(ToolStatus.Failed, "目标待办已变化或无法唯一确定，请重新预览。");
     }
 
     private static void WriteJson(string file, object data)
@@ -182,7 +216,8 @@ internal sealed class TodoStore
 
     private static bool ValidItem(TodoItem item)
     {
-        return item != null && item.RequestId != Guid.Empty && TodoTool.ValidTitle(item.Title) && TodoTool.ValidDate(item.Date);
+        return item != null && item.RequestId != Guid.Empty && TodoTool.ValidTitle(item.Title) && TodoTool.ValidDate(item.Date) &&
+            item.TitleRevision >= 0 && (item.TitleRevision == 0 ? item.CreatedTitle == null : TodoTool.ValidTitle(item.CreatedTitle));
     }
 
     private List<TodoItem> Read()
@@ -197,13 +232,45 @@ internal sealed class TodoStore
         foreach (var row in rows)
         {
             var fields = row as IDictionary<string, object>;
-            if (fields == null || fields.Any(field => String.Equals(field.Key, "Completed", StringComparison.OrdinalIgnoreCase)
-                && (field.Key != "Completed" || !(field.Value is bool)))) throw new InvalidDataException("Invalid completion flag.");
+            if (fields == null || fields.Any(field => !ValidStoredField(field)))
+                throw new InvalidDataException("Invalid todo metadata.");
             items.Add(json.ConvertToType<TodoItem>(fields));
         }
         if (items.Any(item => !ValidItem(item)))
             throw new InvalidDataException("Invalid todo list.");
         return items;
+    }
+
+    private static bool ValidStoredField(KeyValuePair<string, object> field)
+    {
+        switch (field.Key.ToUpperInvariant())
+        {
+            case "COMPLETED": return field.Key == "Completed" && field.Value is bool;
+            case "TITLEREVISION": return field.Key == "TitleRevision" && field.Value is int;
+            case "CREATEDTITLE": return field.Key == "CreatedTitle" && (field.Value == null || field.Value is string);
+            default: return true;
+        }
+    }
+}
+
+internal static class TodoTarget
+{
+    public static Dictionary<string, object> Snapshot(TodoItem target)
+    {
+        return new Dictionary<string, object> {
+            { "targetId", target.RequestId.ToString("D") }, { "title", target.Title }, { "date", target.Date },
+            { "titleRevision", target.TitleRevision }
+        };
+    }
+
+    public static bool ValidArguments(IDictionary<string, object> args)
+    {
+        object id, title, date, revision;
+        Guid parsed;
+        return args.TryGetValue("targetId", out id) && Guid.TryParseExact(id as string, "D", out parsed) &&
+            parsed != Guid.Empty && args.TryGetValue("title", out title) && TodoTool.ValidTitle(title as string) &&
+            args.TryGetValue("date", out date) && TodoTool.ValidDate(date as string) &&
+            args.TryGetValue("titleRevision", out revision) && revision is int && (int)revision >= 0;
     }
 }
 
@@ -218,21 +285,45 @@ internal static class CompleteTodoTool
 
     public static AgentToolCall Preview(TodoItem target)
     {
-        return new AgentToolCall(Name, new Dictionary<string, object> {
-            { "targetId", target.RequestId.ToString("D") }, { "title", target.Title }, { "date", target.Date }
-        });
+        return new AgentToolCall(Name, TodoTarget.Snapshot(target));
     }
 
     public static void Register(AgentTools tools, TodoStore store)
     {
         tools.RegisterWrite(new ToolMetadata(Name, "预览并确认完成一条独立待办。", ToolAccess.Write, false),
+            args => args.Count == 4 && TodoTarget.ValidArguments(args), store.CompleteAsync);
+    }
+}
+
+internal static class UpdateTodoTool
+{
+    public const string Name = "update_todo", Question = "修改待办标题";
+
+    public static bool Matches(string text)
+    {
+        return (text ?? "").Trim().TrimEnd('。', '？', '?') == Question;
+    }
+
+    public static bool ValidChange(string original, string newTitle)
+    {
+        return TodoTool.ValidTitle(newTitle) && original != newTitle;
+    }
+
+    public static AgentToolCall Preview(TodoItem target, string newTitle)
+    {
+        var args = TodoTarget.Snapshot(target);
+        args.Add("newTitle", newTitle);
+        return new AgentToolCall(Name, args);
+    }
+
+    public static void Register(AgentTools tools, TodoStore store)
+    {
+        tools.RegisterWrite(new ToolMetadata(Name, "预览并确认修改一条待办的标题。", ToolAccess.Write, false),
             args => {
-                object id, title, date;
-                Guid parsed;
-                return args.Count == 3 && args.TryGetValue("targetId", out id) && Guid.TryParseExact(id as string, "D", out parsed)
-                    && parsed != Guid.Empty && args.TryGetValue("title", out title) && TodoTool.ValidTitle(title as string)
-                    && args.TryGetValue("date", out date) && TodoTool.ValidDate(date as string);
-            }, store.CompleteAsync);
+                object newTitle;
+                return args.Count == 5 && TodoTarget.ValidArguments(args) && args.TryGetValue("newTitle", out newTitle) &&
+                    ValidChange((string)args["title"], newTitle as string);
+            }, store.UpdateTitleAsync);
     }
 }
 

@@ -196,13 +196,15 @@ internal sealed partial class ShuanglingDesktop
         window.ShowDialog();
     }
 
-    private async void RequestCompleteTodo()
+    private async void RequestTodoChange(ToolIntent intent)
     {
         if (todoPreviewOpen || socialRequest != null) { SocialStatus("请先处理当前请求。"); return; }
+        bool rename = intent == ToolIntent.UpdateTodo;
+        string action = rename ? UpdateTodoTool.Question : CompleteTodoTool.Question;
         var owner = personalityWindow;
         int version = personalityVersion;
         bool useModel = PersonaModel.Configured(identities.Data);
-        var operation = agentTools.BeginRequest(ToolIntent.CompleteTodo, useModel);
+        var operation = agentTools.BeginRequest(intent, useModel);
         todoPreviewOpen = true;
         var approval = new ToolApproval(operation.RequestId);
         bool opened = false, attempted = false;
@@ -231,27 +233,62 @@ internal sealed partial class ShuanglingDesktop
             var items = (await todos.ListAsync()).Where(item => !item.Completed).OrderBy(item => item.Date).ToArray();
             if (owner != personalityWindow || version != personalityVersion) { agentTools.Reject(operation); return; }
             if (!agentTools.TryPresent(operation, ToolAccess.Write, delegate {
-                if (items.Length == 0) { agentTools.Reject(operation); ShowTaskResult("没有可完成的待办。"); return; }
-                var window = new Window { Title = "确认完成待办", Owner = owner, Width = 520,
+                if (items.Length == 0)
+                {
+                    agentTools.Reject(operation);
+                    ShowTaskResult(rename ? "没有可修改标题的待办。" : "没有可完成的待办。");
+                    return;
+                }
+                var window = new Window { Title = "确认" + action, Owner = owner, Width = 520,
                     SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner };
                 var panel = FormPanel();
                 window.Content = panel;
-                panel.Children.Add(Label("选择要完成的待办"));
+                panel.Children.Add(Label(rename ? "选择要修改标题的待办" : "选择要完成的待办"));
                 var choices = new ListBox { MaxHeight = 250 };
                 foreach (var item in items)
                     choices.Items.Add(item.Date + "  " + item.Title + "\n" + item.RequestId.ToString("D"));
                 panel.Children.Add(choices);
+                var original = rename ? Label("原标题与日期") : null;
+                var entry = rename ? SocialBox(TodoTool.TitleLimit) : null;
+                if (rename)
+                {
+                    panel.Children.Add(original);
+                    panel.Children.Add(Label("新标题（1–200 字，单行）"));
+                    entry.IsEnabled = false;
+                    panel.Children.Add(entry);
+                }
                 var buttons = new WrapPanel();
-                var confirm = new Button { Content = "确认完成", IsEnabled = false };
+                var confirm = new Button { Content = rename ? "确认修改" : "确认完成", IsEnabled = false };
                 buttons.Children.Add(confirm);
                 buttons.Children.Add(FormButton("拒绝", window.Close));
                 buttons.Children.Add(FormButton("取消", window.Close));
                 panel.Children.Add(buttons);
                 AgentToolCall preview = null;
-                choices.SelectionChanged += delegate {
-                    preview = choices.SelectedIndex < 0 ? null : CompleteTodoTool.Preview(items[choices.SelectedIndex]);
+                TodoItem target = null;
+                Action update = delegate {
+                    preview = null;
+                    if (target != null)
+                    {
+                        if (!rename) preview = CompleteTodoTool.Preview(target);
+                        else
+                        {
+                            string title = entry.Text.Trim();
+                            if (UpdateTodoTool.ValidChange(target.Title, title)) preview = UpdateTodoTool.Preview(target, title);
+                        }
+                    }
                     approval.Update(preview);
                     confirm.IsEnabled = preview != null;
+                };
+                if (rename) entry.TextChanged += delegate { update(); };
+                choices.SelectionChanged += delegate {
+                    target = choices.SelectedIndex < 0 ? null : items[choices.SelectedIndex];
+                    if (rename)
+                    {
+                        original.Text = target == null ? "原标题与日期" : "原标题  " + target.Title + "\n日期  " + target.Date;
+                        entry.IsEnabled = target != null;
+                        entry.Text = target == null ? "" : target.Title;
+                    }
+                    update();
                 };
                 bool saving = false;
                 window.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { e.Cancel = saving; };
@@ -287,7 +324,7 @@ internal sealed partial class ShuanglingDesktop
         catch (Exception)
         {
             agentTools.Reject(operation);
-            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult("无法准备完成待办预览，请稍后重试。");
+            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult("无法准备" + action + "预览，请稍后重试。");
         }
         finally { if (!opened) todoPreviewOpen = false; }
     }

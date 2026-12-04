@@ -60,7 +60,7 @@ internal sealed class ToolResult
     }
 }
 
-internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo, StartFocus }
+internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo, StartFocus, UpdateTodo }
 
 internal sealed class ToolMetadata
 {
@@ -164,6 +164,10 @@ internal sealed class AgentTools
             case ToolIntent.TodayTasks:
                 name = TodayTaskQuery.ToolName;
                 text = TodayTaskQuery.UserQuestion;
+                break;
+            case ToolIntent.UpdateTodo:
+                name = UpdateTodoTool.Name;
+                text = UpdateTodoTool.Question;
                 break;
             case ToolIntent.CompleteTodo:
                 name = CompleteTodoTool.Name;

@@ -26,6 +26,7 @@ internal static class TodoTests
             RecheckAtStorage(root).GetAwaiter().GetResult();
             ListToday(root).GetAwaiter().GetResult();
             CompleteTodo(root).GetAwaiter().GetResult();
+            UpdateTodo(root).GetAwaiter().GetResult();
             Console.WriteLine("PASS: local approval, immutable date and params, rejection, idempotency, independent store, failure, draft recovery, final authorization recheck and audit");
             return 0;
         }
@@ -189,6 +190,120 @@ internal static class TodoTests
             entries.Count(e => e["decision"] == "approved_confirmation" && e["result"] == "success") == 2 &&
             entries.Count(e => e["decision"] == "approved_confirmation" && e["result"] == "failed") == 8 &&
             entries.Count(e => e["decision"] == "denied" && e["result"] == "failed") == 5, "actual completion outcomes audited");
+    }
+
+    private static async Task UpdateTodo(string root)
+    {
+        var store = new TodoStore(root);
+        var log = new AgentAudit(root);
+        var tools = new AgentTools(() => "persona", () => 0, log);
+        TodoTool.Register(tools, store);
+        CompleteTodoTool.Register(tools, store);
+        UpdateTodoTool.Register(tools, store);
+        var json = new JavaScriptSerializer();
+        var date = new DateTime(2026, 12, 4);
+        var id = Guid.NewGuid();
+        const string original = "原始测试标题", renamed = "修改测试标题";
+        var other = new TodoItem { RequestId = Guid.NewGuid(), Date = "2026-12-05", Title = "已完成的测试事项", Completed = true };
+        string file = Path.Combine(root, "todos.json");
+        File.WriteAllText(file, json.Serialize(new object[] {
+            new { RequestId = id, Title = original, Date = "2026-12-04" }, other
+        }));
+        var initial = (await store.ListAsync())[0];
+        Check(initial.TitleRevision == 0 && initial.CreatedTitle == null, "legacy title starts at revision zero");
+
+        var firstRename = UpdateTodoTool.Preview(initial, renamed);
+        var oldComplete = CompleteTodoTool.Preview(initial);
+        var staleRename = tools.BeginRequest(ToolIntent.UpdateTodo);
+        var staleComplete = tools.BeginRequest(ToolIntent.CompleteTodo);
+        var earlierComplete = tools.BeginRequest(ToolIntent.CompleteTodo);
+        var staleRenameGrant = Approve(staleRename, firstRename);
+        var staleCompleteGrant = Approve(staleComplete, oldComplete);
+        var earlierCompleteGrant = Approve(earlierComplete, oldComplete);
+        Func<ToolIntent, AgentToolCall, Task<ToolResult>> run = (intent, call) => {
+            var request = tools.BeginRequest(intent);
+            return tools.ExecuteAsync(request, call, Approve(request, call));
+        };
+
+        foreach (string invalid in new[] { "", "两行\n标题", new string('字', 201), original })
+            Check((await run(ToolIntent.UpdateTodo, UpdateTodoTool.Preview(initial, invalid))).Status == ToolStatus.InvalidArguments,
+                "invalid or unchanged approved title is rejected");
+        var verifyGrant = tools.BeginRequest(ToolIntent.UpdateTodo);
+        Check((await tools.ExecuteAsync(verifyGrant, UpdateTodoTool.Preview(initial, "未批准的标题"), Approve(verifyGrant, firstRename))).Status == ToolStatus.Denied,
+            "new title is bound to the grant");
+
+        var winner = tools.BeginRequest(ToolIntent.UpdateTodo);
+        var grant = Approve(winner, firstRename);
+        Check((await tools.ExecuteAsync(winner, firstRename, grant)).Status == ToolStatus.Success, "rename succeeds");
+        string renamedContent = File.ReadAllText(file);
+        var items = await new TodoStore(root).ListAsync();
+        Check(items.Length == 2 && items[0].RequestId == id && items[0].Date == initial.Date && !items[0].Completed &&
+            items[0].Title == renamed && items[0].TitleRevision == 1 && items[0].CreatedTitle == original &&
+            items[1].RequestId == other.RequestId && items[1].Completed && items[1].Title == other.Title,
+            "rename persists new title and revision while preserving identity, other rows, order and creation title");
+        var sameDestination = await run(ToolIntent.UpdateTodo, firstRename);
+        Check(sameDestination.Status == ToolStatus.Failed && sameDestination.Text.Contains("重新预览"),
+            "live title matching the proposed title does not make an old preview successful");
+        Check((await tools.ExecuteAsync(winner, firstRename, grant)).Status == ToolStatus.Denied, "rename grant cannot replay");
+        var afterRename = await tools.ExecuteAsync(earlierComplete, oldComplete, earlierCompleteGrant);
+        Check(afterRename.Status == ToolStatus.Failed && afterRename.Text.Contains("重新预览"), "completion opened before rename is rejected");
+
+        foreach (var retry in new[] { TodoTool.Preview(original, date), TodoTool.Preview(renamed, date), TodoTool.Preview(original, date.AddDays(1)) })
+        {
+            var request = tools.BeginRequest(ToolIntent.CreateTodo, requestId: id);
+            var result = await tools.ExecuteAsync(request, retry, Approve(request, retry));
+            bool same = (string)retry.Arguments["title"] == original && (string)retry.Arguments["date"] == initial.Date;
+            Check(result.Status == (same ? ToolStatus.Success : ToolStatus.Failed) && File.ReadAllText(file) == renamedContent,
+                "create retries match only the original creation title and date without writing");
+        }
+
+        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            Check((await run(ToolIntent.UpdateTodo, UpdateTodoTool.Preview(items[0], "失败测试"))).Status == ToolStatus.Failed,
+                "locked file cannot change the title");
+        Check(File.ReadAllText(file) == renamedContent, "failed writes, stale requests and the original create retry preserve the file");
+        Check((await run(ToolIntent.UpdateTodo, UpdateTodoTool.Preview(items[0], original))).Status == ToolStatus.Success,
+            "fresh preview can change title back");
+        string restoredContent = File.ReadAllText(file);
+        var restored = (await store.ListAsync())[0];
+        Check(restored.Title == original && restored.CreatedTitle == original && restored.TitleRevision == 2, "revert advances revision again");
+
+        var stale = await tools.ExecuteAsync(staleRename, firstRename, staleRenameGrant);
+        var staleCompletion = await tools.ExecuteAsync(staleComplete, oldComplete, staleCompleteGrant);
+        var completedTarget = await run(ToolIntent.UpdateTodo, UpdateTodoTool.Preview(items[1], "已完成事项不得改名"));
+        Check(new[] { stale, staleCompletion, completedTarget }.All(result =>
+            result.Status == ToolStatus.Failed && result.Text.Contains("重新预览")) && File.ReadAllText(file) == restoredContent,
+            "restored original title does not revive old rename or complete snapshots, and completed rows cannot be renamed");
+
+        var secondAfterRevert = UpdateTodoTool.Preview(restored, renamed);
+        var pendingRequest = tools.BeginRequest(ToolIntent.UpdateTodo);
+        var pendingApproval = new ToolApproval(pendingRequest.RequestId);
+        pendingApproval.Update(secondAfterRevert);
+        var gate = typeof(TodoStore).GetField("gate", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic).GetValue(store);
+        Task<ToolResult> pending;
+        lock (gate)
+        {
+            pending = tools.ExecuteAsync(pendingRequest, secondAfterRevert, pendingApproval.Confirm());
+            Check(!pending.IsCompleted, "title change waits for the storage lock");
+            pendingApproval.Revoke();
+        }
+        Check((await pending).Status == ToolStatus.Denied && File.ReadAllText(file) == restoredContent,
+            "revoked while waiting for lock cannot rename");
+
+        await log.DrainAsync();
+        var entries = File.ReadAllLines(Path.Combine(root, "agent-audit.log")).Select(line =>
+            json.Deserialize<Dictionary<string, string>>(line)).Where(entry => entry["tool"] == UpdateTodoTool.Name).ToArray();
+        var fields = new[] { "time", "tool", "access", "decision", "result", "requestId" };
+        Check(entries.All(entry => entry.Count == 6 && fields.All(entry.ContainsKey) && entry["access"] == "write") &&
+            entries.Count(entry => entry["decision"] == "approved_confirmation" && entry["result"] == "success") == 2,
+            "audit records actual writes without title or revision data");
+    }
+
+    private static ToolApproval.Grant Approve(AgentTools.Request request, AgentToolCall call)
+    {
+        var approval = new ToolApproval(request.RequestId);
+        approval.Update(call);
+        return approval.Confirm();
     }
 
     private static async Task ListToday(string root)

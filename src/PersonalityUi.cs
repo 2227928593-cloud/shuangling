@@ -256,7 +256,13 @@ internal sealed partial class ShuanglingDesktop
             }
             if (CompleteTodoTool.Matches(value))
             {
-                RequestCompleteTodo();
+                RequestTodoChange(ToolIntent.CompleteTodo);
+                input.Clear();
+                return;
+            }
+            if (UpdateTodoTool.Matches(value))
+            {
+                RequestTodoChange(ToolIntent.UpdateTodo);
                 input.Clear();
                 return;
             }
