@@ -35,6 +35,7 @@ internal static class PersonalityTests
             NewReadToolModel(root).GetAwaiter().GetResult();
             StartFocusModel().GetAwaiter().GetResult();
             UpdateTodoModel(root).GetAwaiter().GetResult();
+            LaunchPresetTests.Run(root).GetAwaiter().GetResult();
             Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion, persisted cooldown and isolated preferences; mood expiry; HTTP request and structured model responses; read-only tools and timeouts");
             return 0;
         }

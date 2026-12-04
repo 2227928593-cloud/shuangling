@@ -35,6 +35,8 @@ internal sealed partial class ShuanglingDesktop
         CompleteTodoTool.Register(agentTools, todos);
         UpdateTodoTool.Register(agentTools, todos);
         StartFocusTool.Register(agentTools, StartApprovedFocusAsync);
+        launchPresets = new LaunchPresets(directory, action => Dispatcher.InvokeAsync(action).Task);
+        launchPresets.Register(agentTools);
         Application.Current.Exit += delegate {
             if (cooldownSave != null) cooldownSave.GetAwaiter().GetResult();
             if (todoWrite != null) todoWrite.GetAwaiter().GetResult();

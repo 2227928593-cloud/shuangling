@@ -60,7 +60,7 @@ internal sealed class ToolResult
     }
 }
 
-internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo, StartFocus, UpdateTodo }
+internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo, StartFocus, UpdateTodo, OpenUrl, OpenApp }
 
 internal sealed class ToolMetadata
 {
@@ -161,6 +161,14 @@ internal sealed class AgentTools
         string name, text;
         switch (intent)
         {
+            case ToolIntent.OpenUrl:
+                name = LaunchPresets.OpenUrl;
+                text = LaunchPresets.UrlIntent;
+                break;
+            case ToolIntent.OpenApp:
+                name = LaunchPresets.OpenApp;
+                text = LaunchPresets.AppIntent;
+                break;
             case ToolIntent.TodayTasks:
                 name = TodayTaskQuery.ToolName;
                 text = TodayTaskQuery.UserQuestion;
