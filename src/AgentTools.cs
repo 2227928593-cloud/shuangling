@@ -60,7 +60,7 @@ internal sealed class ToolResult
     }
 }
 
-internal enum ToolIntent { TodayTasks, CreateTodo }
+internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus }
 
 internal sealed class ToolMetadata
 {
@@ -131,8 +131,14 @@ internal sealed class AgentTools
     public void RegisterRead(ToolMetadata metadata, Func<IDictionary<string, object>, bool> validate,
         Func<IDictionary<string, object>, ToolResult> read)
     {
+        RegisterReadAsync(metadata, validate, (args, begin) => Task.FromResult(begin() ? read(args) : Denied()));
+    }
+
+    public void RegisterReadAsync(ToolMetadata metadata, Func<IDictionary<string, object>, bool> validate,
+        Func<IDictionary<string, object>, Func<bool>, Task<ToolResult>> read)
+    {
         if (metadata.Access != ToolAccess.ReadOnly) throw new ArgumentException("Read-only metadata required.");
-        Register(metadata, validate, (id, args, begin) => Task.FromResult(begin() ? read(args) : Denied()));
+        Register(metadata, validate, (id, args, begin) => read(args, begin));
     }
 
     public void RegisterWrite(ToolMetadata metadata, Func<IDictionary<string, object>, bool> validate,
@@ -162,6 +168,14 @@ internal sealed class AgentTools
             case ToolIntent.CreateTodo:
                 name = TodoTool.Name;
                 text = "添加一条明日待办";
+                break;
+            case ToolIntent.ListTodos:
+                name = TodoListQuery.ToolName;
+                text = TodoListQuery.UserQuestion;
+                break;
+            case ToolIntent.GetFocusStatus:
+                name = FocusStatusQuery.ToolName;
+                text = FocusStatusQuery.UserQuestion;
                 break;
             default: throw new ArgumentOutOfRangeException("intent");
         }
@@ -208,6 +222,20 @@ internal sealed class AgentTools
             if (error != null) return Reject(request, tool, error);
             request.ProposalAccepted = true;
             return null;
+        }
+    }
+
+    public bool TryPresentReadResult(Request request, Action present)
+    {
+        lock (gate)
+        {
+            Registration tool;
+            if (request == null || request.Owner != this || !tools.TryGetValue(request.ToolName, out tool) ||
+                tool.Metadata.Access != ToolAccess.ReadOnly || !IsCurrent(request, tool)) return false;
+
+            // Keep permission checking and publication together. Execution has already been audited.
+            present();
+            return true;
         }
     }
 
@@ -349,4 +377,64 @@ public sealed class DayTask
 {
     public string Text { get; set; }
     public bool Done { get; set; }
+}
+
+internal enum FocusState { Idle, Focusing, Break, PausedFocus, PausedBreak }
+
+internal static class FocusStatusQuery
+{
+    public const string ToolName = "get_focus_status";
+    public const string UserQuestion = "查看专注状态";
+
+    public static bool Matches(string text)
+    {
+        switch ((text ?? "").Trim().TrimEnd('?', '？', '。'))
+        {
+            case UserQuestion:
+            case "现在是什么专注状态":
+            case "番茄钟还剩多久": return true;
+            default: return false;
+        }
+    }
+
+    public static void Register(AgentTools tools, Func<ToolResult> read)
+    {
+        tools.RegisterRead(new ToolMetadata(ToolName, "读取当前专注阶段和剩余秒数。", ToolAccess.ReadOnly, false),
+            arguments => arguments.Count == 0, arguments => read());
+    }
+
+    public sealed class Snapshot
+    {
+        public readonly FocusState State;
+        public readonly int RemainingSeconds;
+
+        public Snapshot(FocusState state, int remainingSeconds)
+        {
+            State = state;
+            RemainingSeconds = remainingSeconds;
+        }
+
+        public ToolResult ToLocalResult()
+        {
+            string label;
+            switch (State)
+            {
+                case FocusState.Focusing: label = "专注中"; break;
+                case FocusState.Break: label = "休息中"; break;
+                case FocusState.PausedFocus: label = "专注已暂停"; break;
+                case FocusState.PausedBreak: label = "休息已暂停"; break;
+                default: label = "空闲"; break;
+            }
+            return new ToolResult(ToolStatus.Success, label + " · 剩余 " + RemainingSeconds + " 秒");
+        }
+    }
+
+    public static Snapshot Read(DateTime utc, DateTime until, int pausedSeconds, bool breakTime)
+    {
+        if (pausedSeconds > 0)
+            return new Snapshot(breakTime ? FocusState.PausedBreak : FocusState.PausedFocus, pausedSeconds);
+        if (until == DateTime.MinValue) return new Snapshot(FocusState.Idle, 0);
+        int remaining = Math.Max(0, (int)Math.Ceiling((until - utc).TotalSeconds));
+        return new Snapshot(breakTime ? FocusState.Break : FocusState.Focusing, remaining);
+    }
 }

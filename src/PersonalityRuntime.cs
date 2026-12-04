@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -28,6 +29,8 @@ internal sealed partial class ShuanglingDesktop
         identities = new PersonalityStore(directory);
         agentTools = new AgentTools(() => identities.Data.Active, () => personalityVersion, new AgentAudit(directory));
         TodayTaskQuery.Register(agentTools, ReadTodayTasks);
+        TodoListQuery.Register(agentTools, todos, () => DateTime.Today);
+        FocusStatusQuery.Register(agentTools, ReadFocusStatus);
         TodoTool.Register(agentTools, todos);
         Application.Current.Exit += delegate {
             if (cooldownSave != null) cooldownSave.GetAwaiter().GetResult();
@@ -125,7 +128,7 @@ internal sealed partial class ShuanglingDesktop
         RunSocial(profile, context, topic, true);
     }
 
-    private async void QueryTodayTasks()
+    private async void QueryReadTool(ToolIntent intent)
     {
         if (socialRequest != null) { SocialStatus("她还在处理上一条消息。"); return; }
         var request = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -133,8 +136,9 @@ internal sealed partial class ShuanglingDesktop
         var window = personalityWindow;
         int revision = personalityVersion;
         bool useModel = PersonaModel.Configured(identities.Data);
-        var operation = agentTools.BeginRequest(ToolIntent.TodayTasks, useModel);
-        ShowTaskResult("正在查询今日学习任务…");
+        var operation = agentTools.BeginRequest(intent, useModel);
+        ShowTaskResult("正在查询…");
+        ToolResult result;
         try
         {
             if (operation.Catalog.Count == 0)
@@ -144,7 +148,7 @@ internal sealed partial class ShuanglingDesktop
             }
             var call = useModel
                 ? await personaModel.ProposeToolAsync(identities.Data, operation, request.Token)
-                : TodayTaskQuery.LocalCall();
+                : new AgentToolCall(operation.ToolName, new Dictionary<string, object>());
             request.Token.ThrowIfCancellationRequested();
             if (window != personalityWindow || revision != personalityVersion)
             {
@@ -152,25 +156,36 @@ internal sealed partial class ShuanglingDesktop
                 return;
             }
             var error = useModel ? agentTools.ValidateProposal(operation, call) : null;
-            var result = error ?? await agentTools.ExecuteAsync(operation, call);
-            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult(result.Text);
+            if (error != null)
+            {
+                ShowTaskResult(error.Text);
+                return;
+            }
+            result = await agentTools.ExecuteAsync(operation, call);
         }
         catch (OperationCanceledException)
         {
             agentTools.Reject(operation);
-            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("任务查询超时，请重试。");
+            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("查询超时，请重试。");
+            return;
         }
         catch (FormatException)
         {
             agentTools.Reject(operation);
             if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("模型返回的工具请求格式无效，查询没有执行。");
+            return;
         }
         catch (Exception)
         {
             agentTools.Reject(operation);
-            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("暂时无法查询学习任务，请检查模型配置或稍后重试。");
+            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("暂时无法查询，请检查模型配置或稍后重试。");
+            return;
         }
         finally { socialRequest = null; request.Dispose(); }
+
+        if (window != personalityWindow || revision != personalityVersion) return;
+        if (!agentTools.TryPresentReadResult(operation, () => ShowTaskResult(result.Text)))
+            ShowTaskResult("工具权限已变更，请重新查询。");
     }
 
     private async void RunSocial(PetPersona profile, InteractionContext context, string topic, bool proactive)

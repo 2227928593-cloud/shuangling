@@ -34,6 +34,21 @@ internal sealed class TodoStore
         return Task.Run(() => { lock (gate) return Read().ToArray(); });
     }
 
+    public Task<ToolResult> ListTodayAsync(Func<bool> tryBegin, Func<DateTime> today)
+    {
+        return Task.Run(delegate {
+            lock (gate)
+            {
+                if (!tryBegin()) return AgentTools.Denied();
+                string date = today().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                var titles = Read().Where(item => item.Date == date).Select(item => "• " + item.Title).ToArray();
+                string summary = "今日待办 " + titles.Length + " 条";
+                return new ToolResult(ToolStatus.Success, titles.Length == 0 ? summary :
+                    summary + "\n" + String.Join("\n", titles));
+            }
+        });
+    }
+
     public Task<TodoItem> LoadDraftAsync(string personaId)
     {
         string draftPath = DraftPath(personaId);
@@ -157,6 +172,29 @@ internal sealed class TodoStore
         if (items == null || items.Any(item => !ValidItem(item)))
             throw new InvalidDataException("Invalid todo list.");
         return items;
+    }
+}
+
+internal static class TodoListQuery
+{
+    public const string ToolName = "list_todos";
+    public const string UserQuestion = "查看今日待办";
+
+    public static bool Matches(string text)
+    {
+        switch ((text ?? "").Trim().TrimEnd('?', '？', '。'))
+        {
+            case UserQuestion:
+            case "今天有哪些待办":
+            case "今天有几条待办": return true;
+            default: return false;
+        }
+    }
+
+    public static void Register(AgentTools tools, TodoStore store, Func<DateTime> today)
+    {
+        tools.RegisterReadAsync(new ToolMetadata(ToolName, "读取今天已保存的独立待办。", ToolAccess.ReadOnly, false),
+            arguments => arguments.Count == 0, (arguments, begin) => store.ListTodayAsync(begin, today));
     }
 }
 

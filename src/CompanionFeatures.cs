@@ -180,6 +180,11 @@ internal sealed partial class ShuanglingDesktop
         Say(prompt == null ? notice : notice + "\n" + prompt, Wave, true);
     }
 
+    private ToolResult ReadFocusStatus()
+    {
+        return FocusStatusQuery.Read(DateTime.UtcNow, focusUntil, pausedSeconds, breakTime).ToLocalResult();
+    }
+
     private void RefreshFocusStatus()
     {
         if (focusStatus == null) return;

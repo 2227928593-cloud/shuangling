@@ -251,7 +251,19 @@ internal sealed partial class ShuanglingDesktop
             if (TodayTaskQuery.Matches(value))
             {
                 input.Clear();
-                QueryTodayTasks();
+                QueryReadTool(ToolIntent.TodayTasks);
+                return;
+            }
+            if (TodoListQuery.Matches(value))
+            {
+                input.Clear();
+                QueryReadTool(ToolIntent.ListTodos);
+                return;
+            }
+            if (FocusStatusQuery.Matches(value))
+            {
+                input.Clear();
+                QueryReadTool(ToolIntent.GetFocusStatus);
                 return;
             }
             string title;
@@ -269,7 +281,7 @@ internal sealed partial class ShuanglingDesktop
             foreach (var memory in identities.Data.Memory.Values.Where(m => m != null)) memory.AwaitingReply = false;
             ResetProactive(); SavePersonality(); RefreshSocialHistory(); SocialStatus("已略过待回复的主动消息。");
         }));
-        controls.Children.Add(FormButton("查询今日任务", QueryTodayTasks));
+        controls.Children.Add(FormButton("查询今日任务", delegate { QueryReadTool(ToolIntent.TodayTasks); }));
         controls.Children.Add(FormButton("添加明日待办", delegate { RequestTodo("", null, false); }));
         panel.Children.Add(controls);
         panel.Children.Add(taskQueryResult = Label(""));

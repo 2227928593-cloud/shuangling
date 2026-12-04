@@ -31,6 +31,8 @@ internal static class PersonalityTests
             TodayTasks().GetAwaiter().GetResult();
             Model().GetAwaiter().GetResult();
             ToolModel().GetAwaiter().GetResult();
+            ReadQueryIntentsAndFocus();
+            NewReadToolModel(root).GetAwaiter().GetResult();
             Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion, persisted cooldown and isolated preferences; mood expiry; HTTP request and structured model responses; read-only tools and timeouts");
             return 0;
         }
@@ -397,6 +399,118 @@ internal static class PersonalityTests
             catch (OperationCanceledException) { timedOut = true; }
         }
         Check(timedOut, "model tool proposal honors query deadline");
+    }
+
+    private static void ReadQueryIntentsAndFocus()
+    {
+        Check(new[] { " 查看今日待办？ ", "今天有哪些待办", "今天有几条待办。" }.All(TodoListQuery.Matches) &&
+            new[] { "查看专注状态", "现在是什么专注状态？", " 番茄钟还剩多久? " }.All(FocusStatusQuery.Matches),
+            "both new tools accept their explicit whole-sentence intents");
+        foreach (string text in new[] { "别查看今日待办", "「查看专注状态」", "查看今日待办并查看专注状态",
+            "看看待办", "明天有哪些待办", "今天还有哪些学习任务没完成", "把复习加入明日待办" })
+            Check(!TodoListQuery.Matches(text) && !FocusStatusQuery.Matches(text), "no new tool authorization for " + text);
+
+        var samples = new[] {
+            FocusStatusQuery.Read(Epoch, DateTime.MinValue, 0, false),
+            FocusStatusQuery.Read(Epoch, Epoch.AddMilliseconds(1100), 0, false),
+            FocusStatusQuery.Read(Epoch, Epoch.AddSeconds(90), 0, true),
+            FocusStatusQuery.Read(Epoch, DateTime.MinValue, 71, false),
+            FocusStatusQuery.Read(Epoch.AddHours(1), DateTime.MinValue, 32, true),
+            FocusStatusQuery.Read(Epoch, Epoch, 0, false),
+            FocusStatusQuery.Read(Epoch, Epoch.AddSeconds(-1), 0, true)
+        };
+        Check(samples.Select(x => x.State).SequenceEqual(new[] { FocusState.Idle, FocusState.Focusing, FocusState.Break,
+            FocusState.PausedFocus, FocusState.PausedBreak, FocusState.Focusing, FocusState.Break }) &&
+            samples.Select(x => x.RemainingSeconds).SequenceEqual(new[] { 0, 2, 90, 71, 32, 0, 0 }),
+            "focus snapshot covers idle, running, both pauses and timer boundaries");
+    }
+
+    private static async Task NewReadToolModel(string root)
+    {
+        var handler = new ModelProbe();
+        var model = new PersonaModel(new HttpClient(handler));
+        var data = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        var tools = new AgentTools(() => "test-persona", () => 0);
+        var store = new TodoStore(root);
+        string file = Path.Combine(root, "todos.json");
+        var json = new JavaScriptSerializer();
+        Action<string, string> setTodo = (title, date) => File.WriteAllText(file,
+            json.Serialize(new[] { new TodoItem { RequestId = Guid.NewGuid(), Title = title, Date = date } }));
+        setTodo("PRIVATE_TODO_TITLE", "2026-01-10");
+        int paused = 82, focusReads = 0, todoReads = 0, writes = 0;
+        TodoListQuery.Register(tools, store, () => { todoReads++; return Epoch; });
+        FocusStatusQuery.Register(tools, () => {
+            focusReads++;
+            return FocusStatusQuery.Read(Epoch, DateTime.MinValue, paused, false).ToLocalResult();
+        });
+        tools.RegisterWrite(new ToolMetadata(TodoTool.Name, "写入待办。", ToolAccess.Write, false), args => true,
+            (id, args, begin) => { writes++; return Task.FromResult(AgentTools.Denied()); });
+
+        foreach (var intent in new[] { ToolIntent.ListTodos, ToolIntent.GetFocusStatus })
+        {
+            bool listing = intent == ToolIntent.ListTodos;
+            string name = listing ? "list_todos" : "get_focus_status";
+            string other = listing ? "get_focus_status" : "list_todos";
+            string question = listing ? "查看今日待办" : "查看专注状态";
+            var operation = tools.BeginRequest(intent, true);
+            var entry = operation.Catalog.Single();
+            Check(operation.IntentText == question && entry.Name == name &&
+                entry.Access == ToolAccess.ReadOnly && !entry.CanReturnResultToModel, "single local-only read in " + name);
+
+            string valid = "{\"name\":\"" + name + "\",\"arguments\":{}}";
+            handler.Output = valid;
+            int calls = handler.Calls;
+            var call = await model.ProposeToolAsync(data, operation, CancellationToken.None);
+            string body = handler.Body;
+            Check(calls + 1 == handler.Calls && body.Contains(name) && !body.Contains(other) &&
+                !body.Contains(TodoTool.Name) && !body.Contains("PRIVATE") && !body.Contains("2026-01-10") &&
+                json.Deserialize<ToolModelRequest>(body).messages[1].content == question,
+                "proposal contains only the fixed protocol, intent and its own tool");
+            Check(tools.ValidateProposal(operation, call) == null, "empty model proposal accepted");
+            var result = await tools.ExecuteAsync(operation, call);
+            Check(result.Status == ToolStatus.Success && result.Text.Contains(listing ? "PRIVATE_TODO_TITLE" : "82 秒") &&
+                handler.Calls == calls + 1, "successful local result makes no second HTTP call");
+
+            setTodo("PRIVATE_CHANGED", "2026-01-11");
+            paused = 173;
+            await model.ProposeToolAsync(data, tools.BeginRequest(intent, true), CancellationToken.None);
+            Check(handler.Body == body, "local changes never alter the proposal");
+            setTodo("PRIVATE_TODO_TITLE", "2026-01-10");
+            paused = 82;
+
+            int reads = todoReads + focusReads;
+            foreach (var response in new[] {
+                "{\"name\":\"" + other + "\",\"arguments\":{}}",
+                "{\"name\":\"create_todo\",\"arguments\":{}}",
+                "{\"name\":\"" + name + "\",\"arguments\":{\"date\":\"2026-01-11\"}}" })
+            {
+                handler.Output = response;
+                var rejected = tools.BeginRequest(intent, true);
+                var proposal = await model.ProposeToolAsync(data, rejected, CancellationToken.None);
+                Check(tools.ValidateProposal(rejected, proposal) != null &&
+                    (await tools.ExecuteAsync(rejected, call)).Status == ToolStatus.Denied &&
+                    todoReads + focusReads == reads && writes == 0, "out-of-directory, write and parameter proposals stop before execution");
+            }
+
+            handler.BlockUntilCancelled = true;
+            bool timedOut = false;
+            var timeoutRequest = tools.BeginRequest(intent, true);
+            using (var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(30)))
+            {
+                try { await model.ProposeToolAsync(data, timeoutRequest, deadline.Token); }
+                catch (OperationCanceledException) { timedOut = true; }
+            }
+            handler.BlockUntilCancelled = false;
+            Check(timedOut && (await tools.ExecuteAsync(timeoutRequest, call)).Status == ToolStatus.Denied &&
+                todoReads + focusReads == reads, "timed-out proposal cannot execute");
+
+            tools.SetEnabled(name, false);
+            Check(tools.BeginRequest(intent, true).Catalog.Count == 0, "disabled new tool is omitted");
+            tools.SetEnabled(name, true);
+            calls = handler.Calls;
+            Check((await tools.ExecuteAsync(tools.BeginRequest(intent), call)).Status == ToolStatus.Success &&
+                handler.Calls == calls, "offline read uses the same executor without HTTP");
+        }
     }
 
     public sealed class ToolModelRequest

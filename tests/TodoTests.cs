@@ -24,6 +24,7 @@ internal static class TodoTests
             Recovery(root).GetAwaiter().GetResult();
             AuditCases(root).GetAwaiter().GetResult();
             RecheckAtStorage(root).GetAwaiter().GetResult();
+            ListToday(root).GetAwaiter().GetResult();
             Console.WriteLine("PASS: local approval, immutable date and params, rejection, idempotency, independent store, failure, draft recovery, final authorization recheck and audit");
             return 0;
         }
@@ -97,6 +98,89 @@ internal static class TodoTests
         var decisions = File.ReadAllLines(Path.Combine(root, "agent-audit.log")).SkipWhile(line => !line.Contains("\"tool\":\"create_todo\"")).ToArray();
         Check(decisions.Length == 4 && decisions.Take(3).All(line => line.Contains("\"decision\":\"denied\"")) &&
             decisions[3].Contains("\"decision\":\"approved_confirmation\""), "final permission outcomes are audited");
+    }
+
+    private static async Task ListToday(string root)
+    {
+        string file = Path.Combine(root, "todos.json");
+        string logFile = Path.Combine(root, "agent-audit.log");
+        int priorEntries = File.ReadAllLines(logFile).Length;
+        File.Delete(file);
+        var store = new TodoStore(root);
+        var audit = new AgentAudit(root);
+        int personalityVersion = 0, dateReads = 0;
+        var today = new DateTime(2026, 12, 4);
+        var tools = new AgentTools(() => "test-persona", () => personalityVersion, audit);
+        TodoListQuery.Register(tools, store, () => { dateReads++; return today; });
+        var call = new AgentToolCall(TodoListQuery.ToolName, new Dictionary<string, object>());
+        Func<Task<ToolResult>> query = () => tools.ExecuteAsync(tools.BeginRequest(ToolIntent.ListTodos), call);
+        var missing = await query();
+        Check(missing.Status == ToolStatus.Success && missing.Text == "今日待办 0 条" && !File.Exists(file),
+            "missing store reads zero without creating it");
+        File.WriteAllText(file, "[]");
+        Check((await query()).Text == missing.Text && File.ReadAllText(file) == "[]", "empty store remains unchanged");
+
+        var json = new JavaScriptSerializer();
+        var rows = new[] {
+            new TodoItem { RequestId = Guid.NewGuid(), Title = "昨日", Date = "2026-12-03" },
+            new TodoItem { RequestId = Guid.NewGuid(), Title = "完整标题", Date = "2026-12-04" },
+            new TodoItem { RequestId = Guid.NewGuid(), Title = "完整标题", Date = "2026-12-04" },
+            new TodoItem { RequestId = Guid.NewGuid(), Title = "其他今日标题", Date = "2026-12-04" },
+            new TodoItem { RequestId = Guid.NewGuid(), Title = "明日", Date = "2026-12-05" }
+        };
+        string contents = json.Serialize(rows);
+        File.WriteAllText(file, contents);
+        var draft = new TodoItem { RequestId = Guid.NewGuid(), Title = "草稿", Date = "2026-12-04" };
+        Check(await store.SaveDraftAsync("another-persona", draft), "isolated draft prepared");
+        var listed = await query();
+        Check(listed.Text == "今日待办 3 条\n• 完整标题\n• 完整标题\n• 其他今日标题" &&
+            File.ReadAllText(file) == contents && (await store.LoadDraftAsync("another-persona")).Title == draft.Title,
+            "stored date, order and duplicates are preserved and drafts are excluded");
+
+        var gate = typeof(TodoStore).GetField("gate", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic).GetValue(store);
+        Task<ToolResult> pending;
+        lock (gate)
+        {
+            pending = query();
+            Check(!pending.IsCompleted, "read waits for the store lock");
+            today = today.AddDays(1);
+        }
+        Check((await pending).Text == "今日待办 1 条\n• 明日", "date is captured after the lock and recheck");
+        today = today.AddDays(1);
+        Check((await query()).Text == missing.Text, "store without a matching date reads zero");
+
+        File.WriteAllText(file, "{");
+        Check((await query()).Status == ToolStatus.Failed && File.ReadAllText(file) == "{", "corrupt data is not reported as zero or repaired");
+        File.WriteAllText(file, contents);
+        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            Check((await query()).Status == ToolStatus.Failed, "unreadable data is not reported as zero");
+
+        int before = dateReads;
+        foreach (Action invalidate in new Action[] {
+            () => { tools.ChangePersonaVersion(() => personalityVersion++); tools.ChangePersonaVersion(() => personalityVersion++); },
+            () => { tools.SetEnabled(call.Name, false); tools.SetEnabled(call.Name, true); } })
+        {
+            lock (gate)
+            {
+                pending = query();
+                Check(!pending.IsCompleted, "read waits before final admission");
+                invalidate();
+            }
+            Check((await pending).Status == ToolStatus.Denied && dateReads == before && File.ReadAllText(file) == contents,
+                "stale queued query is denied before the date and file read");
+        }
+
+        await audit.DrainAsync();
+        var entries = File.ReadAllLines(logFile).Skip(priorEntries)
+            .Select(line => json.Deserialize<Dictionary<string, string>>(line)).ToArray();
+        var fields = new[] { "time", "tool", "access", "decision", "result", "requestId" };
+        Check(entries.Length == 9 && entries.All(entry => entry.Count == fields.Length &&
+            fields.All(entry.ContainsKey) && entry["tool"] == call.Name && entry["access"] == "read_only") &&
+            entries.Take(7).All(entry => entry["decision"] == "approved_local_intent") &&
+            entries.Skip(7).All(entry => entry["decision"] == "denied") &&
+            entries.Take(5).All(entry => entry["result"] == "success") &&
+            entries.Skip(5).All(entry => entry["result"] == "failed"), "audit records actual read outcomes in six fields");
     }
 
     private static async Task AuditCases(string root)
