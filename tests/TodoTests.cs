@@ -25,6 +25,7 @@ internal static class TodoTests
             AuditCases(root).GetAwaiter().GetResult();
             RecheckAtStorage(root).GetAwaiter().GetResult();
             ListToday(root).GetAwaiter().GetResult();
+            CompleteTodo(root).GetAwaiter().GetResult();
             Console.WriteLine("PASS: local approval, immutable date and params, rejection, idempotency, independent store, failure, draft recovery, final authorization recheck and audit");
             return 0;
         }
@@ -100,6 +101,96 @@ internal static class TodoTests
             decisions[3].Contains("\"decision\":\"approved_confirmation\""), "final permission outcomes are audited");
     }
 
+    private static async Task CompleteTodo(string root)
+    {
+        var store = new TodoStore(root);
+        var log = new AgentAudit(root);
+        int version = 0;
+        var tools = new AgentTools(() => "persona", () => version, log);
+        CompleteTodoTool.Register(tools, store);
+        string file = Path.Combine(root, "todos.json");
+        var json = new JavaScriptSerializer();
+        var a = new { RequestId = Guid.NewGuid(), Title = "同名", Date = "2026-12-04" };
+        var b = new { RequestId = Guid.NewGuid(), a.Title, a.Date };
+        string original = json.Serialize(new[] { a, b });
+        File.WriteAllText(file, original);
+        var items = await store.ListAsync();
+        Check(items.All(i => !i.Completed) && File.ReadAllText(file) == original, "legacy read without migration");
+        string mixed = json.Serialize(new object[] { a, new { b.RequestId, b.Title, b.Date, Completed = true } });
+        File.WriteAllText(file, mixed);
+        var mixedItems = await store.ListAsync();
+        Check(!mixedItems[0].Completed && mixedItems[1].Completed && File.ReadAllText(file) == mixed, "mixed formats read without migration");
+        File.WriteAllText(file, original);
+        var call = CompleteTodoTool.Preview(items[1]);
+        var other = CompleteTodoTool.Preview(items[0]);
+        Func<AgentTools.Request> request = () => tools.BeginRequest(ToolIntent.CompleteTodo);
+        Func<AgentTools.Request, ToolApproval> approve = op => {
+            var approval = new ToolApproval(op.RequestId);
+            approval.Update(call);
+            return approval;
+        };
+        var first = request();
+        var second = request();
+        var grant = approve(first).Confirm();
+        var duplicate = approve(second).Confirm();
+        Check((await tools.ExecuteAsync(first, other, grant)).Status == ToolStatus.Denied, "target ID bound even for identical titles");
+        Check((await tools.ExecuteAsync(first, call, grant)).Status == ToolStatus.Success, "completion saved");
+        string saved = File.ReadAllText(file);
+        DateTime timestamp = File.GetLastWriteTimeUtc(file);
+        items = await store.ListAsync();
+        Check(!items[0].Completed && items[1].Completed && (await store.ListTodayAsync(() => true, () => DateTime.Parse(a.Date))).Text ==
+            "今日未完成待办 1 条\n• 同名", "only selected ID completed and filtered");
+        Check((await tools.ExecuteAsync(second, call, duplicate)).Status == ToolStatus.Success &&
+            File.ReadAllText(file) == saved && File.GetLastWriteTimeUtc(file) == timestamp, "repeat completion does not replace file");
+        Check((await tools.ExecuteAsync(first, call, grant)).Status == ToolStatus.Denied, "consumed grant cannot replay");
+
+        foreach (var changed in new[] { original.Replace("同名", "变更"), original.Replace(a.Date, "2026-12-05"),
+            json.Serialize(new[] { a }), json.Serialize(new[] { b, b }), saved.Replace("同名", "已变更") })
+        {
+            var op = request();
+            var approved = approve(op).Confirm();
+            File.WriteAllText(file, changed);
+            var result = await tools.ExecuteAsync(op, call, approved);
+            Check(result.Status == ToolStatus.Failed && result.Text.Contains("重新预览") && File.ReadAllText(file) == changed,
+                "stale, missing or ambiguous target refuses without replacing file");
+        }
+
+        foreach (string invalid in new[] { "null", "\"false\"", "1" })
+        {
+            var damaged = original.Replace("\"Title\"", "\"Completed\":" + invalid + ",\"Title\"");
+            File.WriteAllText(file, damaged);
+            var op = request();
+            Check((await tools.ExecuteAsync(op, call, approve(op).Confirm())).Status == ToolStatus.Failed &&
+                File.ReadAllText(file) == damaged, "reject malformed completion flag");
+        }
+
+        File.WriteAllText(file, original);
+        var gate = typeof(TodoStore).GetField("gate", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic).GetValue(store);
+        for (int n = 0; n < 3; n++)
+        {
+            var op = request();
+            var approval = approve(op);
+            Task<ToolResult> pending;
+            lock (gate)
+            {
+                pending = tools.ExecuteAsync(op, call, approval.Confirm());
+                Check(!pending.IsCompleted, "pending completion queued behind storage lock");
+                if (n == 0) approval.Revoke();
+                if (n == 1) tools.ChangePersonaVersion(() => version++);
+                if (n == 2) { tools.SetEnabled(call.Name, false); tools.SetEnabled(call.Name, true); }
+            }
+            Check((await pending).Status == ToolStatus.Denied && File.ReadAllText(file) == original, "lock-time recheck");
+        }
+        await log.DrainAsync();
+        var entries = File.ReadAllLines(Path.Combine(root, "agent-audit.log")).Select(line =>
+            json.Deserialize<Dictionary<string,string>>(line)).Where(e => e["tool"] == call.Name).ToArray();
+        Check(entries.All(e => e.Count == 6 && e["access"] == "write") &&
+            entries.Count(e => e["decision"] == "approved_confirmation" && e["result"] == "success") == 2 &&
+            entries.Count(e => e["decision"] == "approved_confirmation" && e["result"] == "failed") == 8 &&
+            entries.Count(e => e["decision"] == "denied" && e["result"] == "failed") == 5, "actual completion outcomes audited");
+    }
+
     private static async Task ListToday(string root)
     {
         string file = Path.Combine(root, "todos.json");
@@ -115,7 +206,7 @@ internal static class TodoTests
         var call = new AgentToolCall(TodoListQuery.ToolName, new Dictionary<string, object>());
         Func<Task<ToolResult>> query = () => tools.ExecuteAsync(tools.BeginRequest(ToolIntent.ListTodos), call);
         var missing = await query();
-        Check(missing.Status == ToolStatus.Success && missing.Text == "今日待办 0 条" && !File.Exists(file),
+        Check(missing.Status == ToolStatus.Success && missing.Text == "今日未完成待办 0 条" && !File.Exists(file),
             "missing store reads zero without creating it");
         File.WriteAllText(file, "[]");
         Check((await query()).Text == missing.Text && File.ReadAllText(file) == "[]", "empty store remains unchanged");
@@ -133,7 +224,7 @@ internal static class TodoTests
         var draft = new TodoItem { RequestId = Guid.NewGuid(), Title = "草稿", Date = "2026-12-04" };
         Check(await store.SaveDraftAsync("another-persona", draft), "isolated draft prepared");
         var listed = await query();
-        Check(listed.Text == "今日待办 3 条\n• 完整标题\n• 完整标题\n• 其他今日标题" &&
+        Check(listed.Text == "今日未完成待办 3 条\n• 完整标题\n• 完整标题\n• 其他今日标题" &&
             File.ReadAllText(file) == contents && (await store.LoadDraftAsync("another-persona")).Title == draft.Title,
             "stored date, order and duplicates are preserved and drafts are excluded");
 
@@ -146,7 +237,7 @@ internal static class TodoTests
             Check(!pending.IsCompleted, "read waits for the store lock");
             today = today.AddDays(1);
         }
-        Check((await pending).Text == "今日待办 1 条\n• 明日", "date is captured after the lock and recheck");
+        Check((await pending).Text == "今日未完成待办 1 条\n• 明日", "date is captured after the lock and recheck");
         today = today.AddDays(1);
         Check((await query()).Text == missing.Text, "store without a matching date reads zero");
 

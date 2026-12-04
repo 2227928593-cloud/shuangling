@@ -60,7 +60,7 @@ internal sealed class ToolResult
     }
 }
 
-internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus }
+internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo }
 
 internal sealed class ToolMetadata
 {
@@ -165,6 +165,10 @@ internal sealed class AgentTools
                 name = TodayTaskQuery.ToolName;
                 text = TodayTaskQuery.UserQuestion;
                 break;
+            case ToolIntent.CompleteTodo:
+                name = CompleteTodoTool.Name;
+                text = CompleteTodoTool.Question;
+                break;
             case ToolIntent.CreateTodo:
                 name = TodoTool.Name;
                 text = "添加一条明日待办";
@@ -225,15 +229,15 @@ internal sealed class AgentTools
         }
     }
 
-    public bool TryPresentReadResult(Request request, Action present)
+    public bool TryPresent(Request request, ToolAccess access, Action present)
     {
         lock (gate)
         {
             Registration tool;
             if (request == null || request.Owner != this || !tools.TryGetValue(request.ToolName, out tool) ||
-                tool.Metadata.Access != ToolAccess.ReadOnly || !IsCurrent(request, tool)) return false;
+                tool.Metadata.Access != access || !IsCurrent(request, tool)) return false;
 
-            // Keep permission checking and publication together. Execution has already been audited.
+            // Keep permission checking and UI publication together.
             present();
             return true;
         }

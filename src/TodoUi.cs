@@ -196,6 +196,102 @@ internal sealed partial class ShuanglingDesktop
         window.ShowDialog();
     }
 
+    private async void RequestCompleteTodo()
+    {
+        if (todoPreviewOpen || socialRequest != null) { SocialStatus("请先处理当前请求。"); return; }
+        var owner = personalityWindow;
+        int version = personalityVersion;
+        bool useModel = PersonaModel.Configured(identities.Data);
+        var operation = agentTools.BeginRequest(ToolIntent.CompleteTodo, useModel);
+        todoPreviewOpen = true;
+        var approval = new ToolApproval(operation.RequestId);
+        bool opened = false, attempted = false;
+        try
+        {
+            if (operation.Catalog.Count == 0) { ShowTaskResult(agentTools.Reject(operation).Text); return; }
+            if (useModel)
+            {
+                using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+                {
+                    socialRequest = cancel;
+                    try
+                    {
+                        var proposal = await personaModel.ProposeToolAsync(identities.Data, operation, cancel.Token);
+                        cancel.Token.ThrowIfCancellationRequested();
+                        var error = agentTools.ValidateProposal(operation, proposal);
+                        if (error != null)
+                        {
+                            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult(error.Text);
+                            return;
+                        }
+                    }
+                    finally { socialRequest = null; }
+                }
+            }
+            var items = (await todos.ListAsync()).Where(item => !item.Completed).OrderBy(item => item.Date).ToArray();
+            if (owner != personalityWindow || version != personalityVersion) { agentTools.Reject(operation); return; }
+            if (!agentTools.TryPresent(operation, ToolAccess.Write, delegate {
+                if (items.Length == 0) { agentTools.Reject(operation); ShowTaskResult("没有可完成的待办。"); return; }
+                var window = new Window { Title = "确认完成待办", Owner = owner, Width = 520,
+                    SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+                var panel = FormPanel();
+                window.Content = panel;
+                panel.Children.Add(Label("选择要完成的待办"));
+                var choices = new ListBox { MaxHeight = 250 };
+                foreach (var item in items)
+                    choices.Items.Add(item.Date + "  " + item.Title + "\n" + item.RequestId.ToString("D"));
+                panel.Children.Add(choices);
+                var buttons = new WrapPanel();
+                var confirm = new Button { Content = "确认完成", IsEnabled = false };
+                buttons.Children.Add(confirm);
+                buttons.Children.Add(FormButton("拒绝", window.Close));
+                buttons.Children.Add(FormButton("取消", window.Close));
+                panel.Children.Add(buttons);
+                AgentToolCall preview = null;
+                choices.SelectionChanged += delegate {
+                    preview = choices.SelectedIndex < 0 ? null : CompleteTodoTool.Preview(items[choices.SelectedIndex]);
+                    approval.Update(preview);
+                    confirm.IsEnabled = preview != null;
+                };
+                bool saving = false;
+                window.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { e.Cancel = saving; };
+                window.Closed += delegate {
+                    approval.Revoke();
+                    if (!attempted) agentTools.Reject(operation);
+                    todoPreviewOpen = false;
+                };
+                confirm.Click += async delegate {
+                    if (attempted || preview == null) return;
+                    attempted = saving = true;
+                    panel.IsEnabled = false;
+                    ToolResult result;
+                    try
+                    {
+                        todoWrite = agentTools.ExecuteAsync(operation, preview, approval.Confirm());
+                        result = await todoWrite;
+                    }
+                    finally { todoWrite = null; saving = false; }
+                    window.Close();
+                    if (owner == personalityWindow && version == personalityVersion &&
+                        !agentTools.TryPresent(operation, ToolAccess.Write, () => ShowTaskResult(result.Text)))
+                        ShowTaskResult("工具权限已变更，请重新预览。");
+                };
+                window.Show();
+                opened = true;
+            }))
+            {
+                agentTools.Reject(operation);
+                ShowTaskResult("工具权限已变更，请重新预览。");
+            }
+        }
+        catch (Exception)
+        {
+            agentTools.Reject(operation);
+            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult("无法准备完成待办预览，请稍后重试。");
+        }
+        finally { if (!opened) todoPreviewOpen = false; }
+    }
+
     private async void OpenTodoList()
     {
         var window = new Window {
@@ -212,7 +308,7 @@ internal sealed partial class ShuanglingDesktop
         {
             var items = await todos.ListAsync();
             list.Text = items.Length == 0 ? "暂无独立待办。" : String.Join("\n\n",
-                items.OrderBy(item => item.Date).Select(item => item.Date + "  " + item.Title));
+                items.OrderBy(item => item.Date).Select(item => item.Date + (item.Completed ? "  [已完成] " : "  [未完成] ") + item.Title));
         }
         catch (Exception) { list.Text = "无法读取独立待办，请检查存储权限或稍后重试。"; }
     }

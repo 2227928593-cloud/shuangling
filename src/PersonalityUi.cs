@@ -254,6 +254,12 @@ internal sealed partial class ShuanglingDesktop
                 QueryReadTool(ToolIntent.TodayTasks);
                 return;
             }
+            if (CompleteTodoTool.Matches(value))
+            {
+                RequestCompleteTodo();
+                input.Clear();
+                return;
+            }
             if (TodoListQuery.Matches(value))
             {
                 input.Clear();

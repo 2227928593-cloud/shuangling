@@ -14,6 +14,7 @@ public sealed class TodoItem
     public Guid RequestId { get; set; }
     public string Title { get; set; }
     public string Date { get; set; }
+    public bool Completed { get; set; }
 }
 
 internal sealed class TodoStore
@@ -41,8 +42,8 @@ internal sealed class TodoStore
             {
                 if (!tryBegin()) return AgentTools.Denied();
                 string date = today().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                var titles = Read().Where(item => item.Date == date).Select(item => "• " + item.Title).ToArray();
-                string summary = "今日待办 " + titles.Length + " 条";
+                var titles = Read().Where(item => item.Date == date && !item.Completed).Select(item => "• " + item.Title).ToArray();
+                string summary = "今日未完成待办 " + titles.Length + " 条";
                 return new ToolResult(ToolStatus.Success, titles.Length == 0 ? summary :
                     summary + "\n" + String.Join("\n", titles));
             }
@@ -59,7 +60,7 @@ internal sealed class TodoStore
                 try { content = File.ReadAllText(draftPath); }
                 catch (FileNotFoundException) { return null; }
                 var draft = new JavaScriptSerializer().Deserialize<TodoItem>(content);
-                if (!ValidItem(draft)) throw new InvalidDataException("Invalid todo draft.");
+                if (!ValidItem(draft) || draft.Completed) throw new InvalidDataException("Invalid todo draft.");
                 if (!Read().Any(item => item.RequestId == draft.RequestId)) return draft;
                 File.Delete(draftPath);
                 return null;
@@ -76,7 +77,7 @@ internal sealed class TodoStore
                 try
                 {
                     if (draft == null) File.Delete(draftPath);
-                    else if (ValidItem(draft)) WriteJson(draftPath, draft);
+                    else if (ValidItem(draft)) WriteJson(draftPath, new { draft.RequestId, draft.Title, draft.Date });
                     else return false;
                     return true;
                 }
@@ -141,6 +142,27 @@ internal sealed class TodoStore
         });
     }
 
+    public Task<ToolResult> CompleteAsync(Guid operationId, IDictionary<string, object> approved, Func<bool> tryBegin)
+    {
+        return Task.Run(delegate {
+            lock (gate)
+            {
+                if (!tryBegin()) return AgentTools.Denied();
+                var items = Read();
+                var id = Guid.Parse((string)approved["targetId"]);
+                var matches = items.Where(item => item.RequestId == id).ToArray();
+                if (matches.Length != 1 || matches[0].Title != (string)approved["title"] || matches[0].Date != (string)approved["date"])
+                    return new ToolResult(ToolStatus.Failed, "目标待办已变化或无法唯一确定，请重新预览。");
+                if (!matches[0].Completed)
+                {
+                    matches[0].Completed = true;
+                    WriteJson(path, items);
+                }
+                return new ToolResult(ToolStatus.Success, "这条待办已完成。");
+            }
+        });
+    }
+
     private static void WriteJson(string file, object data)
     {
         string stage = file + ".pending";
@@ -168,10 +190,49 @@ internal sealed class TodoStore
         string content;
         try { content = File.ReadAllText(path); }
         catch (FileNotFoundException) { return new List<TodoItem>(); }
-        var items = new JavaScriptSerializer().Deserialize<List<TodoItem>>(content);
-        if (items == null || items.Any(item => !ValidItem(item)))
+        var json = new JavaScriptSerializer();
+        var rows = json.DeserializeObject(content) as object[];
+        if (rows == null) throw new InvalidDataException("Invalid todo list.");
+        var items = new List<TodoItem>();
+        foreach (var row in rows)
+        {
+            var fields = row as IDictionary<string, object>;
+            if (fields == null || fields.Any(field => String.Equals(field.Key, "Completed", StringComparison.OrdinalIgnoreCase)
+                && (field.Key != "Completed" || !(field.Value is bool)))) throw new InvalidDataException("Invalid completion flag.");
+            items.Add(json.ConvertToType<TodoItem>(fields));
+        }
+        if (items.Any(item => !ValidItem(item)))
             throw new InvalidDataException("Invalid todo list.");
         return items;
+    }
+}
+
+internal static class CompleteTodoTool
+{
+    public const string Name = "complete_todo", Question = "完成待办";
+
+    public static bool Matches(string text)
+    {
+        return (text ?? "").Trim().TrimEnd('。', '？', '?') == Question;
+    }
+
+    public static AgentToolCall Preview(TodoItem target)
+    {
+        return new AgentToolCall(Name, new Dictionary<string, object> {
+            { "targetId", target.RequestId.ToString("D") }, { "title", target.Title }, { "date", target.Date }
+        });
+    }
+
+    public static void Register(AgentTools tools, TodoStore store)
+    {
+        tools.RegisterWrite(new ToolMetadata(Name, "预览并确认完成一条独立待办。", ToolAccess.Write, false),
+            args => {
+                object id, title, date;
+                Guid parsed;
+                return args.Count == 3 && args.TryGetValue("targetId", out id) && Guid.TryParseExact(id as string, "D", out parsed)
+                    && parsed != Guid.Empty && args.TryGetValue("title", out title) && TodoTool.ValidTitle(title as string)
+                    && args.TryGetValue("date", out date) && TodoTool.ValidDate(date as string);
+            }, store.CompleteAsync);
     }
 }
 
@@ -193,7 +254,7 @@ internal static class TodoListQuery
 
     public static void Register(AgentTools tools, TodoStore store, Func<DateTime> today)
     {
-        tools.RegisterReadAsync(new ToolMetadata(ToolName, "读取今天已保存的独立待办。", ToolAccess.ReadOnly, false),
+        tools.RegisterReadAsync(new ToolMetadata(ToolName, "读取今天未完成的独立待办。", ToolAccess.ReadOnly, false),
             arguments => arguments.Count == 0, (arguments, begin) => store.ListTodayAsync(begin, today));
     }
 }

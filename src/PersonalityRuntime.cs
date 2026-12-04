@@ -32,6 +32,7 @@ internal sealed partial class ShuanglingDesktop
         TodoListQuery.Register(agentTools, todos, () => DateTime.Today);
         FocusStatusQuery.Register(agentTools, ReadFocusStatus);
         TodoTool.Register(agentTools, todos);
+        CompleteTodoTool.Register(agentTools, todos);
         Application.Current.Exit += delegate {
             if (cooldownSave != null) cooldownSave.GetAwaiter().GetResult();
             if (todoWrite != null) todoWrite.GetAwaiter().GetResult();
@@ -184,7 +185,7 @@ internal sealed partial class ShuanglingDesktop
         finally { socialRequest = null; request.Dispose(); }
 
         if (window != personalityWindow || revision != personalityVersion) return;
-        if (!agentTools.TryPresentReadResult(operation, () => ShowTaskResult(result.Text)))
+        if (!agentTools.TryPresent(operation, ToolAccess.ReadOnly, () => ShowTaskResult(result.Text)))
             ShowTaskResult("工具权限已变更，请重新查询。");
     }
 

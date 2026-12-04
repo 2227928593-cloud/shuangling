@@ -165,7 +165,7 @@ $timer.add_Tick({
             }
             3 {
                 if (Read-PetField 'socialRequest') { return }
-                Assert-Case ((Read-Result) -ceq "今日待办 1 条`n• $title") 'A fresh authorized read did not display the complete current-day title.'
+                Assert-Case ((Read-Result) -ceq "今日未完成待办 1 条`n• $title") 'A fresh authorized read did not display the complete current-day title.'
                 Assert-Case ((Get-FileHash -LiteralPath $todoPath).Hash -eq $todoHash) 'A query altered todo storage.'
                 $entries = @(Read-Audit)
                 $reads = @($entries | Where-Object { $_.tool -eq 'list_todos' })
@@ -179,6 +179,79 @@ $timer.add_Tick({
                 }
                 [Console]::WriteLine('PASS: WPF focus stages, explicit intents, and unchanged todo file.')
                 [Console]::WriteLine('PASS: WPF withheld a completed read after disable/re-enable and window replacement; audits stayed successful; a fresh read displayed the title.')
+                Send-Question '完成待办'
+                $script:step = 4
+            }
+            { $_ -in 4,5,6 } {
+                $dialog = @($app.Windows | Where-Object { $_.Title -eq '确认完成待办' })[0]
+                if (!$dialog) { return }
+                $choices = $dialog.Content.Children[1]
+                $buttons = $dialog.Content.Children[2].Children
+                Assert-Case ($choices.Items.Count -eq 2 -and !$buttons[0].IsEnabled) 'Expect all dates and explicit selection.'
+                $choices.SelectedIndex = 0
+                Assert-Case ($buttons[0].IsEnabled -and $choices.SelectedItem.Contains($title)) 'Selected preview must show the full title.'
+                if ($script:step -eq 4) {
+                    $buttons[2].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+                } elseif ($script:step -eq 5) {
+                    $dialog.Close()
+                } else {
+                    $buttons[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+                }
+                if ($script:step -lt 6) {
+                    Assert-Case ((Get-FileHash -LiteralPath $todoPath).Hash -eq $todoHash) 'Abandoned preview changed the file.'
+                    Send-Question '完成待办'
+                }
+                $script:step++
+            }
+            7 {
+                if (Read-PetField 'todoPreviewOpen') { return }
+                $saved = [IO.File]::ReadAllText($todoPath) | ConvertFrom-Json
+                Assert-Case ($saved[0].Completed -and !$saved[1].Completed -and (Read-Result).Contains('已完成')) 'Only selected item should be completed.'
+                Send-Question '查看今日待办'
+                $script:step = 8
+            }
+            8 {
+                if (Read-PetField 'socialRequest') { return }
+                Assert-Case ((Read-Result) -ceq '今日未完成待办 0 条') 'Completed item still visible in today query.'
+                [Console]::WriteLine('PASS: real WPF cancel, close, explicit completion and filtered list.')
+                [void]$type.GetMethod('OpenTodoList', $flags).Invoke($pet, @())
+                $script:step = 9
+            }
+            9 {
+                $list = @($app.Windows | Where-Object { $_.Title -eq '独立待办' })[0]
+                if (!$list -or $list.Content.Text -eq '正在读取待办…') { return }
+                Assert-Case ($list.Content.Text.Contains("[已完成] $title") -and $list.Content.Text.Contains('[未完成] 明日测试标题')) 'Full list must include both states.'
+                $list.Close()
+                Send-Question '完成待办'
+                $script:step = 10
+            }
+            10 {
+                $dialog = @($app.Windows | Where-Object { $_.Title -eq '确认完成待办' })[0]
+                if (!$dialog) { return }
+                $choices = $dialog.Content.Children[1]
+                Assert-Case ($choices.Items.Count -eq 1) 'Completed item appeared as a candidate.'
+                $choices.SelectedIndex = 0
+                [Threading.Monitor]::Enter($storeGate)
+                try {
+                    $dialog.Content.Children[2].Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+                } finally { [Threading.Monitor]::Exit($storeGate) }
+                $until = [DateTime]::UtcNow.AddSeconds(5)
+                do {
+                    $writes = @(Read-Audit | Where-Object { $_.tool -eq 'complete_todo' -and $_.result -eq 'success' })
+                    if ($writes.Count -eq 2) { break }
+                    Start-Sleep -Milliseconds 15
+                } while ([DateTime]::UtcNow -lt $until)
+                Assert-Case ($writes.Count -eq 2) 'Second completion must commit before toggling permission.'
+                [void]$setEnabled.Invoke($tools, @('complete_todo', $false))
+                [void]$setEnabled.Invoke($tools, @('complete_todo', $true))
+                $script:step = 11
+            }
+            11 {
+                if (Read-PetField 'todoPreviewOpen') { return }
+                Assert-Case ((Read-Result).Contains('工具权限已变更')) 'Stale write result was presented.'
+                $audit = @(Read-Audit | Where-Object { $_.tool -eq 'complete_todo' })
+                Assert-Case ($audit.Count -eq 4 -and $audit[-1].decision -eq 'approved_confirmation' -and $audit[-1].result -eq 'success') 'Presentation must not change the committed audit result.'
+                [Console]::WriteLine('PASS: full list marks both states; completed write audit survives withheld WPF display.')
                 $script:exitCode = 0
                 $timer.Stop()
                 (Read-PetField 'personalityWindow').Close()

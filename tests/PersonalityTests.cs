@@ -437,6 +437,39 @@ internal static class PersonalityTests
         Action<string, string> setTodo = (title, date) => File.WriteAllText(file,
             json.Serialize(new[] { new TodoItem { RequestId = Guid.NewGuid(), Title = title, Date = date } }));
         setTodo("PRIVATE_TODO_TITLE", "2026-01-10");
+        CompleteTodoTool.Register(tools, store);
+        var completion = tools.BeginRequest(ToolIntent.CompleteTodo, true);
+        var metadata = completion.Catalog.Single();
+        Check(metadata.Name == CompleteTodoTool.Name && metadata.Access == ToolAccess.Write && !metadata.CanReturnResultToModel &&
+            CompleteTodoTool.Matches(" 完成待办。") && !new[] { "不要完成待办", "完成待办并开始专注", "「完成待办」" }.Any(CompleteTodoTool.Matches),
+            "completion directory and whole sentence gate");
+        handler.Output = "{\"name\":\"complete_todo\",\"arguments\":{}}";
+        var proposed = await model.ProposeToolAsync(data, completion, CancellationToken.None);
+        string completionBody = handler.Body;
+        Check(tools.ValidateProposal(completion, proposed) == null && !completionBody.Contains("PRIVATE") &&
+            !completionBody.Contains("2026-01-10") && json.Deserialize<ToolModelRequest>(completionBody).messages[1].content == "完成待办",
+            "fixed intent and private local selection");
+        var pendingCall = CompleteTodoTool.Preview((await store.ListAsync()).Single());
+        Check((await tools.ExecuteAsync(completion, pendingCall)).Status == ToolStatus.Denied, "model proposal is not confirmation");
+        var confirmation = new ToolApproval(completion.RequestId);
+        confirmation.Update(pendingCall);
+        int beforeConfirm = handler.Calls;
+        Check((await tools.ExecuteAsync(completion, pendingCall, confirmation.Confirm())).Status == ToolStatus.Success &&
+            handler.Calls == beforeConfirm, "confirmed completion ends locally");
+        setTodo("PRIVATE_TODO_TITLE", "2026-01-10");
+        Check(tools.ValidateProposal(completion, pendingCall).Status == ToolStatus.InvalidArguments &&
+            tools.ValidateProposal(completion, TodayTaskQuery.LocalCall()) != null, "reject model params and out-of-directory tool");
+        handler.BlockUntilCancelled = true;
+        var expired = tools.BeginRequest(ToolIntent.CompleteTodo, true);
+        bool cancelled = false;
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(30)))
+        {
+            try { await model.ProposeToolAsync(data, expired, timeout.Token); }
+            catch (OperationCanceledException) { cancelled = true; }
+        }
+        handler.BlockUntilCancelled = false;
+        Check(cancelled && (await tools.ExecuteAsync(expired, pendingCall)).Status == ToolStatus.Denied &&
+            !(await store.ListAsync()).Single().Completed, "expired completion proposal cannot change the target");
         int paused = 82, focusReads = 0, todoReads = 0, writes = 0;
         TodoListQuery.Register(tools, store, () => { todoReads++; return Epoch; });
         FocusStatusQuery.Register(tools, () => {
