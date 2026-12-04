@@ -14,47 +14,12 @@ internal sealed partial class ShuanglingDesktop
     private Task<ToolResult> todoWrite;
     private bool todoPreviewOpen;
 
-    private async void RequestTodo(string title, Action onPreview)
-    {
-        if (socialRequest != null) { SocialStatus("她还在处理上一条消息。"); return; }
-        DateTime date = DateTime.Today.AddDays(1);
-        if (!PersonaModel.Configured(identities.Data))
-        {
-            ShowTodoApproval(title, date, onPreview);
-            return;
-        }
-
-        var owner = personalityWindow;
-        int revision = personalityVersion;
-        var request = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        socialRequest = request;
-        try
-        {
-            SocialStatus("正在准备待办预览…");
-            var proposal = await personaModel.ProposeTodoToolAsync(identities.Data, request.Token);
-            request.Token.ThrowIfCancellationRequested();
-            if (owner != personalityWindow || revision != personalityVersion) return;
-            if (proposal.Name != TodoTool.Name || proposal.Arguments.Count != 0)
-            {
-                SocialStatus("模型建议无效。可以点击「添加明日待办」手动填写。");
-                return;
-            }
-        }
-        catch (Exception)
-        {
-            if (owner == personalityWindow && revision == personalityVersion)
-                SocialStatus("无法获取模型建议。可以点击「添加明日待办」手动填写。");
-            return;
-        }
-        finally { socialRequest = null; request.Dispose(); }
-        SocialStatus("");
-        ShowTodoApproval(title, date, onPreview);
-    }
-
-    private async void ShowTodoApproval(string title, DateTime date, Action onPreview = null)
+    private async void RequestTodo(string title, Action onPreview, bool allowModel = true)
     {
         if (todoPreviewOpen) return;
+        if (socialRequest != null) { SocialStatus("她还在处理上一条消息。"); return; }
         todoPreviewOpen = true;
+        DateTime date = DateTime.Today.AddDays(1);
         var owner = personalityWindow;
         string personaId = identities.Active.Id;
         int revision = personalityVersion;
@@ -78,15 +43,55 @@ internal sealed partial class ShuanglingDesktop
                 date = DateTime.ParseExact(draft.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
                 title = draft.Title;
             }
+
+            bool useModel = allowModel && PersonaModel.Configured(identities.Data);
+            var operation = agentTools.BeginRequest(ToolIntent.CreateTodo, useModel, draft == null ? (Guid?)null : draft.RequestId);
+            if (operation.Catalog.Count == 0)
+            {
+                ShowTaskResult(agentTools.Reject(operation).Text);
+                return;
+            }
+            if (useModel)
+            {
+                if (socialRequest != null) { SocialStatus("她还在处理上一条消息。"); return; }
+                var request = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                socialRequest = request;
+                try
+                {
+                    SocialStatus("正在准备待办预览…");
+                    var proposal = await personaModel.ProposeToolAsync(identities.Data, operation, request.Token);
+                    request.Token.ThrowIfCancellationRequested();
+                    if (owner != personalityWindow || revision != personalityVersion)
+                    {
+                        agentTools.Reject(operation);
+                        return;
+                    }
+                    var error = agentTools.ValidateProposal(operation, proposal);
+                    if (error != null)
+                    {
+                        SocialStatus(error.Text);
+                        return;
+                    }
+                }
+                catch (Exception)
+                {
+                    agentTools.Reject(operation);
+                    if (owner == personalityWindow && revision == personalityVersion)
+                        SocialStatus("无法获取模型建议。可以点击「添加明日待办」手动填写。");
+                    return;
+                }
+                finally { socialRequest = null; request.Dispose(); }
+                SocialStatus("");
+            }
             if (onPreview != null) onPreview();
-            ShowTodoPreview(personaId, title, date, draft);
+            ShowTodoPreview(personaId, title, date, draft, operation);
         }
         finally { todoPreviewOpen = false; }
     }
 
-    private void ShowTodoPreview(string personaId, string title, DateTime date, TodoItem draft)
+    private void ShowTodoPreview(string personaId, string title, DateTime date, TodoItem draft, AgentTools.Request operation)
     {
-        var approval = draft == null ? new ToolApproval() : new ToolApproval(draft.RequestId);
+        var approval = new ToolApproval(operation.RequestId);
         var window = new Window {
             Title = "确认添加待办", Owner = personalityWindow, Width = 440,
             SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
@@ -144,14 +149,15 @@ internal sealed partial class ShuanglingDesktop
         retry.Click += delegate { update(); };
         update();
 
-        bool saving = false;
+        bool saving = false, attempted = false;
         window.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs args) {
             if (saving) args.Cancel = true;
         };
         window.Closed += async delegate {
             closed = true;
             preview = null;
-            approval.Update(null);
+            approval.Revoke();
+            if (!attempted) agentTools.Reject(operation);
             if (!await todos.SaveDraftAsync(personaId, null) && identities.Active.Id == personaId)
                 ShowTaskResult("未能清除待办草稿，请检查存储权限。");
         };
@@ -161,13 +167,14 @@ internal sealed partial class ShuanglingDesktop
             if (saving || preview == null || !save.IsEnabled || checkpoint == null ||
                 checkpoint.Status != TaskStatus.RanToCompletion || !checkpoint.Result || identities.Active.Id != personaId) return;
             var grant = approval.Confirm();
+            attempted = true;
             saving = true;
             entry.IsEnabled = save.IsEnabled = reject.IsEnabled = cancel.IsEnabled = false;
             status.Text = "正在保存…";
             ToolResult result;
             try
             {
-                todoWrite = agentTools.ExecuteWriteAsync(approval.RequestId, preview, grant);
+                todoWrite = agentTools.ExecuteAsync(operation, preview, grant);
                 result = await todoWrite;
             }
             catch (Exception)

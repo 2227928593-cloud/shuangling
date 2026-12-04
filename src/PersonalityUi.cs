@@ -270,7 +270,7 @@ internal sealed partial class ShuanglingDesktop
             ResetProactive(); SavePersonality(); RefreshSocialHistory(); SocialStatus("已略过待回复的主动消息。");
         }));
         controls.Children.Add(FormButton("查询今日任务", QueryTodayTasks));
-        controls.Children.Add(FormButton("添加明日待办", delegate { ShowTodoApproval("", DateTime.Today.AddDays(1)); }));
+        controls.Children.Add(FormButton("添加明日待办", delegate { RequestTodo("", null, false); }));
         panel.Children.Add(controls);
         panel.Children.Add(taskQueryResult = Label(""));
         taskQueryResult.Visibility = Visibility.Collapsed;

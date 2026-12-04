@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Web.Script.Serialization;
 
 internal sealed class ToolApproval
@@ -25,7 +26,12 @@ internal sealed class ToolApproval
     public Grant Confirm()
     {
         lock (gate)
-            return preview == null ? null : new Grant(this, revision);
+            return preview == null ? null : new Grant(this, revision, preview);
+    }
+
+    public void Revoke()
+    {
+        lock (gate) revision++;
     }
 
     public sealed class Grant
@@ -33,20 +39,32 @@ internal sealed class ToolApproval
         private readonly ToolApproval approval;
         private readonly int revision;
 
-        internal Grant(ToolApproval approval, int revision)
+        private readonly string snapshot;
+        private readonly AgentToolCall approved;
+
+        internal Grant(ToolApproval approval, int revision, string snapshot)
         {
             this.approval = approval;
             this.revision = revision;
+            this.snapshot = snapshot;
+            var parsed = AgentToolCall.Parse(snapshot);
+            approved = new AgentToolCall(parsed.Name, new ReadOnlyDictionary<string, object>(parsed.Arguments));
         }
 
-        public AgentToolCall Consume(Guid requestId, AgentToolCall call)
+        public AgentToolCall Match(Guid requestId, AgentToolCall call)
+        {
+            lock (approval.gate)
+                return requestId == approval.RequestId && revision == approval.revision &&
+                    snapshot == Snapshot(call) ? approved : null;
+        }
+
+        public bool Consume()
         {
             lock (approval.gate)
             {
-                if (requestId != approval.RequestId || revision != approval.revision ||
-                    approval.preview == null || approval.preview != Snapshot(call)) return null;
+                if (revision != approval.revision) return false;
                 approval.revision++;
-                return AgentToolCall.Parse(approval.preview);
+                return true;
             }
         }
     }

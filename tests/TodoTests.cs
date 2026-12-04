@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 
 internal static class TodoTests
 {
@@ -21,7 +22,9 @@ internal static class TodoTests
             Verify(root).GetAwaiter().GetResult();
             Directory.Delete(Path.Combine(root, "todos.json"));
             Recovery(root).GetAwaiter().GetResult();
-            Console.WriteLine("PASS: local approval, immutable date and params, rejection, idempotency, independent store, failure and draft recovery");
+            AuditCases(root).GetAwaiter().GetResult();
+            RecheckAtStorage(root).GetAwaiter().GetResult();
+            Console.WriteLine("PASS: local approval, immutable date and params, rejection, idempotency, independent store, failure, draft recovery, final authorization recheck and audit");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
@@ -32,6 +35,143 @@ internal static class TodoTests
             foreach (var file in Directory.GetFiles(root)) File.Delete(file);
             Directory.Delete(root);
         }
+    }
+
+    private static async Task RecheckAtStorage(string root)
+    {
+        var store = new TodoStore(root);
+        var log = new AgentAudit(root);
+        var file = Path.Combine(root, "todos.json");
+        string original = File.ReadAllText(file);
+        int personalityVersion = 0;
+        var tools = new AgentTools(() => "test-persona", () => personalityVersion, log);
+        TodoTool.Register(tools, store);
+        var gate = typeof(TodoStore).GetField("gate", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic).GetValue(store);
+        var date = new DateTime(2026, 12, 4);
+
+        for (int scenario = 0; scenario < 3; scenario++)
+        {
+            var request = tools.BeginRequest(ToolIntent.CreateTodo);
+            var call = TodoTool.Preview("blocked", date);
+            var approval = new ToolApproval(request.RequestId);
+            approval.Update(call);
+            Task<ToolResult> pending;
+            lock (gate)
+            {
+                pending = tools.ExecuteAsync(request, call, approval.Confirm());
+                Check(!pending.IsCompleted, "approved write is waiting for the actual storage lock");
+                switch (scenario)
+                {
+                    case 0:
+                        tools.ChangePersonaVersion(() => personalityVersion++);
+                        tools.ChangePersonaVersion(() => personalityVersion++);
+                        break;
+                    case 1:
+                        tools.SetEnabled(TodoTool.Name, false);
+                        tools.SetEnabled(TodoTool.Name, true);
+                        break;
+                    case 2:
+                        approval.Revoke();
+                        break;
+                }
+            }
+            Check((await pending).Status == ToolStatus.Denied && File.ReadAllText(file) == original,
+                "revocation, personality version or disable/enable blocks commit after approval: " + scenario);
+        }
+
+        var control = tools.BeginRequest(ToolIntent.CreateTodo);
+        var candidate = TodoTool.Preview("original approved title", date);
+        var confirmation = new ToolApproval(control.RequestId);
+        confirmation.Update(candidate);
+        Task<ToolResult> commit;
+        lock (gate)
+        {
+            commit = tools.ExecuteAsync(control, candidate, confirmation.Confirm());
+            candidate.Arguments["title"] = "unapproved mutation after queuing";
+        }
+        Check((await commit).Status == ToolStatus.Success &&
+            (await store.ListAsync()).Single(item => item.RequestId == control.RequestId).Title == "original approved title",
+            "storage receives the exact confirmed snapshot after waiting");
+        await log.DrainAsync();
+        var decisions = File.ReadAllLines(Path.Combine(root, "agent-audit.log")).SkipWhile(line => !line.Contains("\"tool\":\"create_todo\"")).ToArray();
+        Check(decisions.Length == 4 && decisions.Take(3).All(line => line.Contains("\"decision\":\"denied\"")) &&
+            decisions[3].Contains("\"decision\":\"approved_confirmation\""), "final permission outcomes are audited");
+    }
+
+    private static async Task AuditCases(string root)
+    {
+        var log = new AgentAudit(root);
+        var tools = new AgentTools(() => "test-persona", () => 0, log);
+        TodayTaskQuery.Register(tools, () => new ToolResult(ToolStatus.Success, "PRIVATE_RESULT C:\\PRIVATE_PATH"));
+        tools.RegisterWrite(new ToolMetadata(TodoTool.Name, "预览明日待办。", ToolAccess.Write, false), args => true,
+            (id, args, begin) => {
+                if (!begin()) return Task.FromResult(AgentTools.Denied());
+                if ((string)args["title"] == "interrupt") throw new OperationCanceledException("PRIVATE_EXCEPTION");
+                return Task.FromResult(new ToolResult(ToolStatus.Failed, "PRIVATE_FAILURE https://example.test"));
+            });
+        var read = tools.BeginRequest(ToolIntent.TodayTasks);
+        Check((await tools.ExecuteAsync(read, TodayTaskQuery.LocalCall())).Status == ToolStatus.Success, "audited read succeeds");
+        var invalid = new AgentToolCall("https://example.test/PRIVATE_NAME", new Dictionary<string, object>());
+        Check((await tools.ExecuteAsync(read, invalid)).Status == ToolStatus.UnknownTool, "unknown tool rejected");
+        foreach (string title in new[] { "PRIVATE_TODO", "interrupt" })
+        {
+            var request = tools.BeginRequest(ToolIntent.CreateTodo);
+            var call = TodoTool.Preview(title, new DateTime(2026, 12, 4));
+            var approval = new ToolApproval(request.RequestId);
+            approval.Update(call);
+            Check((await tools.ExecuteAsync(request, call, approval.Confirm())).Status == ToolStatus.Failed, "write failure or observed interruption reported");
+        }
+        await log.DrainAsync();
+
+        string path = Path.Combine(root, "agent-audit.log");
+        var lines = File.ReadAllLines(path);
+        Check(lines.Length == 4 && lines[0].Contains("approved_local_intent") && lines[0].Contains("\"result\":\"success\"") &&
+            lines[1].Contains("\"tool\":\"unknown\"") && lines[1].Contains("\"decision\":\"denied\"") &&
+            lines[2].Contains("approved_confirmation") && lines[2].Contains("\"result\":\"failed\"") &&
+            lines[3].Contains("\"result\":\"interrupted_unknown\""), "audit distinguishes local intent, confirmation and observed interruption");
+        var json = new JavaScriptSerializer();
+        var expected = new[] { "time", "tool", "access", "decision", "result", "requestId" };
+        foreach (string line in lines)
+        {
+            var entry = json.Deserialize<Dictionary<string, string>>(line);
+            Check(entry.Count == expected.Length && expected.All(entry.ContainsKey) &&
+                System.Text.RegularExpressions.Regex.IsMatch(entry["requestId"], "^[0-9a-f]{8}$") &&
+                !line.Contains("PRIVATE") && !line.Contains("https:"), "audit line contains only the six allowed fields and a short ID");
+        }
+        Check(lines[0].Contains(read.RequestId.ToString("N").Substring(0, 8)) &&
+            !lines[0].Contains(read.RequestId.ToString("N")), "only the first eight request ID digits are logged");
+
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Check((await tools.ExecuteAsync(read, TodayTaskQuery.LocalCall())).Status == ToolStatus.Success,
+                "a locked audit log cannot block the tool result");
+            await log.DrainAsync();
+        }
+        Check(File.ReadAllLines(path).Length == 4, "audit failure leaves the locked log intact");
+
+        File.Delete(path);
+        var small = new AgentAudit(root, 300);
+        var metadata = read.Catalog[0];
+        for (int i = 0; i < 10; i++) small.Record(metadata, Guid.NewGuid(), AgentAuditDecision.LocalIntent, AgentAuditOutcome.Success);
+        await small.DrainAsync();
+        Check(new FileInfo(path).Length <= 300 && new FileInfo(path + ".1").Length <= 300 &&
+            Directory.GetFiles(root, "agent-audit.log*").Length == 2, "audit rotates with one bounded backup");
+        File.Delete(path);
+        File.Delete(path + ".1");
+
+        var queueGate = typeof(AgentAudit).GetField("gate", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic).GetValue(log);
+        lock (queueGate)
+        {
+            for (int i = 0; i < 300; i++) log.Record(metadata, Guid.NewGuid(), AgentAuditDecision.LocalIntent, AgentAuditOutcome.Success);
+            var overflow = tools.ExecuteAsync(read, TodayTaskQuery.LocalCall());
+            Check(overflow.IsCompleted && overflow.GetAwaiter().GetResult().Status == ToolStatus.Success,
+                "a full audit queue leaves the synchronous read available");
+        }
+        await log.DrainAsync();
+        Check(File.ReadAllLines(path).Length == 256, "audit drops entries when the non-blocking queue is full");
+        File.Delete(path);
     }
 
     private static async Task Recovery(string root)
@@ -54,13 +194,13 @@ internal static class TodoTests
         var restored = await reopened.LoadDraftAsync(persona);
         Check(restored.RequestId == draft.RequestId && restored.Title == updated.Title && restored.Date == draft.Date &&
             (await reopened.ListAsync()).Length == 0, "latest draft resumes without writing a todo");
-        var tools = new AgentTools();
+        var tools = new AgentTools(() => "test-persona", () => 0);
         TodoTool.Register(tools, reopened);
         var approval = new ToolApproval(restored.RequestId);
         var call = TodoTool.Preview(restored.Title, DateTime.ParseExact(restored.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture));
         approval.Update(call);
-        Check((await tools.ExecuteWriteAsync(restored.RequestId, call, null)).Status == ToolStatus.Denied, "restart restores no approval");
-        Check((await tools.ExecuteWriteAsync(restored.RequestId, call, approval.Confirm())).Status == ToolStatus.Success,
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, restored.RequestId), call, null)).Status == ToolStatus.Denied, "restart restores no approval");
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, restored.RequestId), call, approval.Confirm())).Status == ToolStatus.Success,
             "explicitly confirming the restored preview writes one record");
         reopened = new TodoStore(root);
         Check(await reopened.LoadDraftAsync(persona) == null && (await reopened.ListAsync()).Length == 1,
@@ -77,8 +217,9 @@ internal static class TodoTests
     {
         var file = Path.Combine(root, "todos.json");
         var store = new TodoStore(root);
-        var tools = new AgentTools();
+        var tools = new AgentTools(() => "test-persona", () => 0);
         TodoTool.Register(tools, store);
+        TodayTaskQuery.Register(tools, () => { throw new InvalidOperationException("Unexpected read."); });
         var tomorrow = new DateTime(2026, 12, 4);
         string date = tomorrow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var original = TodoTool.Preview("复习 WPF", tomorrow);
@@ -91,52 +232,55 @@ internal static class TodoTests
             TodoTool.TryReadIntent("把这件事加入明日待办", out title) && title == "" &&
             !TodoTool.TryReadIntent("不要把复习加入明日待办", out title), "explicit commands only");
         Check(!File.Exists(file) && (await store.ListAsync()).Length == 0, "preview and empty list do not create storage");
-        Check((await tools.ExecuteWriteAsync(session.RequestId, original, null)).Status == ToolStatus.Denied &&
-            tools.Execute(original, TodoTool.Name, ToolAccess.ReadOnly).Status == ToolStatus.Denied &&
-            tools.Execute(original, TodoTool.Name, ToolAccess.Write).Status == ToolStatus.Denied, "write cannot bypass approval through either entry");
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), original, null)).Status == ToolStatus.Denied &&
+            (await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.TodayTasks), original)).Status == ToolStatus.Denied &&
+            (await tools.ExecuteAsync(null, original)).Status == ToolStatus.Denied, "write cannot bypass approval through either entry");
         var unknown = new AgentToolCall("unknown", new Dictionary<string, object>());
         var bad = new AgentToolCall(TodoTool.Name, new Dictionary<string, object> { { "title", "Test" }, { "date", "2026-02-30" } });
-        Check((await tools.ExecuteWriteAsync(session.RequestId, unknown, null)).Status == ToolStatus.UnknownTool &&
-            (await tools.ExecuteWriteAsync(session.RequestId, bad, null)).Status == ToolStatus.InvalidArguments, "unknown tools and illegal dates rejected");
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), unknown, null)).Status == ToolStatus.UnknownTool &&
+            (await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), bad, null)).Status == ToolStatus.InvalidArguments, "unknown tools and illegal dates rejected");
 
         var stale = session.Confirm();
         session.Update(edited);
-        Check((await tools.ExecuteWriteAsync(session.RequestId, original, stale)).Status == ToolStatus.Denied, "editing invalidates previous confirmation");
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), original, stale)).Status == ToolStatus.Denied, "editing invalidates previous confirmation");
         var cancel = session.Confirm();
         session.Update(null);
-        Check((await tools.ExecuteWriteAsync(session.RequestId, edited, cancel)).Status == ToolStatus.Denied && !File.Exists(file),
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), edited, cancel)).Status == ToolStatus.Denied && !File.Exists(file),
             "cancelling or closing invalidates confirmation without writing");
 
         session.Update(edited);
         var grant = session.Confirm();
-        Check((await tools.ExecuteWriteAsync(Guid.NewGuid(), edited, grant)).Status == ToolStatus.Denied, "approval bound to request ID");
-        Check((await tools.ExecuteWriteAsync(session.RequestId, original, grant)).Status == ToolStatus.Denied, "approval bound to title");
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, Guid.NewGuid()), edited, grant)).Status == ToolStatus.Denied, "approval bound to request ID");
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), original, grant)).Status == ToolStatus.Denied, "approval bound to title");
         var afterMidnight = TodoTool.Preview("复习 C#", tomorrow.AddDays(1));
-        Check((await tools.ExecuteWriteAsync(session.RequestId, afterMidnight, grant)).Status == ToolStatus.Denied, "approval bound to fixed date");
-        var first = tools.ExecuteWriteAsync(session.RequestId, edited, grant);
-        var doubleClick = tools.ExecuteWriteAsync(session.RequestId, edited, grant);
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), afterMidnight, grant)).Status == ToolStatus.Denied, "approval bound to fixed date");
+        var first = tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), edited, grant);
+        var doubleClick = tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), edited, grant);
         Check((await first).Status == ToolStatus.Success && (await doubleClick).Status == ToolStatus.Denied, "approval is single-use");
         var retry = session.Confirm();
-        Check((await tools.ExecuteWriteAsync(session.RequestId, edited, retry)).Status == ToolStatus.Success, "same request can be retried idempotently");
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), edited, retry)).Status == ToolStatus.Success, "same request can be retried idempotently");
         var other = new TodoStore(root);
         var items = await other.ListAsync();
         Check(items.Length == 1 && items[0].RequestId == session.RequestId && items[0].Title == "复习 C#" && items[0].Date == date,
             "restart keeps one row and the originally confirmed actual date");
-        Check((await other.CreateAsync(session.RequestId, "different", date)).Status == ToolStatus.Failed, "same request ID refuses different content");
+        var conflicting = TodoTool.Preview("different", tomorrow);
+        session.Update(conflicting);
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, session.RequestId), conflicting,
+            session.Confirm())).Status == ToolStatus.Failed, "same request ID refuses different content");
 
         var companion = Path.Combine(root, "companion.json");
         File.WriteAllText(companion, "{\"Tasks\":[]}");
         Check((await other.ListAsync()).Length == 1, "regenerating companion tasks does not trip todo storage");
         var second = new ToolApproval();
         second.Update(original);
-        Check((await tools.ExecuteWriteAsync(second.RequestId, original, second.Confirm())).Status == ToolStatus.Success &&
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, second.RequestId), original, second.Confirm())).Status == ToolStatus.Success &&
             (await other.ListAsync()).Length == 2, "new request can atomically replace the existing list");
         string saved = File.ReadAllText(file);
         using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             var blocked = new ToolApproval();
             blocked.Update(original);
-            Check((await tools.ExecuteWriteAsync(blocked.RequestId, original, blocked.Confirm())).Status == ToolStatus.Failed,
+            Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, blocked.RequestId), original, blocked.Confirm())).Status == ToolStatus.Failed,
                 "failure to commit the replacement is reported");
         }
         Check(File.ReadAllText(file) == saved && !File.Exists(file + ".pending"), "failed replacement preserves committed list");
@@ -144,11 +288,11 @@ internal static class TodoTests
         File.WriteAllText(file, "invalid data");
         var failed = new ToolApproval();
         failed.Update(original);
-        Check((await tools.ExecuteWriteAsync(failed.RequestId, original, failed.Confirm())).Status == ToolStatus.Failed &&
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, failed.RequestId), original, failed.Confirm())).Status == ToolStatus.Failed &&
             File.ReadAllText(file) == "invalid data", "read failure preserves file and does not report success");
         File.Delete(file);
         Directory.CreateDirectory(file);
-        Check((await tools.ExecuteWriteAsync(failed.RequestId, original, failed.Confirm())).Status == ToolStatus.Failed,
+        Check((await tools.ExecuteAsync(tools.BeginRequest(ToolIntent.CreateTodo, false, failed.RequestId), original, failed.Confirm())).Status == ToolStatus.Failed,
             "filesystem failure does not report success");
     }
 }

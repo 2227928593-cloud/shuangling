@@ -28,7 +28,7 @@ internal static class PersonalityTests
             FocusCooldownPersistence(root);
             FocusPreference(root);
             Emotion();
-            TodayTasks();
+            TodayTasks().GetAwaiter().GetResult();
             Model().GetAwaiter().GetResult();
             ToolModel().GetAwaiter().GetResult();
             Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion, persisted cooldown and isolated preferences; mood expiry; HTTP request and structured model responses; read-only tools and timeouts");
@@ -254,27 +254,27 @@ internal static class PersonalityTests
         Check(invalid, "malformed output accepted");
     }
 
-    private static void TodayTasks()
+    private static async Task TodayTasks()
     {
-        var tools = new AgentTools();
+        var tools = new AgentTools(() => "test-persona", () => 0);
         var done = new DayTask { Text = "completed-local", Done = true };
         var remaining = new DayTask { Text = "pending-local" };
         var tasks = new[] { done, remaining };
         string savedDay = Epoch.ToString("yyyy-MM-dd");
         int reads = 0;
         TodayTaskQuery.Register(tools, delegate { reads++; return TodayTaskQuery.Read(Epoch, savedDay, tasks); });
-        string name = TodayTaskQuery.ToolName;
+        var request = tools.BeginRequest(ToolIntent.TodayTasks);
         var offline = TodayTaskQuery.LocalCall();
         Check(TodayTaskQuery.Matches("今天还有哪些学习任务没完成？") &&
             TodayTaskQuery.Matches("帮我看看今天有哪些没完成的任务") &&
             !TodayTaskQuery.Matches("明天有哪些任务没完成") &&
             !TodayTaskQuery.Matches("不要查询今天还有哪些任务没完成"), "only explicit local query intent");
-        Check(tools.Execute(offline, null, ToolAccess.ReadOnly).Status == ToolStatus.Denied, "no tool permission for unsolicited interactions");
-        Check(tools.Execute(offline, "other_permission", ToolAccess.ReadOnly).Status == ToolStatus.Denied, "local authorization is bound to one tool");
+        Check((await tools.ExecuteAsync(null, offline)).Status == ToolStatus.Denied, "no tool permission for unsolicited interactions");
+        Check((await tools.ExecuteAsync(new AgentTools(() => "test-persona", () => 0).BeginRequest(ToolIntent.TodayTasks), offline)).Status == ToolStatus.Denied, "local authorization is bound to one tool");
         var unknown = AgentToolCall.Parse("{\"name\":\"unregistered\",\"arguments\":{}}");
-        Check(tools.Execute(unknown, name, ToolAccess.ReadOnly).Status == ToolStatus.UnknownTool, "unregistered tool rejected");
+        Check((await tools.ExecuteAsync(request, unknown)).Status == ToolStatus.UnknownTool, "unregistered tool rejected");
         var extra = AgentToolCall.Parse("{\"name\":\"get_today_tasks\",\"arguments\":{\"date\":\"yesterday\"}}");
-        Check(tools.Execute(extra, name, ToolAccess.ReadOnly).Status == ToolStatus.InvalidArguments && reads == 0,
+        Check((await tools.ExecuteAsync(request, extra)).Status == ToolStatus.InvalidArguments && reads == 0,
             "invalid arguments rejected before invoking reader");
         foreach (string invalid in new[] { "not JSON", "{\"name\":\"get_today_tasks\",\"arguments\":[]}",
             "{\"name\":\"get_today_tasks\",\"arguments\":null}", "{name:\"get_today_tasks\",arguments:{}}",
@@ -286,14 +286,14 @@ internal static class PersonalityTests
             Check(rejected, "malformed or unexpected tool response rejected: " + invalid);
         }
 
-        var result = tools.Execute(offline, name, ToolAccess.ReadOnly);
+        var result = await tools.ExecuteAsync(request, offline);
         Check(result.Status == ToolStatus.Success && result.Text.Contains(remaining.Text) && !result.Text.Contains(done.Text),
             "offline query shows only unchecked tasks");
         Check(done.Done && !remaining.Done && tasks.Length == 2 && reads == 1, "query preserves source data");
         remaining.Done = true;
-        Check(tools.Execute(offline, name, ToolAccess.ReadOnly).Text.Contains("已全部完成"), "all checked tasks");
+        Check((await tools.ExecuteAsync(request, offline)).Text.Contains("已全部完成"), "all checked tasks");
         savedDay = Epoch.AddDays(-1).ToString("yyyy-MM-dd");
-        Check(tools.Execute(offline, name, ToolAccess.ReadOnly).Text.Contains("还没有"), "old task list is not today's data");
+        Check((await tools.ExecuteAsync(request, offline)).Text.Contains("还没有"), "old task list is not today's data");
         Check(TodayTaskQuery.Read(Epoch, Epoch.ToString("yyyy-MM-dd"), new DayTask[0]).Text.Contains("还没有"),
             "empty today list has no task data");
     }
@@ -306,29 +306,94 @@ internal static class PersonalityTests
         data.Memory["preset-cute"] = new PersonaMemory { AskToRecordNextStep = true };
         data.Memory["preset-cute"].AddNote("PRIVATE_NOTE");
         data.Memory["preset-cute"].AddTurn("user", @"C:\PRIVATE_PATH\clip.txt", Epoch);
-        var proposed = await model.ProposeTodayTasksToolAsync(data, CancellationToken.None);
-        Check(proposed.Name == TodayTaskQuery.ToolName && proposed.Arguments.Count == 0, "model proposes a separate tool call");
-        var request = new JavaScriptSerializer().Deserialize<PersonalityTests.ToolModelRequest>(handler.Body);
+        int reads = 0, writes = 0, personalityVersion = 0;
+        var tools = new AgentTools(() => "test-persona", () => personalityVersion);
+        TodayTaskQuery.Register(tools, () => {
+            reads++;
+            return new ToolResult(ToolStatus.Success, "PRIVATE_TODO_RESULT");
+        });
+        tools.RegisterWrite(new ToolMetadata(TodoTool.Name, "预览明日待办。", ToolAccess.Write, false), args => true,
+            (id, args, begin) => {
+                writes++;
+                return Task.FromResult(new ToolResult(ToolStatus.Success, "PRIVATE_TODO_RESULT"));
+            });
+        bool duplicate = false;
+        try { TodayTaskQuery.Register(tools, () => null); }
+        catch (ArgumentException) { duplicate = true; }
+        Check(duplicate, "duplicate tool registration rejected");
+
+        var query = tools.BeginRequest(ToolIntent.TodayTasks, true);
+        var todo = tools.BeginRequest(ToolIntent.CreateTodo, true);
+        Check(query.Catalog.Count == 1 && query.Catalog[0].Name == TodayTaskQuery.ToolName &&
+            query.Catalog[0].Access == ToolAccess.ReadOnly && !query.Catalog[0].CanReturnResultToModel &&
+            todo.Catalog.Count == 1 && todo.Catalog[0].Name == TodoTool.Name &&
+            todo.Catalog[0].Access == ToolAccess.Write && !todo.Catalog[0].CanReturnResultToModel,
+            "registry projects only tools allowed by each intent");
+        var proposed = await model.ProposeToolAsync(data, query, CancellationToken.None);
+        string queryBody = handler.Body;
+        var request = new JavaScriptSerializer().Deserialize<ToolModelRequest>(queryBody);
         Check(request.messages.Length == 2 && request.messages[0].role == "system" &&
             request.messages[1].role == "user" && request.messages[1].content == TodayTaskQuery.UserQuestion &&
-            handler.Body.Contains(TodayTaskQuery.ToolName) && !handler.Body.Contains("PRIVATE") && !handler.Body.Contains("AskToRecordNextStep"),
-            "tool request contains only the tool schema and canonical query");
+            queryBody.Contains(TodayTaskQuery.ToolName) && !queryBody.Contains(TodoTool.Name) &&
+            !queryBody.Contains("PRIVATE") && !queryBody.Contains("AskToRecordNextStep"), "query request uses its catalog and fixed intent");
+        int requestsBeforeExecution = handler.Calls;
+        Check(tools.ValidateProposal(query, proposed) == null &&
+            (await tools.ExecuteAsync(query, proposed)).Status == ToolStatus.Success &&
+            handler.Calls == requestsBeforeExecution, "approved read result is not sent to the model");
+
+        data.Active = "preset-energy";
+        data.Memory["preset-cute"].AddNote("PRIVATE_CLIPBOARD_DIARY");
+        await model.ProposeToolAsync(data, query, CancellationToken.None);
+        Check(handler.Body == queryBody, "local data changes do not affect the proposal body");
+
         handler.Output = "{\"name\":\"create_todo\",\"arguments\":{}}";
-        var todoProposal = await model.ProposeTodoToolAsync(data, CancellationToken.None);
-        request = new JavaScriptSerializer().Deserialize<PersonalityTests.ToolModelRequest>(handler.Body);
-        Check(todoProposal.Name == TodoTool.Name && todoProposal.Arguments.Count == 0 && request.messages.Length == 2 &&
-            request.messages[1].content == "添加一条明日待办" && !handler.Body.Contains("PRIVATE") &&
-            !handler.Body.Contains("AskToRecordNextStep"), "model todo suggestion contains no private title or approval data");
+        var crossIntent = tools.BeginRequest(ToolIntent.TodayTasks, true);
+        var crossTool = await model.ProposeToolAsync(data, crossIntent, CancellationToken.None);
+        Check(tools.ValidateProposal(crossIntent, crossTool).Status == ToolStatus.Denied &&
+            (await tools.ExecuteAsync(crossIntent, crossTool)).Status == ToolStatus.Denied &&
+            (await tools.ExecuteAsync(crossIntent, TodayTaskQuery.LocalCall())).Status == ToolStatus.Denied &&
+            reads == 1 && writes == 0, "registered tool outside the sent intent is rejected and neither handler runs");
+
+        var todoProposal = await model.ProposeToolAsync(data, todo, CancellationToken.None);
+        request = new JavaScriptSerializer().Deserialize<ToolModelRequest>(handler.Body);
+        Check(todoProposal.Name == TodoTool.Name && todoProposal.Arguments.Count == 0 &&
+            request.messages.Length == 2 && request.messages[1].content == "添加一条明日待办" &&
+            !handler.Body.Contains(TodayTaskQuery.ToolName) && !handler.Body.Contains("PRIVATE") &&
+            !handler.Body.Contains("AskToRecordNextStep"), "model todo proposal uses no local title or approval data");
+        Check(tools.ValidateProposal(todo, todoProposal) == null &&
+            (await tools.ExecuteAsync(todo, TodoTool.Preview("local only", Epoch))).Status == ToolStatus.Denied &&
+            writes == 0, "proposal alone never authorizes a write");
+
+        var taintedRequest = tools.BeginRequest(ToolIntent.CreateTodo, true);
+        handler.Output = "{\"name\":\"create_todo\",\"arguments\":{\"title\":\"model supplied\"}}";
+        var tainted = await model.ProposeToolAsync(data, taintedRequest, CancellationToken.None);
+        var localCall = TodoTool.Preview("local only", Epoch);
+        var approval = new ToolApproval(taintedRequest.RequestId);
+        approval.Update(localCall);
+        Check(tools.ValidateProposal(taintedRequest, tainted).Status == ToolStatus.InvalidArguments &&
+            (await tools.ExecuteAsync(taintedRequest, localCall, approval.Confirm())).Status == ToolStatus.Denied &&
+            writes == 0, "parameters in an otherwise allowed proposal cannot be dropped and then executed");
+
+        handler.Output = "{\"name\":\"get_today_tasks\",\"arguments\":{}}";
+        var stale = tools.BeginRequest(ToolIntent.TodayTasks, true);
+        var response = await model.ProposeToolAsync(data, stale, CancellationToken.None);
+        tools.ChangePersonaVersion(() => personalityVersion++);
+        Check(tools.ValidateProposal(stale, response).Status == ToolStatus.Denied && reads == 1,
+            "model response cannot rebind to the new personality version");
+        Check(tools.SetEnabled(TodayTaskQuery.ToolName, false) &&
+            tools.BeginRequest(ToolIntent.TodayTasks, true).Catalog.Count == 0, "disabled tool is omitted from catalog");
+        tools.SetEnabled(TodayTaskQuery.ToolName, true);
+
         handler.Output = "{ malformed }";
         bool invalid = false;
-        try { await model.ProposeTodayTasksToolAsync(data, CancellationToken.None); }
+        try { await model.ProposeToolAsync(data, tools.BeginRequest(ToolIntent.TodayTasks, true), CancellationToken.None); }
         catch (FormatException) { invalid = true; }
         Check(invalid, "malformed model tool proposal fails without data");
         handler.BlockUntilCancelled = true;
         bool timedOut = false;
         using (var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(30)))
         {
-            try { await model.ProposeTodayTasksToolAsync(data, deadline.Token); }
+            try { await model.ProposeToolAsync(data, tools.BeginRequest(ToolIntent.TodayTasks, true), deadline.Token); }
             catch (OperationCanceledException) { timedOut = true; }
         }
         Check(timedOut, "model tool proposal honors query deadline");
@@ -344,8 +409,10 @@ internal static class PersonalityTests
     {
         public string Output, Body;
         public bool BlockUntilCancelled;
+        public int Calls;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Calls++;
             if (BlockUntilCancelled) await Task.Delay(Timeout.Infinite, cancellationToken);
             Body = await request.Content.ReadAsStringAsync();
             string body = new JavaScriptSerializer().Serialize(new { choices = new[] { new { message = new { content = Output } } } });

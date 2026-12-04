@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Runtime.Serialization.Json;
 using System.Text;
@@ -59,68 +60,253 @@ internal sealed class ToolResult
     }
 }
 
+internal enum ToolIntent { TodayTasks, CreateTodo }
+
+internal sealed class ToolMetadata
+{
+    public readonly string Name;
+    public readonly string Description;
+    public readonly ToolAccess Access;
+    public readonly bool CanReturnResultToModel;
+
+    public ToolMetadata(string name, string description, ToolAccess access, bool canReturnResultToModel)
+    {
+        Name = name;
+        Description = description;
+        Access = access;
+        CanReturnResultToModel = canReturnResultToModel;
+    }
+}
+
 internal sealed class AgentTools
 {
     private sealed class Registration
     {
-        public ToolAccess Access;
+        public ToolMetadata Metadata;
         public Func<IDictionary<string, object>, bool> Validate;
-        public Func<IDictionary<string, object>, ToolResult> Execute;
-        public Func<Guid, IDictionary<string, object>, Task<ToolResult>> WriteAsync;
+        public Func<Guid, IDictionary<string, object>, Func<bool>, Task<ToolResult>> RunAsync;
+        public bool Enabled = true;
+        public int EnableVersion;
     }
 
+    public sealed class Request
+    {
+        internal readonly AgentTools Owner;
+        internal readonly int PersonaVersion, EnableVersion;
+        internal readonly string ToolName, PersonaId;
+        internal readonly bool RequiresProposal;
+        internal bool ProposalAccepted;
+        public readonly Guid RequestId;
+        public readonly string IntentText;
+        public readonly ReadOnlyCollection<ToolMetadata> Catalog;
+
+        internal Request(AgentTools owner, Guid requestId, string toolName, string intentText,
+            string personaId, int personaVersion, int enableVersion, bool requiresProposal, ToolMetadata[] catalog)
+        {
+            Owner = owner;
+            RequestId = requestId;
+            ToolName = toolName;
+            IntentText = intentText;
+            PersonaId = personaId;
+            PersonaVersion = personaVersion;
+            EnableVersion = enableVersion;
+            RequiresProposal = requiresProposal;
+            Catalog = Array.AsReadOnly(catalog);
+        }
+    }
+
+    private readonly object gate = new object();
     private readonly Dictionary<string, Registration> tools = new Dictionary<string, Registration>(StringComparer.Ordinal);
+    private readonly Func<string> personaId;
+    private readonly Func<int> personaVersion;
+    private readonly AgentAudit audit;
 
-    public void Register(string name, ToolAccess access, Func<IDictionary<string, object>, bool> validate,
-        Func<IDictionary<string, object>, ToolResult> execute)
+    public AgentTools(Func<string> personaId, Func<int> personaVersion, AgentAudit audit = null)
     {
-        if (access != ToolAccess.ReadOnly) throw new ArgumentException("Use RegisterWrite for write tools.", "access");
-        tools.Add(name, new Registration { Access = access, Validate = validate, Execute = execute });
+        this.personaId = personaId;
+        this.personaVersion = personaVersion;
+        this.audit = audit;
     }
 
-    public void RegisterWrite(string name, Func<IDictionary<string, object>, bool> validate,
-        Func<Guid, IDictionary<string, object>, Task<ToolResult>> execute)
+    public void RegisterRead(ToolMetadata metadata, Func<IDictionary<string, object>, bool> validate,
+        Func<IDictionary<string, object>, ToolResult> read)
     {
-        tools.Add(name, new Registration { Access = ToolAccess.Write, Validate = validate, WriteAsync = execute });
+        if (metadata.Access != ToolAccess.ReadOnly) throw new ArgumentException("Read-only metadata required.");
+        Register(metadata, validate, (id, args, begin) => Task.FromResult(begin() ? read(args) : Denied()));
     }
 
-    public ToolResult Execute(AgentToolCall call, string authorizedTool, ToolAccess allowedAccess)
+    public void RegisterWrite(ToolMetadata metadata, Func<IDictionary<string, object>, bool> validate,
+        Func<Guid, IDictionary<string, object>, Func<bool>, Task<ToolResult>> write)
     {
-        if (String.IsNullOrEmpty(authorizedTool) || allowedAccess != ToolAccess.ReadOnly)
-            return Denied();
+        if (metadata.Access != ToolAccess.Write) throw new ArgumentException("Write metadata required.");
+        Register(metadata, validate, write);
+    }
+
+    private void Register(ToolMetadata metadata, Func<IDictionary<string, object>, bool> validate,
+        Func<Guid, IDictionary<string, object>, Func<bool>, Task<ToolResult>> run)
+    {
+        if (!Regex.IsMatch(metadata.Name, @"\A[a-z][a-z0-9_]{0,49}\z"))
+            throw new ArgumentException("Invalid tool name.");
+        lock (gate) tools.Add(metadata.Name, new Registration { Metadata = metadata, Validate = validate, RunAsync = run });
+    }
+
+    public Request BeginRequest(ToolIntent intent, bool requiresProposal = false, Guid? requestId = null)
+    {
+        string name, text;
+        switch (intent)
+        {
+            case ToolIntent.TodayTasks:
+                name = TodayTaskQuery.ToolName;
+                text = TodayTaskQuery.UserQuestion;
+                break;
+            case ToolIntent.CreateTodo:
+                name = TodoTool.Name;
+                text = "添加一条明日待办";
+                break;
+            default: throw new ArgumentOutOfRangeException("intent");
+        }
+
+        lock (gate)
+        {
+            Registration tool;
+            tools.TryGetValue(name, out tool);
+            var catalog = tool != null && tool.Enabled ? new[] { tool.Metadata } : new ToolMetadata[0];
+            return new Request(this, requestId ?? Guid.NewGuid(), name, text, personaId(), personaVersion(),
+                tool == null ? -1 : tool.EnableVersion, requiresProposal, catalog);
+        }
+    }
+
+    public void ChangePersonaVersion(Action update)
+    {
+        lock (gate) update();
+    }
+
+    public bool SetEnabled(string name, bool enabled)
+    {
+        lock (gate)
+        {
+            Registration tool;
+            if (!tools.TryGetValue(name, out tool)) return false;
+            if (tool.Enabled != enabled)
+            {
+                tool.Enabled = enabled;
+                tool.EnableVersion++;
+            }
+            return true;
+        }
+    }
+
+    public ToolResult ValidateProposal(Request request, AgentToolCall proposal)
+    {
+        lock (gate)
+        {
+            Registration tool;
+            var error = CheckTool(request, proposal, out tool);
+            if (request != null && request.Owner == this) request.ProposalAccepted = false;
+            if (error == null && (proposal.Arguments == null || proposal.Arguments.Count != 0))
+                error = InvalidArguments();
+            if (error != null) return Reject(request, tool, error);
+            request.ProposalAccepted = true;
+            return null;
+        }
+    }
+
+    public async Task<ToolResult> ExecuteAsync(Request request, AgentToolCall call, ToolApproval.Grant grant = null)
+    {
         Registration tool;
-        var error = Validate(call, allowedAccess, out tool);
-        if (error != null) return error;
-        if (call.Name != authorizedTool) return Denied();
-        return tool.Execute(call.Arguments);
+        AgentToolCall approved;
+        lock (gate)
+        {
+            var error = CheckTool(request, call, out tool);
+            if (error == null && request.RequiresProposal && !request.ProposalAccepted) error = Denied();
+            if (error != null) return Reject(request, tool, error);
+            if (call.Arguments == null || !tool.Validate(call.Arguments)) return Reject(request, tool, InvalidArguments());
+            approved = tool.Metadata.Access == ToolAccess.ReadOnly ? call :
+                grant == null ? null : grant.Match(request.RequestId, call);
+            if (approved == null) return Reject(request, tool, Denied());
+            if (!tool.Validate(approved.Arguments)) return Reject(request, tool, InvalidArguments());
+        }
+
+        bool began = false;
+        Func<bool> tryBegin = delegate {
+            lock (gate)
+            {
+                if (began || !IsCurrent(request, tool) || (request.RequiresProposal && !request.ProposalAccepted) ||
+                    (tool.Metadata.Access == ToolAccess.Write && !grant.Consume())) return false;
+                began = true;
+                return true;
+            }
+        };
+
+        ToolResult result;
+        AgentAuditOutcome outcome;
+        try
+        {
+            result = await tool.RunAsync(request.RequestId, approved.Arguments, tryBegin).ConfigureAwait(false);
+            outcome = result.Status == ToolStatus.Success ? AgentAuditOutcome.Success : AgentAuditOutcome.Failed;
+        }
+        catch (OperationCanceledException)
+        {
+            result = began ? new ToolResult(ToolStatus.Failed, "工具执行中断，结果未知。") : Denied();
+            outcome = began ? AgentAuditOutcome.InterruptedUnknown : AgentAuditOutcome.Failed;
+        }
+        catch (Exception)
+        {
+            result = new ToolResult(ToolStatus.Failed, "工具执行失败。");
+            outcome = AgentAuditOutcome.Failed;
+        }
+
+        if (audit != null)
+            audit.Record(tool.Metadata, request.RequestId, began
+                ? (tool.Metadata.Access == ToolAccess.ReadOnly ? AgentAuditDecision.LocalIntent : AgentAuditDecision.Confirmed)
+                : AgentAuditDecision.Denied, outcome);
+        return result;
     }
 
-    public Task<ToolResult> ExecuteWriteAsync(Guid requestId, AgentToolCall call, ToolApproval.Grant grant)
+    public ToolResult Reject(Request request)
     {
-        Registration tool;
-        var error = Validate(call, ToolAccess.Write, out tool);
-        if (error != null) return Task.FromResult(error);
-        var approved = grant == null ? null : grant.Consume(requestId, call);
-        if (approved == null) return Task.FromResult(Denied());
-        return tool.WriteAsync(requestId, approved.Arguments);
+        lock (gate)
+        {
+            Registration tool = null;
+            if (request != null && request.Owner == this) tools.TryGetValue(request.ToolName, out tool);
+            return Reject(request, tool, Denied());
+        }
     }
 
-    private ToolResult Validate(AgentToolCall call, ToolAccess access, out Registration tool)
+    private ToolResult CheckTool(Request request, AgentToolCall call, out Registration tool)
     {
         tool = null;
+        if (request == null || request.Owner != this) return Denied();
         if (call == null || String.IsNullOrEmpty(call.Name) || !tools.TryGetValue(call.Name, out tool))
             return new ToolResult(ToolStatus.UnknownTool, "请求了未注册的工具，操作没有执行。");
-        if (tool.Access != access) return Denied();
-        if (call.Arguments == null || !tool.Validate(call.Arguments))
-            return new ToolResult(ToolStatus.InvalidArguments, "工具参数无效，操作没有执行。");
+        if (call.Name != request.ToolName || !IsCurrent(request, tool)) return Denied();
         return null;
     }
 
-    private static ToolResult Denied()
+    private bool IsCurrent(Request request, Registration tool)
+    {
+        return request.PersonaId == personaId() && request.PersonaVersion == personaVersion() && tool.Enabled &&
+            request.EnableVersion == tool.EnableVersion && request.Catalog.Contains(tool.Metadata);
+    }
+
+    private ToolResult Reject(Request request, Registration tool, ToolResult result)
+    {
+        if (audit != null && request != null && request.Owner == this)
+            audit.Record(tool == null ? null : tool.Metadata, request.RequestId, AgentAuditDecision.Denied, AgentAuditOutcome.Failed);
+        return result;
+    }
+
+    internal static ToolResult Denied()
     {
         return new ToolResult(ToolStatus.Denied, "这次互动没有该工具的执行授权。");
     }
+
+    private static ToolResult InvalidArguments()
+    {
+        return new ToolResult(ToolStatus.InvalidArguments, "工具参数无效，操作没有执行。");
+    }
 }
+
 
 internal static class TodayTaskQuery
 {
@@ -137,7 +323,8 @@ internal static class TodayTaskQuery
 
     public static void Register(AgentTools tools, Func<ToolResult> read)
     {
-        tools.Register(ToolName, ToolAccess.ReadOnly, arguments => arguments.Count == 0, arguments => read());
+        tools.RegisterRead(new ToolMetadata(ToolName, "读取今天尚未完成的学习任务。", ToolAccess.ReadOnly, false),
+            arguments => arguments.Count == 0, arguments => read());
     }
 
     public static AgentToolCall LocalCall()

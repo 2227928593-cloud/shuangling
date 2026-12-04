@@ -98,13 +98,15 @@ internal sealed class TodoStore
         }
     }
 
-    public Task<ToolResult> CreateAsync(Guid requestId, string title, string date)
+    public Task<ToolResult> CreateAsync(Guid requestId, IDictionary<string, object> approved, Func<bool> tryBegin)
     {
         return Task.Run(delegate {
             lock (gate)
             {
                 try
                 {
+                    if (!tryBegin()) return AgentTools.Denied();
+                    string title = (string)approved["title"], date = (string)approved["date"];
                     var items = Read();
                     var existing = items.FirstOrDefault(item => item.RequestId == requestId);
                     if (existing != null)
@@ -183,7 +185,8 @@ internal static class TodoTool
 
     public static void Register(AgentTools tools, TodoStore store)
     {
-        tools.RegisterWrite(Name, ValidArguments, (id, args) => store.CreateAsync(id, (string)args["title"], (string)args["date"]));
+        tools.RegisterWrite(new ToolMetadata(Name, "预览并确认一条明日待办。", ToolAccess.Write, false),
+            ValidArguments, store.CreateAsync);
     }
 
     public static bool ValidTitle(string title)

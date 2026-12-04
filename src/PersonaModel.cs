@@ -73,22 +73,17 @@ internal sealed class PersonaModel
         return reply;
     }
 
-    public async Task<AgentToolCall> ProposeTodayTasksToolAsync(PersonalityData settings, CancellationToken cancellation)
+    public async Task<AgentToolCall> ProposeToolAsync(PersonalityData settings, AgentTools.Request request, CancellationToken cancellation)
     {
+        var directory = request.Catalog.Select(tool => new {
+            name = tool.Name, description = tool.Description,
+            access = tool.Access == ToolAccess.ReadOnly ? "read_only" : "write",
+            canReturnResultToModel = tool.CanReturnResultToModel
+        }).ToArray();
         var messages = new[] {
-            new Message("system", "根据明确的查询意图提出一次本地只读工具请求。只返回 JSON 对象 " +
-                "{\"name\":\"" + TodayTaskQuery.ToolName + "\",\"arguments\":{}}。该工具不接受参数。"),
-            new Message("user", TodayTaskQuery.UserQuestion)
-        };
-        return AgentToolCall.Parse(await CompleteAsync(settings, messages, cancellation));
-    }
-
-    public async Task<AgentToolCall> ProposeTodoToolAsync(PersonalityData settings, CancellationToken cancellation)
-    {
-        var messages = new[] {
-            new Message("system", "提出一个待本地预览的工具建议。只返回 JSON 对象 " +
-                "{\"name\":\"" + TodoTool.Name + "\",\"arguments\":{}}。事项、日期和授权由本地程序处理。"),
-            new Message("user", "添加一条明日待办")
+            new Message("system", "根据固定意图从目录提出一次工具请求。只返回一个 JSON 对象，含 name 和空对象 arguments。工具目录："
+                + new JavaScriptSerializer().Serialize(directory)),
+            new Message("user", request.IntentText)
         };
         return AgentToolCall.Parse(await CompleteAsync(settings, messages, cancellation));
     }

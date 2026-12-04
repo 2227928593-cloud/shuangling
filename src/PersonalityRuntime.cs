@@ -12,7 +12,7 @@ internal sealed partial class ShuanglingDesktop
     private PersonalityStore identities;
     private readonly ProactivePolicy proactivePolicy = new ProactivePolicy();
     private readonly PersonaModel personaModel = new PersonaModel();
-    private readonly AgentTools agentTools = new AgentTools();
+    private AgentTools agentTools;
     private readonly PetEmotion socialEmotion = new PetEmotion();
     private CancellationTokenSource socialRequest;
     private Task cooldownSave;
@@ -24,7 +24,9 @@ internal sealed partial class ShuanglingDesktop
 
     private void InitializePersonality(ContextMenu menu)
     {
-        identities = new PersonalityStore(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
+        string directory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        identities = new PersonalityStore(directory);
+        agentTools = new AgentTools(() => identities.Data.Active, () => personalityVersion, new AgentAudit(directory));
         TodayTaskQuery.Register(agentTools, ReadTodayTasks);
         TodoTool.Register(agentTools, todos);
         Application.Current.Exit += delegate {
@@ -46,7 +48,7 @@ internal sealed partial class ShuanglingDesktop
 
     private void ChangePersonality()
     {
-        personalityVersion++;
+        agentTools.ChangePersonaVersion(() => personalityVersion++);
         if (socialRequest != null) socialRequest.Cancel();
         socialEmotion.Set("calm", DateTime.UtcNow);
         ResetProactive();
@@ -130,26 +132,42 @@ internal sealed partial class ShuanglingDesktop
         socialRequest = request;
         var window = personalityWindow;
         int revision = personalityVersion;
+        bool useModel = PersonaModel.Configured(identities.Data);
+        var operation = agentTools.BeginRequest(ToolIntent.TodayTasks, useModel);
         ShowTaskResult("正在查询今日学习任务…");
         try
         {
-            var call = PersonaModel.Configured(identities.Data)
-                ? await personaModel.ProposeTodayTasksToolAsync(identities.Data, request.Token)
+            if (operation.Catalog.Count == 0)
+            {
+                ShowTaskResult(agentTools.Reject(operation).Text);
+                return;
+            }
+            var call = useModel
+                ? await personaModel.ProposeToolAsync(identities.Data, operation, request.Token)
                 : TodayTaskQuery.LocalCall();
             request.Token.ThrowIfCancellationRequested();
-            if (window != personalityWindow || revision != personalityVersion) return;
-            ShowTaskResult(agentTools.Execute(call, TodayTaskQuery.ToolName, ToolAccess.ReadOnly).Text);
+            if (window != personalityWindow || revision != personalityVersion)
+            {
+                agentTools.Reject(operation);
+                return;
+            }
+            var error = useModel ? agentTools.ValidateProposal(operation, call) : null;
+            var result = error ?? await agentTools.ExecuteAsync(operation, call);
+            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult(result.Text);
         }
         catch (OperationCanceledException)
         {
+            agentTools.Reject(operation);
             if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("任务查询超时，请重试。");
         }
         catch (FormatException)
         {
+            agentTools.Reject(operation);
             if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("模型返回的工具请求格式无效，查询没有执行。");
         }
         catch (Exception)
         {
+            agentTools.Reject(operation);
             if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("暂时无法查询学习任务，请检查模型配置或稍后重试。");
         }
         finally { socialRequest = null; request.Dispose(); }

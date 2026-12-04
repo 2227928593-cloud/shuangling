@@ -11,3 +11,5 @@ personality.json
 personality.json.pending
 personality.log
 personality.log.old
+agent-audit.log
+agent-audit.log.1
