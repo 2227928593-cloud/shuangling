@@ -36,14 +36,22 @@ internal static class TodoTests
 
     private static async Task Recovery(string root)
     {
+        const string persona = "preset-cute", otherPersona = "preset-energy";
+        string legacy = Path.Combine(root, "todo-draft.json");
+        File.WriteAllText(legacy, "legacy unbound draft");
         var original = new TodoStore(root);
+        Check(await original.LoadDraftAsync(persona) == null && File.ReadAllText(legacy) == "legacy unbound draft",
+            "unowned legacy draft is preserved without assigning it to a persona");
         var draft = new TodoItem { RequestId = Guid.NewGuid(), Title = "旧内容", Date = "2026-12-04" };
-        var first = original.SaveDraftAsync(draft);
+        var first = original.SaveDraftAsync(persona, draft);
         var updated = new TodoItem { RequestId = draft.RequestId, Title = "最后一次编辑", Date = draft.Date };
-        var last = original.SaveDraftAsync(updated);
+        var last = original.SaveDraftAsync(persona, updated);
         Check(await first && await last, "draft writes finish");
         var reopened = new TodoStore(root);
-        var restored = await reopened.LoadDraftAsync();
+        Check(await reopened.LoadDraftAsync(otherPersona) == null, "switching persona cannot read the first draft");
+        var other = new TodoItem { RequestId = Guid.NewGuid(), Title = "第二人格", Date = draft.Date };
+        Check(await reopened.SaveDraftAsync(otherPersona, other), "other persona can create its own draft");
+        var restored = await reopened.LoadDraftAsync(persona);
         Check(restored.RequestId == draft.RequestId && restored.Title == updated.Title && restored.Date == draft.Date &&
             (await reopened.ListAsync()).Length == 0, "latest draft resumes without writing a todo");
         var tools = new AgentTools();
@@ -55,11 +63,13 @@ internal static class TodoTests
         Check((await tools.ExecuteWriteAsync(restored.RequestId, call, approval.Confirm())).Status == ToolStatus.Success,
             "explicitly confirming the restored preview writes one record");
         reopened = new TodoStore(root);
-        Check(await reopened.LoadDraftAsync() == null && (await reopened.ListAsync()).Length == 1,
+        Check(await reopened.LoadDraftAsync(persona) == null && (await reopened.ListAsync()).Length == 1,
             "restart after commit but before draft cleanup never asks to replay the write");
         draft.RequestId = Guid.NewGuid();
-        Check(await reopened.SaveDraftAsync(draft) && await reopened.SaveDraftAsync(null) &&
-            await new TodoStore(root).LoadDraftAsync() == null, "discarded draft does not return");
+        Check(await reopened.SaveDraftAsync(persona, draft) && await reopened.SaveDraftAsync(persona, null) &&
+            await new TodoStore(root).LoadDraftAsync(persona) == null, "discarded draft does not return");
+        Check((await reopened.LoadDraftAsync(otherPersona)).RequestId == other.RequestId,
+            "committing or clearing one persona leaves the other intact");
     }
 
 

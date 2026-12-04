@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -17,7 +18,7 @@ public sealed class TodoItem
 
 internal sealed class TodoStore
 {
-    private readonly string path, draftPath;
+    private readonly string path, directory;
     private readonly object gate = new object();
     private readonly object draftQueue = new object();
     private Task draftWork = Task.FromResult(false);
@@ -25,7 +26,7 @@ internal sealed class TodoStore
     public TodoStore(string directory)
     {
         path = Path.Combine(directory, "todos.json");
-        draftPath = Path.Combine(directory, "todo-draft.json");
+        this.directory = directory;
     }
 
     public Task<TodoItem[]> ListAsync()
@@ -33,8 +34,9 @@ internal sealed class TodoStore
         return Task.Run(() => { lock (gate) return Read().ToArray(); });
     }
 
-    public Task<TodoItem> LoadDraftAsync()
+    public Task<TodoItem> LoadDraftAsync(string personaId)
     {
+        string draftPath = DraftPath(personaId);
         return QueueDraftWork(delegate {
             lock (gate)
             {
@@ -50,8 +52,9 @@ internal sealed class TodoStore
         });
     }
 
-    public Task<bool> SaveDraftAsync(TodoItem draft)
+    public Task<bool> SaveDraftAsync(string personaId, TodoItem draft)
     {
+        string draftPath = DraftPath(personaId);
         return QueueDraftWork(delegate {
             lock (gate)
             {
@@ -65,6 +68,16 @@ internal sealed class TodoStore
                 catch (Exception) { return false; }
             }
         });
+    }
+
+    private string DraftPath(string personaId)
+    {
+        if (String.IsNullOrWhiteSpace(personaId)) throw new ArgumentException("Missing persona ID.", "personaId");
+        using (var sha = SHA256.Create())
+        {
+            var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(personaId));
+            return Path.Combine(directory, "todo-draft-" + BitConverter.ToString(hash).Replace("-", "") + ".json");
+        }
     }
 
     public void FlushDrafts()

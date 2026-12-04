@@ -14,13 +14,13 @@ internal sealed partial class ShuanglingDesktop
     private Task<ToolResult> todoWrite;
     private bool todoPreviewOpen;
 
-    private async void RequestTodo(string title)
+    private async void RequestTodo(string title, Action onPreview)
     {
         if (socialRequest != null) { SocialStatus("她还在处理上一条消息。"); return; }
         DateTime date = DateTime.Today.AddDays(1);
         if (!PersonaModel.Configured(identities.Data))
         {
-            ShowTodoApproval(title, date);
+            ShowTodoApproval(title, date, onPreview);
             return;
         }
 
@@ -48,35 +48,43 @@ internal sealed partial class ShuanglingDesktop
         }
         finally { socialRequest = null; request.Dispose(); }
         SocialStatus("");
-        ShowTodoApproval(title, date);
+        ShowTodoApproval(title, date, onPreview);
     }
 
-    private async void ShowTodoApproval(string title, DateTime date)
+    private async void ShowTodoApproval(string title, DateTime date, Action onPreview = null)
     {
         if (todoPreviewOpen) return;
         todoPreviewOpen = true;
         var owner = personalityWindow;
+        string personaId = identities.Active.Id;
+        int revision = personalityVersion;
         try
         {
             TodoItem draft;
-            try { draft = await todos.LoadDraftAsync(); }
+            try { draft = await todos.LoadDraftAsync(personaId); }
             catch (Exception)
             {
-                if (owner == personalityWindow) ShowTaskResult("无法读取待办草稿，现有草稿已保留。");
+                if (owner == personalityWindow && revision == personalityVersion) ShowTaskResult("无法读取待办草稿，现有草稿已保留。");
                 return;
             }
-            if (owner != personalityWindow || owner == null) return;
+            if (owner != personalityWindow || owner == null || revision != personalityVersion) return;
             if (draft != null)
             {
+                if (title.Length != 0 && title != draft.Title)
+                {
+                    ShowTaskResult("当前人格有未完成的草稿。请点「添加明日待办」处理旧草稿，再发送新事项。输入已保留。");
+                    return;
+                }
                 date = DateTime.ParseExact(draft.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
                 title = draft.Title;
             }
-            ShowTodoPreview(title, date, draft);
+            if (onPreview != null) onPreview();
+            ShowTodoPreview(personaId, title, date, draft);
         }
         finally { todoPreviewOpen = false; }
     }
 
-    private void ShowTodoPreview(string title, DateTime date, TodoItem draft)
+    private void ShowTodoPreview(string personaId, string title, DateTime date, TodoItem draft)
     {
         var approval = draft == null ? new ToolApproval() : new ToolApproval(draft.RequestId);
         var window = new Window {
@@ -96,9 +104,11 @@ internal sealed partial class ShuanglingDesktop
         var save = new Button { Content = "确认添加", Padding = new Thickness(9, 4, 9, 4), Margin = new Thickness(0, 4, 7, 4) };
         var reject = FormButton("拒绝", delegate { SocialStatus("已拒绝添加待办。"); window.Close(); });
         var cancel = FormButton("取消", window.Close);
+        var retry = new Button { Content = "重试保存草稿", Visibility = Visibility.Collapsed, Padding = new Thickness(9, 4, 9, 4) };
         buttons.Children.Add(save);
         buttons.Children.Add(reject);
         buttons.Children.Add(cancel);
+        buttons.Children.Add(retry);
         panel.Children.Add(buttons);
         panel.Children.Add(status);
 
@@ -110,18 +120,28 @@ internal sealed partial class ShuanglingDesktop
             string value = entry.Text.Trim();
             preview = TodoTool.ValidTitle(value) ? TodoTool.Preview(value, date) : null;
             approval.Update(preview);
-            save.IsEnabled = preview != null;
-            status.Text = preview == null ? "请输入 1–200 字的单行事项。" :
-                draft != null && !editing ? "已恢复上次草稿，请重新确认。" : "";
+            save.IsEnabled = false;
+            retry.Visibility = Visibility.Collapsed;
+            status.Text = preview == null ? "请输入 1–200 字的单行事项。" : "正在保存草稿…";
 
-            var pending = todos.SaveDraftAsync(preview == null ? null : new TodoItem {
+            var pending = todos.SaveDraftAsync(personaId, preview == null ? null : new TodoItem {
                 RequestId = approval.RequestId, Title = value, Date = (string)preview.Arguments["date"]
             });
             checkpoint = pending;
-            if (!await pending && !closed && pending == checkpoint && save.IsEnabled)
-                status.Text = "草稿未保存，中断后可能无法恢复。仍可确认添加。";
+            bool saved = await pending;
+            if (closed || pending != checkpoint) return;
+            if (!saved)
+            {
+                status.Text = "草稿保存失败，重试成功后才能确认。";
+                retry.Visibility = Visibility.Visible;
+                return;
+            }
+            if (preview == null) return;
+            save.IsEnabled = true;
+            status.Text = draft != null && !editing ? "已恢复上次草稿，请重新确认。" : "";
         };
         entry.TextChanged += delegate { editing = true; update(); };
+        retry.Click += delegate { update(); };
         update();
 
         bool saving = false;
@@ -132,12 +152,14 @@ internal sealed partial class ShuanglingDesktop
             closed = true;
             preview = null;
             approval.Update(null);
-            if (!await todos.SaveDraftAsync(null)) ShowTaskResult("未能清除待办草稿，请检查存储权限。");
+            if (!await todos.SaveDraftAsync(personaId, null) && identities.Active.Id == personaId)
+                ShowTaskResult("未能清除待办草稿，请检查存储权限。");
         };
         window.Loaded += delegate { entry.Focus(); };
 
         save.Click += async delegate {
-            if (saving || preview == null) return;
+            if (saving || preview == null || !save.IsEnabled || checkpoint == null ||
+                checkpoint.Status != TaskStatus.RanToCompletion || !checkpoint.Result || identities.Active.Id != personaId) return;
             var grant = approval.Confirm();
             saving = true;
             entry.IsEnabled = save.IsEnabled = reject.IsEnabled = cancel.IsEnabled = false;

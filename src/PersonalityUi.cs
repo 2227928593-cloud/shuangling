@@ -257,8 +257,7 @@ internal sealed partial class ShuanglingDesktop
             string title;
             if (TodoTool.TryReadIntent(value, out title))
             {
-                input.Clear();
-                RequestTodo(title);
+                RequestTodo(title, delegate { if (input.Text.Trim() == value) input.Clear(); });
                 return;
             }
             var profile = identities.Active;
