@@ -48,7 +48,7 @@ internal sealed class AgentToolCall
 internal enum ToolAccess { ReadOnly, Write }
 internal enum ToolStatus { Success, Denied, UnknownTool, InvalidArguments, Failed }
 
-internal sealed class ToolResult
+internal class ToolResult
 {
     public readonly ToolStatus Status;
     public readonly string Text;
@@ -60,7 +60,7 @@ internal sealed class ToolResult
     }
 }
 
-internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo, StartFocus, UpdateTodo, OpenUrl, OpenApp }
+internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo, StartFocus, UpdateTodo, OpenUrl, OpenApp, ListDir, ReadTextFile }
 
 internal sealed class ToolMetadata
 {
@@ -161,6 +161,14 @@ internal sealed class AgentTools
         string name, text;
         switch (intent)
         {
+            case ToolIntent.ListDir:
+                name = FileTools.ListDir;
+                text = FileTools.ListIntent;
+                break;
+            case ToolIntent.ReadTextFile:
+                name = FileTools.ReadText;
+                text = FileTools.ReadIntent;
+                break;
             case ToolIntent.OpenUrl:
                 name = LaunchPresets.OpenUrl;
                 text = LaunchPresets.UrlIntent;

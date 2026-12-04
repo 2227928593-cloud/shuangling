@@ -14,3 +14,4 @@ personality.log.old
 agent-audit.log
 agent-audit.log.1
 launch-presets.json
+file-roots.json

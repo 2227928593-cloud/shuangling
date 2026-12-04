@@ -248,7 +248,7 @@ internal sealed partial class ShuanglingDesktop
             if (socialRequest != null) { SocialStatus("她还在想上一条消息。"); return; }
             string value = input.Text.Trim();
             if (value.Length == 0) return;
-            if (HandleLaunchIntent(value))
+            if (HandleFileIntent(value) || HandleLaunchIntent(value))
             {
                 input.Clear();
                 return;

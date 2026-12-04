@@ -4,11 +4,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
@@ -18,9 +16,6 @@ internal sealed class LaunchPresets
     public const string OpenUrl = "open_url", OpenApp = "open_app";
     public const string UrlIntent = "打开网页", AppIntent = "打开应用";
     private const string RefreshMessage = "启动预设或目标已变化，或者配置不可读，请重新预览。";
-    private static readonly Regex DeviceName = new Regex(
-        @"\A(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|\z)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly string path;
     private readonly Func<Func<ToolResult>, Task<ToolResult>> dispatch;
     private readonly Action<ProcessStartInfo> start;
@@ -265,19 +260,16 @@ internal sealed class LaunchPresets
     private string CheckAppPath(string raw, out string target)
     {
         target = null;
-        if (raw.Length < 4 || !((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) ||
-            raw[1] != ':' || raw[2] != '\\' || !raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        if (!LocalVolume.IsDrivePath(raw) || !raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             return "需要带盘符的绝对 .exe 路径。";
         var parts = raw.Substring(3).Split('\\');
-        char[] invalid = Path.GetInvalidFileNameChars();
-        if (parts.Any(part => part.Length == 0 || part.EndsWith(".") || part.EndsWith(" ") ||
-            part.IndexOfAny(invalid) >= 0 || DeviceName.IsMatch(part)))
+        if (parts.Any(part => !LocalVolume.ValidComponent(part)))
             return "应用路径包含无效或歧义的路径段。";
         try
         {
             var fullPath = Path.GetFullPath(raw);
             var root = Path.GetPathRoot(fullPath);
-            if (driveType(root) != DriveType.Fixed || !IsMountedVolumeRoot(root))
+            if (driveType(root) != DriveType.Fixed || !LocalVolume.IsMountedVolumeRoot(root))
                 return "应用必须位于本地固定卷。";
 
             parts = fullPath.Substring(root.Length).Split('\\');
@@ -299,24 +291,4 @@ internal sealed class LaunchPresets
         catch (NotSupportedException) { return "应用路径无效。"; }
     }
 
-    private static bool IsMountedVolumeRoot(string root)
-    {
-        var volume = new StringBuilder(64);
-        if (!GetVolumeNameForVolumeMountPoint(root, volume, volume.Capacity)) return false;
-        var names = new char[256];
-        uint required;
-        if (!GetVolumePathNamesForVolumeName(volume.ToString(), names, (uint)names.Length, out required))
-        {
-            if (required <= names.Length) return false;
-            names = new char[required];
-            if (!GetVolumePathNamesForVolumeName(volume.ToString(), names, (uint)names.Length, out required)) return false;
-        }
-        return new string(names).Split('\0').Contains(root, StringComparer.OrdinalIgnoreCase);
-    }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool GetVolumeNameForVolumeMountPoint(string mountPoint, StringBuilder volume, int length);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool GetVolumePathNamesForVolumeName(string volume, [Out] char[] paths, uint length, out uint required);
 }
