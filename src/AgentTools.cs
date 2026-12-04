@@ -60,7 +60,7 @@ internal sealed class ToolResult
     }
 }
 
-internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo }
+internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo, StartFocus }
 
 internal sealed class ToolMetadata
 {
@@ -176,6 +176,10 @@ internal sealed class AgentTools
             case ToolIntent.ListTodos:
                 name = TodoListQuery.ToolName;
                 text = TodoListQuery.UserQuestion;
+                break;
+            case ToolIntent.StartFocus:
+                name = StartFocusTool.Name;
+                text = StartFocusTool.Question;
                 break;
             case ToolIntent.GetFocusStatus:
                 name = FocusStatusQuery.ToolName;
@@ -440,5 +444,34 @@ internal static class FocusStatusQuery
         if (until == DateTime.MinValue) return new Snapshot(FocusState.Idle, 0);
         int remaining = Math.Max(0, (int)Math.Ceiling((until - utc).TotalSeconds));
         return new Snapshot(breakTime ? FocusState.Break : FocusState.Focusing, remaining);
+    }
+}
+
+internal static class StartFocusTool
+{
+    public const string Name = "start_focus", Question = "开始专注";
+    public const int DefaultMinutes = 25;
+    public static readonly ReadOnlyCollection<int> Durations = Array.AsReadOnly(new[] { 15, DefaultMinutes, 45 });
+
+    public static bool Matches(string text)
+    {
+        return (text ?? "").Trim().TrimEnd('。', '？', '?') == Question;
+    }
+
+    public static AgentToolCall Preview(int minutes, int stateVersion)
+    {
+        return new AgentToolCall(Name, new Dictionary<string, object> {
+            { "minutes", minutes }, { "stateVersion", stateVersion }
+        });
+    }
+
+    public static void Register(AgentTools tools, Func<int, int, Func<bool>, Task<ToolResult>> start)
+    {
+        tools.RegisterWrite(new ToolMetadata(Name, "预览并确认开始一轮专注。", ToolAccess.Write, false),
+            args => {
+                object minutes, version;
+                return args.Count == 2 && args.TryGetValue("minutes", out minutes) && minutes is int &&
+                    Durations.Contains((int)minutes) && args.TryGetValue("stateVersion", out version) && version is int;
+            }, (id, args, begin) => start((int)args["minutes"], (int)args["stateVersion"], begin));
     }
 }

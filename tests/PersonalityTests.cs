@@ -33,6 +33,7 @@ internal static class PersonalityTests
             ToolModel().GetAwaiter().GetResult();
             ReadQueryIntentsAndFocus();
             NewReadToolModel(root).GetAwaiter().GetResult();
+            StartFocusModel().GetAwaiter().GetResult();
             Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion, persisted cooldown and isolated preferences; mood expiry; HTTP request and structured model responses; read-only tools and timeouts");
             return 0;
         }
@@ -551,6 +552,64 @@ internal static class PersonalityTests
         public PersonaModel.Message[] messages { get; set; }
     }
 
+
+    private static async Task StartFocusModel()
+    {
+        var tools = new AgentTools(() => "persona", () => 0);
+        int starts = 0;
+        TodayTaskQuery.Register(tools, () => new ToolResult(ToolStatus.Success, "today"));
+        StartFocusTool.Register(tools, (minutes, stateVersion, begin) => {
+            Check(minutes == 25 && stateVersion == 173, "handler uses the local approved snapshot");
+            if (!begin()) return Task.FromResult(AgentTools.Denied());
+            starts++;
+            return Task.FromResult(new ToolResult(ToolStatus.Success, "started"));
+        });
+        Check(StartFocusTool.Matches(" 开始专注？ ") &&
+            !new[] { "不要开始专注", "「开始专注」", "开始专注 25 分钟" }.Any(StartFocusTool.Matches), "explicit focus intent");
+        var handler = new ModelProbe { Output = "{\"name\":\"start_focus\",\"arguments\":{}}" };
+        var model = new PersonaModel(new HttpClient(handler));
+        var data = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        var operation = tools.BeginRequest(ToolIntent.StartFocus, true);
+        var entry = operation.Catalog.Single();
+        Check(entry.Name == StartFocusTool.Name && entry.Access == ToolAccess.Write && !entry.CanReturnResultToModel &&
+            operation.IntentText == "开始专注", "single fixed focus proposal");
+        var proposed = await model.ProposeToolAsync(data, operation, CancellationToken.None);
+        Check(tools.ValidateProposal(operation, proposed) == null && !handler.Body.Contains("stateVersion") &&
+            !handler.Body.Contains("minutes"), "model sees no local state version or minutes");
+        var preview = StartFocusTool.Preview(25, 173);
+        var approval = new ToolApproval(operation.RequestId);
+        Check((await tools.ExecuteAsync(operation, preview)).Status == ToolStatus.Denied, "proposal cannot start a session");
+        approval.Update(StartFocusTool.Preview(15, 173));
+        var previousChoice = approval.Confirm();
+        approval.Update(preview);
+        Check((await tools.ExecuteAsync(operation, preview, previousChoice)).Status == ToolStatus.Denied, "editing duration revokes previous grant");
+        var grant = approval.Confirm();
+        Check((await tools.ExecuteAsync(operation, StartFocusTool.Preview(25, 174), grant)).Status == ToolStatus.Denied,
+            "state version is bound to the approval");
+        Check((await tools.ExecuteAsync(operation, preview, grant)).Status == ToolStatus.Success &&
+            (await tools.ExecuteAsync(operation, preview, grant)).Status == ToolStatus.Denied &&
+            starts == 1 && handler.Calls == 1, "one grant starts once and no result goes to the model");
+
+        var invalid = StartFocusTool.Preview(20, 173);
+        approval.Update(invalid);
+        Check((await tools.ExecuteAsync(operation, invalid, approval.Confirm())).Status == ToolStatus.InvalidArguments &&
+            tools.ValidateProposal(operation, preview).Status == ToolStatus.InvalidArguments &&
+            tools.ValidateProposal(operation, TodayTaskQuery.LocalCall()).Status == ToolStatus.Denied && starts == 1,
+            "reject unsupported approved durations, model parameters and a registered tool outside the directory");
+
+        handler.BlockUntilCancelled = true;
+        var expired = tools.BeginRequest(ToolIntent.StartFocus, true);
+        bool cancelled = false;
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(30)))
+        {
+            try { await model.ProposeToolAsync(data, expired, timeout.Token); }
+            catch (OperationCanceledException) { cancelled = true; }
+        }
+        var expiredApproval = new ToolApproval(expired.RequestId);
+        expiredApproval.Update(preview);
+        Check(cancelled && (await tools.ExecuteAsync(expired, preview, expiredApproval.Confirm())).Status == ToolStatus.Denied &&
+            starts == 1, "timed-out focus proposal cannot start a session");
+    }
 
     private sealed class ModelProbe : HttpMessageHandler
     {

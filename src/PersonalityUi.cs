@@ -266,6 +266,12 @@ internal sealed partial class ShuanglingDesktop
                 QueryReadTool(ToolIntent.ListTodos);
                 return;
             }
+            if (StartFocusTool.Matches(value))
+            {
+                input.Clear();
+                RequestStartFocus();
+                return;
+            }
             if (FocusStatusQuery.Matches(value))
             {
                 input.Clear();

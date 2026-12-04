@@ -36,6 +36,7 @@ internal sealed partial class ShuanglingDesktop
     private ListBox tasksView, memoriesView;
     private DateTime focusUntil;
     private Guid focusSessionId;
+    private int focusStateVersion;
     private bool breakTime, applyingWeather, findingCity;
     private int weatherLookupVersion;
     private int pausedSeconds;
@@ -150,6 +151,7 @@ internal sealed partial class ShuanglingDesktop
 
     private void StartFocus(int minutes)
     {
+        focusStateVersion++;
         breakTime = false;
         pausedSeconds = 0;
         focusSessionId = Guid.NewGuid();
@@ -164,6 +166,7 @@ internal sealed partial class ShuanglingDesktop
     private void CompletePhase(DateTime utc)
     {
         if (focusUntil == DateTime.MinValue || utc < focusUntil) return;
+        focusStateVersion++;
         if (breakTime)
         {
             focusUntil = DateTime.MinValue;
@@ -180,9 +183,34 @@ internal sealed partial class ShuanglingDesktop
         Say(prompt == null ? notice : notice + "\n" + prompt, Wave, true);
     }
 
+    private Task<ToolResult> StartApprovedFocusAsync(int minutes, int stateVersion, Func<bool> tryBegin)
+    {
+        return Dispatcher.InvokeAsync(() => {
+            if (focusStateVersion != stateVersion || FocusSnapshot().State != FocusState.Idle)
+                return new ToolResult(ToolStatus.Denied, "专注状态已变化，请重新预览。");
+            if (!tryBegin()) return AgentTools.Denied();
+            StartFocus(minutes);
+            return new ToolResult(ToolStatus.Success, "已开始 " + minutes + " 分钟专注。");
+        }).Task;
+    }
+
+    private FocusStatusQuery.Snapshot FocusSnapshot()
+    {
+        return FocusStatusQuery.Read(DateTime.UtcNow, focusUntil, pausedSeconds, breakTime);
+    }
+
     private ToolResult ReadFocusStatus()
     {
-        return FocusStatusQuery.Read(DateTime.UtcNow, focusUntil, pausedSeconds, breakTime).ToLocalResult();
+        return FocusSnapshot().ToLocalResult();
+    }
+
+    private void EndFocus()
+    {
+        if (focusUntil != DateTime.MinValue || pausedSeconds != 0) focusStateVersion++;
+        focusUntil = DateTime.MinValue;
+        pausedSeconds = 0;
+        breakTime = false;
+        RefreshFocusStatus();
     }
 
     private void RefreshFocusStatus()
@@ -197,12 +225,14 @@ internal sealed partial class ShuanglingDesktop
     {
         if (pausedSeconds != 0)
         {
+            focusStateVersion++;
             focusUntil = DateTime.UtcNow.AddSeconds(pausedSeconds);
             pausedSeconds = 0;
             if (CompanionQuiet) SuspendAutonomy();
         }
         else if (focusUntil != DateTime.MinValue)
         {
+            focusStateVersion++;
             pausedSeconds = Math.Max(1, (int)Math.Ceiling((focusUntil - DateTime.UtcNow).TotalSeconds));
             focusUntil = DateTime.MinValue;
         }

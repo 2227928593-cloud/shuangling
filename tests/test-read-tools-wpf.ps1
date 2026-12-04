@@ -55,6 +55,17 @@ function Send-Question($text) {
     $script:chat.Children[2].Children[0].RaiseEvent(
         [Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
 }
+function Click-Button($button) {
+    $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+}
+function Focus-Preview { @($app.Windows | Where-Object { $_.Title -eq '确认开始专注' })[0] }
+function Assert-FocusBusy($state) {
+    $session = Read-PetField 'focusSessionId'
+    $until = Read-PetField 'focusUntil'
+    Send-Question '开始专注'
+    Assert-Case (!(Focus-Preview) -and (Read-Result).Contains($state) -and
+        (Read-PetField 'focusSessionId') -eq $session -and (Read-PetField 'focusUntil') -eq $until) "Busy focus state must be displayed without replacing session: $state"
+}
 function Read-Result { (Read-PetField 'taskQueryResult').Text }
 function Read-Audit {
     if ([IO.File]::Exists($auditPath)) {
@@ -252,6 +263,162 @@ $timer.add_Tick({
                 $audit = @(Read-Audit | Where-Object { $_.tool -eq 'complete_todo' })
                 Assert-Case ($audit.Count -eq 4 -and $audit[-1].decision -eq 'approved_confirmation' -and $audit[-1].result -eq 'success') 'Presentation must not change the committed audit result.'
                 [Console]::WriteLine('PASS: full list marks both states; completed write audit survives withheld WPF display.')
+                [void]$type.GetMethod('OpenCompanion', $flags).Invoke($pet, @(0))
+                $script:focusControls = (Read-PetField 'companionTabs').Items[0].Content.Children[1].Children
+                Click-Button $script:focusControls[3]
+                Click-Button $script:focusControls[0]
+                Assert-FocusBusy '专注中'
+                Click-Button $script:focusControls[2]
+                Assert-FocusBusy '专注已暂停'
+                Click-Button $script:focusControls[2]
+                $type.GetField('focusUntil', $flags).SetValue($pet, [DateTime]::UtcNow.AddSeconds(-1))
+                Assert-FocusBusy '专注中 · 剩余 0 秒'
+                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @([DateTime]::UtcNow))
+                Assert-FocusBusy '休息中'
+                Click-Button $script:focusControls[2]
+                Assert-FocusBusy '休息已暂停'
+                Click-Button $script:focusControls[3]
+
+                Send-Question '开始专注'
+                $preview = Focus-Preview
+                Assert-Case ($preview -and $preview.Content.Children[0].Text.Contains('空闲') -and
+                    $preview.Content.Children[2].SelectedItem -eq 25 -and
+                    ($preview.Content.Children[2].Items -join '/') -eq '15/25/45') 'Idle preview must display status and only the reviewed durations.'
+                Click-Button $script:focusControls[0]
+                $script:manualSession = Read-PetField 'focusSessionId'
+                Click-Button $script:focusControls[3]
+                Click-Button $preview.Content.Children[3].Children[0]
+                $script:step = 12
+            }
+            12 {
+                if (Focus-Preview) { return }
+                Assert-Case ((Read-Result).Contains('重新预览') -and (Read-PetField 'focusSessionId') -eq $script:manualSession -and
+                    (Read-PetField 'focusUntil') -eq [DateTime]::MinValue) 'Manual start and end still invalidates a now-idle preview.'
+                Send-Question '开始专注'
+                $preview = Focus-Preview
+                Assert-Case ($null -ne $preview) 'Fresh preview should be available.'
+                Click-Button $preview.Content.Children[3].Children[0]
+                # The tool start is queued on the dispatcher, with this callback still running.
+                Click-Button $script:focusControls[1]
+                $script:manualSession = Read-PetField 'focusSessionId'
+                $script:manualDeadline = Read-PetField 'focusUntil'
+                $script:step = 13
+            }
+            13 {
+                if (Focus-Preview) { return }
+                Assert-Case ((Read-Result).Contains('重新预览') -and (Read-PetField 'focusSessionId') -eq $script:manualSession -and
+                    (Read-PetField 'focusUntil') -eq $script:manualDeadline) 'Queued confirmation must preserve the manual session.'
+                Click-Button $script:focusControls[3]
+                $script:durations = @(15, 25, 45)
+                $script:durationIndex = 0
+                $script:step = 14
+            }
+            14 {
+                Send-Question '开始专注'
+                $preview = Focus-Preview
+                Assert-Case ($null -ne $preview) 'Missing start preview.'
+                $preview.Content.Children[2].SelectedItem = $script:durations[$script:durationIndex]
+                $script:beforeStart = [DateTime]::UtcNow
+                $script:beforeVersion = Read-PetField 'focusStateVersion'
+                $script:beforeSession = Read-PetField 'focusSessionId'
+                $confirm = $preview.Content.Children[3].Children[0]
+                Click-Button $confirm
+                Click-Button $confirm
+                $script:step = 15
+            }
+            15 {
+                if (Focus-Preview) { return }
+                $minutes = $script:durations[$script:durationIndex]
+                $session = Read-PetField 'focusSessionId'
+                $until = Read-PetField 'focusUntil'
+                Assert-Case ((Read-Result) -ceq "已开始 $minutes 分钟专注。" -and $session -ne [Guid]::Empty -and
+                    $session -ne $script:beforeSession -and (Read-PetField 'focusStateVersion') -eq ($script:beforeVersion + 1) -and
+                    $until -ge $script:beforeStart.AddMinutes($minutes) -and $until -le [DateTime]::UtcNow.AddMinutes($minutes)) 'Exactly one new session with selected duration must start.'
+                $script:durationIndex++
+                if ($script:durationIndex -lt $script:durations.Count) {
+                    Click-Button $script:focusControls[3]
+                    $script:step = 14
+                    return
+                }
+
+                Click-Button $script:focusControls[2]
+                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @($until))
+                Assert-Case ((Read-PetField 'pausedSeconds') -gt 0 -and !(Read-PetField 'breakTime')) 'Paused session must not complete.'
+                Click-Button $script:focusControls[2]
+                $until = Read-PetField 'focusUntil'
+                $companion = Read-PetField 'companion'
+                $companion.Quiet = $true
+                $oldCount = $companion.Memories.Count
+                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @($until))
+                $policy = Read-PetField 'proactivePolicy'
+                $consumed = $policy.GetType().GetField('consumedEvents', $flags).GetValue($policy)
+                Assert-Case ((Read-PetField 'focusSessionId') -eq $session -and (Read-PetField 'focusUntil') -eq $until.AddMinutes(5) -and
+                    (Read-PetField 'breakTime') -and $consumed.Contains($session) -and $companion.Memories.Count -eq ($oldCount + 1) -and
+                    (Read-PetField 'speechText').Text -ceq '专注完成，休息五分钟。') 'Tool session must feed the original completion event and quiet-mode notice.'
+                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @($until))
+                Assert-Case ($companion.Memories.Count -eq ($oldCount + 1)) 'Repeated completion must not append a second event.'
+                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @($until.AddMinutes(5)))
+                Assert-Case ((Read-PetField 'focusUntil') -eq [DateTime]::MinValue -and
+                    (Read-PetField 'speechText').Text -ceq '休息结束。') 'Original rest phase must complete.'
+                $script:step = 16
+            }
+            16 {
+                $entries = @(Read-Audit | Where-Object { $_.tool -eq 'start_focus' })
+                if ($entries.Count -lt 10) { return }
+                $started = @($entries | Where-Object { $_.decision -eq 'approved_confirmation' -and $_.result -eq 'success' })
+                Assert-Case ($entries.Count -eq 10 -and $started.Count -eq 3 -and
+                    @($entries | Where-Object { @($_.PSObject.Properties).Count -ne 6 -or $_.access -ne 'write' }).Count -eq 0) 'Audit must record three confirmed starts and seven denials using the six fields.'
+                [Console]::WriteLine('PASS: focus preview, dispatcher version and busy checks, one-shot starts, original completion event and five-minute rest.')
+                Add-Type -ReferencedAssemblies System.Net.Http -TypeDefinition @'
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class FocusProposalProbe : HttpMessageHandler
+{
+    private readonly TaskCompletionSource<HttpResponseMessage> response = new TaskCompletionSource<HttpResponseMessage>();
+    public int Calls { get; private set; }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls++;
+        return response.Task;
+    }
+
+    public void Complete()
+    {
+        response.SetResult(new HttpResponseMessage(HttpStatusCode.OK) {
+            Content = new StringContent("{\"choices\":[{\"message\":{\"content\":\"{\\\"name\\\":\\\"start_focus\\\",\\\"arguments\\\":{}}\"}}]}")
+        });
+    }
+}
+'@
+                $script:probe = [FocusProposalProbe]::new()
+                $client = [Net.Http.HttpClient]::new($script:probe)
+                $model = $assembly.GetType('PersonaModel').GetConstructor(@([Net.Http.HttpClient])).Invoke(@($client))
+                $type.GetField('personaModel', $flags).SetValue($pet, $model)
+                $settings = (Read-PetField 'identities').Data
+                $settings.Endpoint = 'http://localhost:9999/v1/chat/completions'
+                $settings.Model = 'wpf-focus-probe'
+                Click-Button $script:focusControls[0]
+                Assert-FocusBusy '专注中'
+                Assert-Case ($script:probe.Calls -eq 0) 'Busy before proposal must generate zero model requests.'
+                Click-Button $script:focusControls[3]
+                Send-Question '开始专注'
+                Assert-Case ($script:probe.Calls -eq 1 -and (Read-PetField 'socialRequest') -and !(Focus-Preview)) 'Idle must wait for the pending model proposal.'
+                Click-Button $script:focusControls[1]
+                $script:manualSession = Read-PetField 'focusSessionId'
+                $script:manualDeadline = Read-PetField 'focusUntil'
+                $script:probe.Complete()
+                $script:step = 17
+            }
+            17 {
+                if (Read-PetField 'socialRequest') { return }
+                Assert-Case (!(Focus-Preview) -and (Read-Result).Contains('专注中') -and $script:probe.Calls -eq 1 -and
+                    (Read-PetField 'focusSessionId') -eq $script:manualSession -and (Read-PetField 'focusUntil') -eq $script:manualDeadline) 'Busy after the model proposal must block preview and preserve the manual session.'
+                [Console]::WriteLine('PASS: WPF checks focus state before simulated HTTP and again before opening preview.')
+                (Read-PetField 'companionWindow').Close()
                 $script:exitCode = 0
                 $timer.Stop()
                 (Read-PetField 'personalityWindow').Close()

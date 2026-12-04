@@ -33,6 +33,7 @@ internal sealed partial class ShuanglingDesktop
         FocusStatusQuery.Register(agentTools, ReadFocusStatus);
         TodoTool.Register(agentTools, todos);
         CompleteTodoTool.Register(agentTools, todos);
+        StartFocusTool.Register(agentTools, StartApprovedFocusAsync);
         Application.Current.Exit += delegate {
             if (cooldownSave != null) cooldownSave.GetAwaiter().GetResult();
             if (todoWrite != null) todoWrite.GetAwaiter().GetResult();
