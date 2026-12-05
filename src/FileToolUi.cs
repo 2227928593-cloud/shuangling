@@ -70,6 +70,11 @@ internal sealed partial class ShuanglingDesktop
             if (!agentTools.TryPresent(request, ToolAccess.ReadOnly, () => ShowFileBrowser(owner, request, catalog, allowRead)))
                 ShowTaskResult(agentTools.Reject(request).Text);
         }
+        catch (OutboundDenied)
+        {
+            agentTools.Reject(request);
+            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult("本地数据政策已阻止请求。");
+        }
         catch (Exception)
         {
             agentTools.Reject(request);

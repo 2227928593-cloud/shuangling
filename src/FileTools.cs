@@ -103,9 +103,9 @@ internal sealed class FileTools
 
     public void Register(AgentTools tools)
     {
-        tools.RegisterReadAsync(new ToolMetadata(ListDir, "列出从本地白名单选择的当前目录。", ToolAccess.ReadOnly, false),
+        tools.RegisterReadAsync(ToolMetadata.ListDir,
             args => Valid(args, false), (args, begin) => Run((Operation)args["selection"], begin));
-        tools.RegisterReadAsync(new ToolMetadata(ReadText, "预览从本地白名单目录选择的文本文件。", ToolAccess.ReadOnly, false),
+        tools.RegisterReadAsync(ToolMetadata.ReadTextFile,
             args => Valid(args, true), (args, begin) => Run((Operation)args["selection"], begin));
     }
 

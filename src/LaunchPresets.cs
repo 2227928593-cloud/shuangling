@@ -82,9 +82,9 @@ internal sealed class LaunchPresets
 
     public void Register(AgentTools tools)
     {
-        tools.RegisterWrite(new ToolMetadata(OpenUrl, "预览并确认打开一条本地网页预设。", ToolAccess.Write, false),
+        tools.RegisterWrite(ToolMetadata.OpenUrl,
             ValidApproval, (id, approved, begin) => LaunchAsync(OpenUrl, approved, begin));
-        tools.RegisterWrite(new ToolMetadata(OpenApp, "预览并确认打开一条本地应用预设。", ToolAccess.Write, false),
+        tools.RegisterWrite(ToolMetadata.OpenApp,
             ValidApproval, (id, approved, begin) => LaunchAsync(OpenApp, approved, begin));
     }
 

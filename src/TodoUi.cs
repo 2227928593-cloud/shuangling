@@ -73,6 +73,12 @@ internal sealed partial class ShuanglingDesktop
                         return;
                     }
                 }
+                catch (OutboundDenied)
+                {
+                    agentTools.Reject(operation);
+                    if (owner == personalityWindow && revision == personalityVersion) SocialStatus("本地数据政策已阻止请求。");
+                    return;
+                }
                 catch (Exception)
                 {
                     agentTools.Reject(operation);
@@ -320,6 +326,11 @@ internal sealed partial class ShuanglingDesktop
                 agentTools.Reject(operation);
                 ShowTaskResult("工具权限已变更，请重新预览。");
             }
+        }
+        catch (OutboundDenied)
+        {
+            agentTools.Reject(operation);
+            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult("本地数据政策已阻止请求。");
         }
         catch (Exception)
         {

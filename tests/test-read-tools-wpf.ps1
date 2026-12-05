@@ -390,10 +390,15 @@ public sealed class FocusProposalProbe : HttpMessageHandler
 {
     private readonly TaskCompletionSource<HttpResponseMessage> response = new TaskCompletionSource<HttpResponseMessage>();
     public int Calls { get; private set; }
+    public string LastBody { get; private set; }
+    public string ImmediateResponse { get; set; }
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
+        LastBody = request.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        if (ImmediateResponse != null)
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ImmediateResponse) });
         return response.Task;
     }
 
@@ -410,7 +415,7 @@ public sealed class FocusProposalProbe : HttpMessageHandler
                 $model = $assembly.GetType('PersonaModel').GetConstructor(@([Net.Http.HttpClient])).Invoke(@($client))
                 $type.GetField('personaModel', $flags).SetValue($pet, $model)
                 $settings = (Read-PetField 'identities').Data
-                $settings.Endpoint = 'http://localhost:9999/v1/chat/completions'
+                $settings.Endpoint = 'https://localhost:9999/v1/chat/completions'
                 $settings.Model = 'wpf-focus-probe'
                 Click-Button $script:focusControls[0]
                 Assert-FocusBusy '专注中'
@@ -429,8 +434,18 @@ public sealed class FocusProposalProbe : HttpMessageHandler
                 Assert-Case (!(Focus-Preview) -and (Read-Result).Contains('专注中') -and $script:probe.Calls -eq 1 -and
                     (Read-PetField 'focusSessionId') -eq $script:manualSession -and (Read-PetField 'focusUntil') -eq $script:manualDeadline) 'Busy after the model proposal must block preview and preserve the manual session.'
                 [Console]::WriteLine('PASS: WPF checks focus state before simulated HTTP and again before opening preview.')
-                (Read-PetField 'companionWindow').Close()
                 $settings = (Read-PetField 'identities').Data
+                $settings.Endpoint = 'http://localhost:9999/v1/chat/completions'
+                Click-Button $script:focusControls[3]
+                Send-Question '开始专注'
+                Assert-Case ((Read-Result).Contains('本地数据政策已阻止请求') -and $script:probe.Calls -eq 1) 'Policy rejection must stop before mock transport.'
+                $companion = Read-PetField 'companion'
+                $companion.City = 'synthetic'
+                $companion.Latitude = 999
+                $type.GetMethod('RefreshWeather', $flags).Invoke($pet, @())
+                Assert-Case ((Read-PetField 'weatherSummary').Contains('本地数据政策已阻止请求')) 'Weather denial must reach local status.'
+                $companion.City = $null
+                (Read-PetField 'companionWindow').Close()
                 $settings.Model = ''
                 $settings.Endpoint = ''
                 $script:renameId = [Guid]::NewGuid()
@@ -496,6 +511,35 @@ public sealed class FocusProposalProbe : HttpMessageHandler
                 if (Read-PetField 'todoPreviewOpen') { return }
                 Assert-Case ((Read-Result).Contains('重新预览') -and (Get-FileHash -LiteralPath $todoPath).Hash -eq $script:afterRevert) 'A real completion preview opened before rename and revert must be rejected.'
                 [Console]::WriteLine('PASS: WPF title-only preview, cancel and confirmation, plus stale completion after approved rename and revert.')
+                $settings = (Read-PetField 'identities').Data
+                $settings.Endpoint = 'https://localhost:9999/v1/chat/completions'
+                $settings.Model = 'synthetic'
+                $reply = @{ text = 'synthetic reply'; name = 'synthetic'; prompt = 'synthetic profile' } | ConvertTo-Json -Compress
+                $script:probe.ImmediateResponse = @{ choices = @(@{ message = @{ content = $reply } }) } | ConvertTo-Json -Depth 5 -Compress
+                $identity = Read-PetField 'identities'
+                $identity.MemoryFor($identity.Active.Id).AddNote('SENTINEL_NOTE')
+                Send-Question 'SENTINEL_CHAT'
+                Assert-Case ($script:probe.LastBody.Contains('SENTINEL_CHAT') -and $script:probe.LastBody.Contains('SENTINEL_NOTE') -and
+                    !$script:probe.LastBody.Contains($title) -and !$script:probe.LastBody.Contains('修改后标题')) 'Chat must use active memory and exclude displayed tool results.'
+                (Read-PetField 'personaPrompt').Text = 'SENTINEL_PREVIEW'
+                $type.GetMethod('PreviewPersona', $flags).Invoke($pet, @())
+                Assert-Case ($script:probe.LastBody.Contains('SENTINEL_PREVIEW') -and !$script:probe.LastBody.Contains('SENTINEL_CHAT') -and !$script:probe.LastBody.Contains('SENTINEL_NOTE')) 'Preview must use only the draft and fixed example.'
+                (Read-PetField 'personaIdea').Text = 'SENTINEL_IDEA'
+                $type.GetMethod('GeneratePersona', $flags).Invoke($pet, @())
+                Assert-Case ($script:probe.LastBody.Contains('SENTINEL_IDEA') -and !$script:probe.LastBody.Contains('SENTINEL_PREVIEW') -and !$script:probe.LastBody.Contains('SENTINEL_CHAT')) 'Generation must use only submitted idea.'
+                $script:step = 23
+            }
+            23 {
+                if (Read-PetField 'socialRequest') { return }
+                $identity = Read-PetField 'identities'
+                $settings = $identity.Data
+                $settings.Proactive = $true
+                $settings.Timer = $true
+                $settings.Quiet = $false
+                $context = $type.GetMethod('SocialContext', $flags).Invoke($pet, @())
+                $type.GetMethod('RunSocial', $flags).Invoke($pet, @($identity.Active, $context, 'timer-1', $true))
+                Assert-Case ($script:probe.LastBody.Contains('timer-1') -and !$script:probe.LastBody.Contains('SENTINEL_')) 'Proactive chat must use only the fixed trigger.'
+                [Console]::WriteLine('PASS: WPF outbound chat, proactive, preview, generation and local model/weather denial.')
                 $script:exitCode = 0
                 $timer.Stop()
                 (Read-PetField 'personalityWindow').Close()

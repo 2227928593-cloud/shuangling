@@ -290,7 +290,7 @@ internal static class CompleteTodoTool
 
     public static void Register(AgentTools tools, TodoStore store)
     {
-        tools.RegisterWrite(new ToolMetadata(Name, "预览并确认完成一条独立待办。", ToolAccess.Write, false),
+        tools.RegisterWrite(ToolMetadata.CompleteTodo,
             args => args.Count == 4 && TodoTarget.ValidArguments(args), store.CompleteAsync);
     }
 }
@@ -318,7 +318,7 @@ internal static class UpdateTodoTool
 
     public static void Register(AgentTools tools, TodoStore store)
     {
-        tools.RegisterWrite(new ToolMetadata(Name, "预览并确认修改一条待办的标题。", ToolAccess.Write, false),
+        tools.RegisterWrite(ToolMetadata.UpdateTodo,
             args => {
                 object newTitle;
                 return args.Count == 5 && TodoTarget.ValidArguments(args) && args.TryGetValue("newTitle", out newTitle) &&
@@ -345,7 +345,7 @@ internal static class TodoListQuery
 
     public static void Register(AgentTools tools, TodoStore store, Func<DateTime> today)
     {
-        tools.RegisterReadAsync(new ToolMetadata(ToolName, "读取今天未完成的独立待办。", ToolAccess.ReadOnly, false),
+        tools.RegisterReadAsync(ToolMetadata.ListTodos,
             arguments => arguments.Count == 0, (arguments, begin) => store.ListTodayAsync(begin, today));
     }
 }
@@ -375,7 +375,7 @@ internal static class TodoTool
 
     public static void Register(AgentTools tools, TodoStore store)
     {
-        tools.RegisterWrite(new ToolMetadata(Name, "预览并确认一条明日待办。", ToolAccess.Write, false),
+        tools.RegisterWrite(ToolMetadata.CreateTodo,
             ValidArguments, store.CreateAsync);
     }
 

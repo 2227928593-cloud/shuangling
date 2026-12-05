@@ -60,6 +60,7 @@ internal sealed partial class ShuanglingDesktop
     private void ChangePersonality()
     {
         agentTools.ChangePersonaVersion(() => personalityVersion++);
+        OutboundPolicy.Invalidate();
         if (socialRequest != null) socialRequest.Cancel();
         socialEmotion.Set("calm", DateTime.UtcNow);
         ResetProactive();
@@ -177,6 +178,12 @@ internal sealed partial class ShuanglingDesktop
             if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("查询超时，请重试。");
             return;
         }
+        catch (OutboundDenied)
+        {
+            agentTools.Reject(operation);
+            if (window == personalityWindow && revision == personalityVersion) ShowTaskResult("本地数据政策已阻止请求。");
+            return;
+        }
         catch (FormatException)
         {
             agentTools.Reject(operation);
@@ -207,7 +214,7 @@ internal sealed partial class ShuanglingDesktop
         try
         {
             PersonaReply reply = PersonaModel.Configured(identities.Data)
-                ? await personaModel.ReplyAsync(identities.Data, profile, memory, context, topic, proactive, request.Token)
+                ? await personaModel.ReplyAsync(identities, topic, proactive, request.Token)
                 : LocalReply(profile, memory, context, topic, proactive);
             if (request.IsCancellationRequested || revision != personalityVersion || identities.Active.Id != profile.Id) return;
             DateTime now = DateTime.UtcNow;
@@ -226,13 +233,14 @@ internal sealed partial class ShuanglingDesktop
             RefreshSocialHistory();
             if (saved) SocialStatus(proactive ? "她打了个招呼。你可以回复，或选择「略过这次」。" : "对话已保存。");
         }
+        catch (OutboundDenied) { if (!proactive) SocialStatus("本地数据政策已阻止请求。"); }
         catch (OperationCanceledException)
         {
             if (!request.IsCancellationRequested) { identities.Log("model", "timeout"); if (!proactive) SocialStatus("模型请求超时，请重试。"); }
         }
-        catch (Exception error)
+        catch (Exception)
         {
-            identities.Log("model", error.GetType().Name);
+            identities.Log("model", "request_failed");
             if (!proactive) SocialStatus("模型调用失败，请核对服务地址、模型名和凭据。");
         }
         finally { if (socialRequest == request) socialRequest = null; request.Dispose(); }

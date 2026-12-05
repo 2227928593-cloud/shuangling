@@ -69,6 +69,20 @@ internal sealed class ToolMetadata
     public readonly ToolAccess Access;
     public readonly bool CanReturnResultToModel;
 
+    internal static readonly ToolMetadata TodayTasks = new ToolMetadata(TodayTaskQuery.ToolName, "读取今天尚未完成的学习任务。", ToolAccess.ReadOnly, false);
+    internal static readonly ToolMetadata FocusStatus = new ToolMetadata(FocusStatusQuery.ToolName, "读取当前专注阶段和剩余秒数。", ToolAccess.ReadOnly, false);
+    internal static readonly ToolMetadata StartFocus = new ToolMetadata(StartFocusTool.Name, "预览并确认开始一轮专注。", ToolAccess.Write, false);
+    internal static readonly ToolMetadata CompleteTodo = new ToolMetadata(CompleteTodoTool.Name, "预览并确认完成一条独立待办。", ToolAccess.Write, false);
+    internal static readonly ToolMetadata UpdateTodo = new ToolMetadata(UpdateTodoTool.Name, "预览并确认修改一条待办的标题。", ToolAccess.Write, false);
+    internal static readonly ToolMetadata ListTodos = new ToolMetadata(TodoListQuery.ToolName, "读取今天未完成的独立待办。", ToolAccess.ReadOnly, false);
+    internal static readonly ToolMetadata CreateTodo = new ToolMetadata(TodoTool.Name, "预览并确认一条明日待办。", ToolAccess.Write, false);
+    internal static readonly ToolMetadata OpenUrl = new ToolMetadata(LaunchPresets.OpenUrl, "预览并确认打开一条本地网页预设。", ToolAccess.Write, false);
+    internal static readonly ToolMetadata OpenApp = new ToolMetadata(LaunchPresets.OpenApp, "预览并确认打开一条本地应用预设。", ToolAccess.Write, false);
+    internal static readonly ToolMetadata ListDir = new ToolMetadata(FileTools.ListDir, "列出从本地白名单选择的当前目录。", ToolAccess.ReadOnly, false);
+    internal static readonly ToolMetadata ReadTextFile = new ToolMetadata(FileTools.ReadText, "预览从本地白名单目录选择的文本文件。", ToolAccess.ReadOnly, false);
+    private static readonly ToolMetadata[] builtIn = { TodayTasks, FocusStatus, StartFocus, CompleteTodo, UpdateTodo, ListTodos, CreateTodo, OpenUrl, OpenApp, ListDir, ReadTextFile };
+    internal static bool IsBuiltIn(ToolMetadata item) { return Array.IndexOf(builtIn, item) >= 0; }
+
     public ToolMetadata(string name, string description, ToolAccess access, bool canReturnResultToModel)
     {
         Name = name;
@@ -92,6 +106,7 @@ internal sealed class AgentTools
     public sealed class Request
     {
         internal readonly AgentTools Owner;
+        internal readonly ToolIntent Intent;
         internal readonly int PersonaVersion, EnableVersion;
         internal readonly string ToolName, PersonaId;
         internal readonly bool RequiresProposal;
@@ -100,10 +115,11 @@ internal sealed class AgentTools
         public readonly string IntentText;
         public readonly ReadOnlyCollection<ToolMetadata> Catalog;
 
-        internal Request(AgentTools owner, Guid requestId, string toolName, string intentText,
+        internal Request(AgentTools owner, ToolIntent intent, Guid requestId, string toolName, string intentText,
             string personaId, int personaVersion, int enableVersion, bool requiresProposal, ToolMetadata[] catalog)
         {
             Owner = owner;
+            Intent = intent;
             RequestId = requestId;
             ToolName = toolName;
             IntentText = intentText;
@@ -159,6 +175,26 @@ internal sealed class AgentTools
     public Request BeginRequest(ToolIntent intent, bool requiresProposal = false, Guid? requestId = null)
     {
         string name, text;
+        ResolveIntent(intent, out name, out text);
+        lock (gate)
+        {
+            Registration tool;
+            tools.TryGetValue(name, out tool);
+            var catalog = tool != null && tool.Enabled ? new[] { tool.Metadata } : new ToolMetadata[0];
+            return new Request(this, intent, requestId ?? Guid.NewGuid(), name, text, personaId(), personaVersion(),
+                tool == null ? -1 : tool.EnableVersion, requiresProposal, catalog);
+        }
+    }
+
+    internal static bool IsFixedIntent(Request request)
+    {
+        string name, text;
+        ResolveIntent(request.Intent, out name, out text);
+        return name == request.ToolName && text == request.IntentText;
+    }
+
+    private static void ResolveIntent(ToolIntent intent, out string name, out string text)
+    {
         switch (intent)
         {
             case ToolIntent.ListDir:
@@ -206,15 +242,6 @@ internal sealed class AgentTools
                 text = FocusStatusQuery.UserQuestion;
                 break;
             default: throw new ArgumentOutOfRangeException("intent");
-        }
-
-        lock (gate)
-        {
-            Registration tool;
-            tools.TryGetValue(name, out tool);
-            var catalog = tool != null && tool.Enabled ? new[] { tool.Metadata } : new ToolMetadata[0];
-            return new Request(this, requestId ?? Guid.NewGuid(), name, text, personaId(), personaVersion(),
-                tool == null ? -1 : tool.EnableVersion, requiresProposal, catalog);
         }
     }
 
@@ -379,7 +406,7 @@ internal static class TodayTaskQuery
 
     public static void Register(AgentTools tools, Func<ToolResult> read)
     {
-        tools.RegisterRead(new ToolMetadata(ToolName, "读取今天尚未完成的学习任务。", ToolAccess.ReadOnly, false),
+        tools.RegisterRead(ToolMetadata.TodayTasks,
             arguments => arguments.Count == 0, arguments => read());
     }
 
@@ -427,7 +454,7 @@ internal static class FocusStatusQuery
 
     public static void Register(AgentTools tools, Func<ToolResult> read)
     {
-        tools.RegisterRead(new ToolMetadata(ToolName, "读取当前专注阶段和剩余秒数。", ToolAccess.ReadOnly, false),
+        tools.RegisterRead(ToolMetadata.FocusStatus,
             arguments => arguments.Count == 0, arguments => read());
     }
 
@@ -487,7 +514,7 @@ internal static class StartFocusTool
 
     public static void Register(AgentTools tools, Func<int, int, Func<bool>, Task<ToolResult>> start)
     {
-        tools.RegisterWrite(new ToolMetadata(Name, "预览并确认开始一轮专注。", ToolAccess.Write, false),
+        tools.RegisterWrite(ToolMetadata.StartFocus,
             args => {
                 object minutes, version;
                 return args.Count == 2 && args.TryGetValue("minutes", out minutes) && minutes is int &&

@@ -108,6 +108,7 @@ internal sealed partial class ShuanglingDesktop
         };
         row.Children.Add(FormButton("关闭天气动作", delegate {
             weatherLookupVersion++;
+            OutboundPolicy.Invalidate();
             companion.City = null; SetWeatherReaction(WeatherReaction.None); weatherSummary = "天气动作已关闭"; WeatherStatus(); SaveCompanion(); city.Clear();
         }));
         panel.Children.Add(row);
@@ -142,6 +143,7 @@ internal sealed partial class ShuanglingDesktop
             if (picker.ShowDialog() == true)
             {
                 var selected = (WeatherPlace)results.SelectedItem;
+                OutboundPolicy.Invalidate();
                 companion.City = selected.ToString();
                 companion.Latitude = selected.Latitude;
                 companion.Longitude = selected.Longitude;
@@ -153,7 +155,8 @@ internal sealed partial class ShuanglingDesktop
             }
             else weatherSummary = companion.City ?? "请先设置城市";
         }
-        catch (Exception error) { weatherSummary = "联网搜索暂不可用，国内城市可试试中文全名。"; System.Diagnostics.Debug.WriteLine(error.GetType().Name); }
+        catch (OutboundDenied) { weatherSummary = "本地数据政策已阻止请求。"; }
+        catch (Exception) { weatherSummary = "联网搜索暂不可用，国内城市可试试中文全名。"; }
         finally { findingCity = false; WeatherStatus(); }
     }
 
@@ -173,14 +176,14 @@ internal sealed partial class ShuanglingDesktop
                 + (snapshot.FromBackup ? " · MET Norway" : " · Open-Meteo");
             if (snapshot.FromBackup) nextWeatherRefresh = DateTime.UtcNow.AddHours(3);
         }
-        catch (Exception error)
+        catch (OutboundDenied) { weatherSummary = "本地数据政策已阻止请求。"; }
+        catch (Exception)
         {
             if (companion.City == city && companion.Latitude == lat && companion.Longitude == lon)
             {
                 weatherSummary = city + " · 城市已保存，暂未取到天气，稍后重试";
                 nextWeatherRefresh = DateTime.UtcNow.AddMinutes(5);
             }
-            System.Diagnostics.Debug.WriteLine(error.GetType().Name);
         }
         finally { applyingWeather = false; WeatherStatus(); }
     }

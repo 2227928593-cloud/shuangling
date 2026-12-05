@@ -119,8 +119,7 @@ internal static class PetWeatherService
         // Preserve OS defaults on current Windows, and enable TLS 1.2 for older .NET Framework defaults.
         if ((int)ServicePointManager.SecurityProtocol != 0)
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(7), MaxResponseContentBufferSize = 1048576 };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ShuanglingDeskPet/1.0 (https://github.com/2227928593-cloud/shuangling)");
+        var client = new HttpClient(OutboundPolicy.Handler()) { Timeout = TimeSpan.FromSeconds(7), MaxResponseContentBufferSize = 1048576 };
         return client;
     }
 
@@ -129,12 +128,14 @@ internal static class PetWeatherService
         return new JavaScriptSerializer().DeserializeObject(value) as Dictionary<string, object>;
     }
 
-    public static async Task<List<WeatherPlace>> FindCity(string input)
+    public static Task<List<WeatherPlace>> FindCity(string input) { return FindCity(ActiveClient, input); }
+
+    internal static async Task<List<WeatherPlace>> FindCity(HttpClient client, string input)
     {
+        var version = OutboundPolicy.Version;
         var local = ChinaWeatherDirectory.Mainland.Search(input);
         if (local.Count != 0) return local;
-        string address = "https://geocoding-api.open-meteo.com/v1/search?name=" + Uri.EscapeDataString(input) + "&count=8&language=zh";
-        var parsed = Parse(await ActiveClient.GetStringAsync(address).ConfigureAwait(false));
+        var parsed = Parse(await OutboundPolicy.City(client, version, input).ConfigureAwait(false));
         object result;
         if (parsed == null || !parsed.TryGetValue("results", out result)) return new List<WeatherPlace>();
         return ((IEnumerable)result).OfType<Dictionary<string, object>>()
@@ -143,15 +144,17 @@ internal static class PetWeatherService
                 .Where(x => x.Length > 0).Distinct()), Number(p["latitude"]), Number(p["longitude"]))).ToList();
     }
 
-    public static async Task<WeatherSnapshot> Forecast(double latitude, double longitude)
+    public static Task<WeatherSnapshot> Forecast(double latitude, double longitude)
     {
-        string primary = String.Format(CultureInfo.InvariantCulture,
-            "https://api.open-meteo.com/v1/forecast?latitude={0:0.####}&longitude={1:0.####}&current=temperature_2m,weather_code", latitude, longitude);
-        try { return ReadOpenMeteo(await ActiveClient.GetStringAsync(primary).ConfigureAwait(false)); }
-        catch (Exception error) { System.Diagnostics.Debug.WriteLine("Open-Meteo: " + error.GetType().Name); }
-        string backup = String.Format(CultureInfo.InvariantCulture,
-            "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={0:0.####}&lon={1:0.####}", latitude, longitude);
-        return ReadBackup(await ActiveClient.GetStringAsync(backup).ConfigureAwait(false));
+        return Forecast(ActiveClient, latitude, longitude, OutboundPolicy.Version);
+    }
+
+    internal static async Task<WeatherSnapshot> Forecast(HttpClient client, double latitude, double longitude, long version)
+    {
+        try { return ReadOpenMeteo(await OutboundPolicy.Weather(client, version, latitude, longitude, false).ConfigureAwait(false)); }
+        catch (HttpRequestException) { }
+        catch (TaskCanceledException) { }
+        return ReadBackup(await OutboundPolicy.Weather(client, version, latitude, longitude, true).ConfigureAwait(false));
     }
 
     internal static WeatherSnapshot ReadOpenMeteo(string raw)

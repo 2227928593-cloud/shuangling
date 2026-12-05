@@ -9,6 +9,14 @@ internal static class WeatherTests
     {
         try
         {
+            if (args.Contains("--test-trace-denial"))
+            {
+                OutboundPolicy.VerifyTraceDenial().GetAwaiter().GetResult();
+                return 0;
+            }
+            OutboundPolicy.TestDiagnosticConfiguration();
+            OutboundPolicy.TestBoundary().GetAwaiter().GetResult();
+            Console.WriteLine("PASS: outbound snapshots, fail-closed transport, weather fallback, real redirects and cookies");
             var db = ChinaWeatherDirectory.Mainland;
             Check(db.Count >= 4000 && db.Regions == 31, "mainland index coverage");
             Check(db.Search("深圳").First().Region == "广东" && db.Search("广东深圳").First().Name == "深圳市", "simplified search and province prefix");

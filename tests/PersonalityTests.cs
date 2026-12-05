@@ -29,7 +29,7 @@ internal static class PersonalityTests
             FocusPreference(root);
             Emotion();
             TodayTasks().GetAwaiter().GetResult();
-            Model().GetAwaiter().GetResult();
+            Model(root).GetAwaiter().GetResult();
             ToolModel().GetAwaiter().GetResult();
             ReadQueryIntentsAndFocus();
             NewReadToolModel(root).GetAwaiter().GetResult();
@@ -220,42 +220,104 @@ internal static class PersonalityTests
         Check(mood.At(Epoch) == "calm", "unsupported mood fallback");
     }
 
-    private static async Task Model()
+    private static async Task Model(string root)
     {
         var handler = new ModelProbe();
         var model = new PersonaModel(new HttpClient(handler));
-        var data = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
-        var persona = new PetPersona { Name = "A", Prompt = "be gentle" };
-        var memory = new PersonaMemory();
+        var store = new PersonalityStore(root);
+        var data = store.Data;
+        data.Endpoint = "https://localhost:9999/v1/chat/completions"; data.Model = "unit-test";
+        var persona = store.SaveProfile(new PetPersona { Name = "A", Prompt = "be gentle" }, null);
+        data.Active = persona.Id;
+        data.Proactive = true;
+        var memory = store.MemoryFor(persona.Id);
+        memory.AddNote("SENTINEL_EXPIRED_NOTE");
+        for (int i = 0; i < 4; i++) memory.AddNote("old-note-" + i);
+        memory.AddTurn("user", "SENTINEL_EXPIRED_TURN", Epoch);
+        for (int i = 0; i < 6; i++) memory.AddTurn("user", "old-turn-" + i, Epoch);
         memory.AddNote("pinned context");
         memory.AddTurn("user", "hello", Epoch);
-        var context = new InteractionContext { App = "Coding", Mood = "calm", Hour = 10 };
+        store.MemoryFor("other").AddNote("SENTINEL_OTHER");
+        memory.Topics.Add("SENTINEL_TOPIC");
+        memory.AddNote("SENTINEL_NOTE");
+        memory.AddTurn("user", "SENTINEL_HISTORY", Epoch);
         handler.Output = "{\"text\":\"Hi\",\"emotion\":\"happy\",\"action\":\"launch\",\"initiate\":true}";
-        var reply = await model.ReplyAsync(data, persona, memory, context, "timer-1", true, CancellationToken.None);
+        var reply = await model.ReplyAsync(store, "timer-1", true, CancellationToken.None);
         Check(reply.Text == "Hi" && reply.Emotion == "happy" && reply.Action == "" && reply.Initiate, "structured reply allowlist");
-        Check(handler.Body.Contains("pinned context") && handler.Body.Contains("be gentle") && handler.Body.Contains("hello"), "minimal request context");
+        Check(!handler.Body.Contains("pinned context") && !handler.Body.Contains("be gentle") && !handler.Body.Contains("hello") && handler.Body.Contains("timer-1"), "proactive uses only trigger");
         string originalBody = handler.Body;
         memory.AskToRecordNextStep = true;
         handler.Output = "{\"initiate\":false}";
-        Check(!(await model.ReplyAsync(data, persona, memory, context, "timer-1", true, CancellationToken.None)).Initiate, "model can abstain");
+        Check(!(await model.ReplyAsync(store, "timer-1", true, CancellationToken.None)).Initiate, "model can abstain");
         Check(handler.Body == originalBody, "local preference does not change proactive HTTP payload");
         memory.AskToRecordNextStep = false;
-        await model.ReplyAsync(data, persona, memory, context, null, false, CancellationToken.None);
+        await model.ReplyAsync(store, null, false, CancellationToken.None);
+        Check(handler.Body.Contains("pinned context") && handler.Body.Contains("be gentle") && handler.Body.Contains("hello"), "chat source allowlist");
+        Check(handler.Body.Contains("SENTINEL_NOTE") && handler.Body.Contains("SENTINEL_HISTORY") && !handler.Body.Contains("SENTINEL_OTHER") && !handler.Body.Contains("SENTINEL_TOPIC"), "chat source isolation");
+        var chat = new JavaScriptSerializer().Deserialize<ToolModelRequest>(handler.Body);
+        Check(chat.messages.Length == 10 && chat.messages[0].role == "system" && chat.messages[1].role == "system" &&
+            chat.messages[1].content.Contains("SENTINEL_NOTE") && chat.messages[9].role == "user" &&
+            chat.messages[9].content == "SENTINEL_HISTORY" && !handler.Body.Contains("SENTINEL_EXPIRED"), "approved chat windows and sources");
         string explicitNoBody = handler.Body;
         memory.AskToRecordNextStep = null;
-        await model.ReplyAsync(data, persona, memory, context, null, false, CancellationToken.None);
+        await model.ReplyAsync(store, null, false, CancellationToken.None);
         Check(handler.Body == explicitNoBody, "local preference does not change chat HTTP payload");
+        await model.PreviewAsync(data, persona, CancellationToken.None);
+        Check(handler.Body.Contains("be gentle") && !handler.Body.Contains("SENTINEL_"), "preview source isolation");
+        var before = handler.Calls;
+        try { await model.ReplyAsync(store, "SENTINEL_TOPIC", true, CancellationToken.None); } catch (OutboundDenied) { }
+        Check(handler.Calls == before, "unknown proactive trigger denied");
         handler.Output = "{\"name\":\"Little Dragon\",\"description\":\"warm\",\"prompt\":\"a full prompt\",\"initiative\":71,\"closeness\":28,\"humor\":55}";
         Check((await model.GenerateAsync(data, "friendly dragon", CancellationToken.None)).Initiative == 71, "profile generation");
-        foreach (string url in new[] { "http://example.com/v1/chat/completions", "https://user:pass@example.com/v1/chat/completions" })
+        Check(handler.Body.Contains("friendly dragon") && !handler.Body.Contains("be gentle") && !handler.Body.Contains("SENTINEL_"), "generation source isolation");
+        var registry = new AgentTools(() => data.Active, () => 0);
+        foreach (var field in typeof(ToolMetadata).GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic))
+        {
+            if (field.FieldType != typeof(ToolMetadata)) continue;
+            var metadata = (ToolMetadata)field.GetValue(null);
+            if (metadata.Access == ToolAccess.ReadOnly)
+                registry.RegisterRead(metadata, args => true, args => new ToolResult(ToolStatus.Success, "SENTINEL_FILE_RESULT"));
+            else registry.RegisterWrite(metadata, args => true, (id, args, begin) => Task.FromResult(new ToolResult(ToolStatus.Success, "SENTINEL_TODO_RESULT")));
+        }
+        var staleProposal = registry.BeginRequest(ToolIntent.TodayTasks, true);
+        int beforeDisable = handler.Calls;
+        OutboundPolicy.ChangeBeforeTestSend = () => registry.SetEnabled(staleProposal.ToolName, false);
+        try { await model.ProposeToolAsync(data, staleProposal, CancellationToken.None); } catch (OutboundDenied) { }
+        Check(handler.Calls == beforeDisable, "tool disabled before dispatch must stop");
+        registry.SetEnabled(staleProposal.ToolName, true);
+        foreach (ToolIntent intent in Enum.GetValues(typeof(ToolIntent)))
+        {
+            var operation = registry.BeginRequest(intent, true);
+            handler.Output = new JavaScriptSerializer().Serialize(new { name = operation.ToolName, arguments = new object() });
+            int calls = handler.Calls;
+            await model.ProposeToolAsync(data, operation, CancellationToken.None);
+            var wire = new JavaScriptSerializer().Deserialize<ToolModelRequest>(handler.Body);
+            Check(handler.Calls == calls + 1 && wire.messages.Length == 2 && wire.messages[1].content == operation.IntentText &&
+                wire.messages[0].content.Contains(operation.ToolName) && !handler.Body.Contains("SENTINEL_") &&
+                !handler.Body.Contains(operation.RequestId.ToString()), "all tool proposal source boundaries");
+        }
+        foreach (string url in new[] { "http://example.com/v1/chat/completions", "http://localhost:9999/v1/chat/completions", "https://user:pass@example.com/v1/chat/completions" })
         {
             bool rejected = false;
             try { PersonaModel.Endpoint(url); } catch (ArgumentException) { rejected = true; }
             Check(rejected, "unsafe endpoint accepted");
         }
+        foreach (Action change in new Action[] {
+            () => data.Endpoint = "https://synthetic.invalid/v1/chat/completions",
+            () => data.Active = "other",
+            () => { OutboundPolicy.Invalidate(); },
+            () => { var previous = data.Active; data.Active = "other"; OutboundPolicy.Invalidate(); data.Active = previous; OutboundPolicy.Invalidate(); }
+        })
+        {
+            data.Endpoint = "https://localhost:9999/v1/chat/completions"; data.Active = persona.Id;
+            int count = handler.Calls;
+            OutboundPolicy.ChangeBeforeTestSend = change;
+            try { await model.GenerateAsync(data, "synthetic", CancellationToken.None); } catch (OutboundDenied) { }
+            Check(handler.Calls == count, "configuration changed before dispatch");
+        }
         handler.Output = "garbage";
         bool invalid = false;
-        try { await model.ReplyAsync(data, persona, memory, context, null, false, CancellationToken.None); }
+        try { await model.ReplyAsync(store, null, false, CancellationToken.None); }
         catch (FormatException) { invalid = true; }
         Check(invalid, "malformed output accepted");
     }
@@ -308,7 +370,7 @@ internal static class PersonalityTests
     {
         var handler = new ModelProbe { Output = "{\"name\":\"get_today_tasks\",\"arguments\":{}}" };
         var model = new PersonaModel(new HttpClient(handler));
-        var data = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        var data = new PersonalityData { Endpoint = "https://localhost:9999/v1/chat/completions", Model = "unit-test" };
         data.Memory["preset-cute"] = new PersonaMemory { AskToRecordNextStep = true };
         data.Memory["preset-cute"].AddNote("PRIVATE_NOTE");
         data.Memory["preset-cute"].AddTurn("user", @"C:\PRIVATE_PATH\clip.txt", Epoch);
@@ -318,7 +380,7 @@ internal static class PersonalityTests
             reads++;
             return new ToolResult(ToolStatus.Success, "PRIVATE_TODO_RESULT");
         });
-        tools.RegisterWrite(new ToolMetadata(TodoTool.Name, "预览明日待办。", ToolAccess.Write, false), args => true,
+        tools.RegisterWrite(ToolMetadata.CreateTodo, args => true,
             (id, args, begin) => {
                 writes++;
                 return Task.FromResult(new ToolResult(ToolStatus.Success, "PRIVATE_TODO_RESULT"));
@@ -433,7 +495,7 @@ internal static class PersonalityTests
     {
         var handler = new ModelProbe();
         var model = new PersonaModel(new HttpClient(handler));
-        var data = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        var data = new PersonalityData { Endpoint = "https://localhost:9999/v1/chat/completions", Model = "unit-test" };
         var tools = new AgentTools(() => "test-persona", () => 0);
         var store = new TodoStore(root);
         string file = Path.Combine(root, "todos.json");
@@ -480,7 +542,7 @@ internal static class PersonalityTests
             focusReads++;
             return FocusStatusQuery.Read(Epoch, DateTime.MinValue, paused, false).ToLocalResult();
         });
-        tools.RegisterWrite(new ToolMetadata(TodoTool.Name, "写入待办。", ToolAccess.Write, false), args => true,
+        tools.RegisterWrite(ToolMetadata.CreateTodo, args => true,
             (id, args, begin) => { writes++; return Task.FromResult(AgentTools.Denied()); });
 
         foreach (var intent in new[] { ToolIntent.ListTodos, ToolIntent.GetFocusStatus })
@@ -552,7 +614,7 @@ internal static class PersonalityTests
 
     public sealed class ToolModelRequest
     {
-        public PersonaModel.Message[] messages { get; set; }
+        public OutboundPolicy.Message[] messages { get; set; }
     }
 
 
@@ -571,7 +633,7 @@ internal static class PersonalityTests
             !new[] { "不要开始专注", "「开始专注」", "开始专注 25 分钟" }.Any(StartFocusTool.Matches), "explicit focus intent");
         var handler = new ModelProbe { Output = "{\"name\":\"start_focus\",\"arguments\":{}}" };
         var model = new PersonaModel(new HttpClient(handler));
-        var data = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        var data = new PersonalityData { Endpoint = "https://localhost:9999/v1/chat/completions", Model = "unit-test" };
         var operation = tools.BeginRequest(ToolIntent.StartFocus, true);
         var entry = operation.Catalog.Single();
         Check(entry.Name == StartFocusTool.Name && entry.Access == ToolAccess.Write && !entry.CanReturnResultToModel &&
@@ -629,7 +691,7 @@ internal static class PersonalityTests
         File.WriteAllText(Path.Combine(root, "todos.json"), json.Serialize(new[] { target }));
         var handler = new ModelProbe { Output = "{\"name\":\"update_todo\",\"arguments\":{}}" };
         var model = new PersonaModel(new HttpClient(handler));
-        var data = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        var data = new PersonalityData { Endpoint = "https://localhost:9999/v1/chat/completions", Model = "unit-test" };
         var request = tools.BeginRequest(ToolIntent.UpdateTodo, true);
         var entry = request.Catalog.Single();
         Check(entry.Name == UpdateTodoTool.Name && entry.Access == ToolAccess.Write && !entry.CanReturnResultToModel &&
@@ -677,5 +739,16 @@ internal static class PersonalityTests
             string body = new JavaScriptSerializer().Serialize(new { choices = new[] { new { message = new { content = Output } } } });
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
         }
+    }
+}
+
+internal static partial class OutboundPolicy
+{
+    internal static Action ChangeBeforeTestSend;
+    static partial void BeforeDispatch(OutboundUse use)
+    {
+        var change = ChangeBeforeTestSend;
+        ChangeBeforeTestSend = null;
+        if (change != null) change();
     }
 }

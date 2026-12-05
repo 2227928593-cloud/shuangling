@@ -53,7 +53,7 @@ internal static class FileToolTests
             catalog.Notice.Contains("ID 重复"), "roots enforce absolute path and case-insensitive duplicate IDs");
 
         foreach (var ext in new[] { "txt", "md", "json", "csv", "log" })
-            File.WriteAllText(Path.Combine(root, "valid." + ext), "标记 " + ext, new UTF8Encoding(true));
+            File.WriteAllText(Path.Combine(root, "valid." + ext), "标记 SENTINEL_FILE_CONTENT " + ext, new UTF8Encoding(true));
         File.WriteAllText(Path.Combine(root, "invalid.txt.exe"), "not a text extension");
         File.WriteAllBytes(Path.Combine(root, "binary.txt"), new byte[] { 0x41, 0, 0x42, 0x43 });
         File.WriteAllText(Path.Combine(root, "pdf.txt"), "%PDF-1.7\nascii content");
@@ -92,7 +92,7 @@ internal static class FileToolTests
             list.Entries.Single(entry => entry.Name == name), CancellationToken.None, () => true);
 
         foreach (var ext in new[] { "txt", "md", "json", "csv", "log" })
-            Check((await execute(select("valid." + ext))).Text == "标记 " + ext, "supported extension and UTF-8 BOM");
+            Check((await execute(select("valid." + ext))).Text == "标记 SENTINEL_FILE_CONTENT " + ext, "supported extension and UTF-8 BOM");
         Check((await execute(select("empty.txt"))).Text == "空文件", "empty file is allowed");
         foreach (string invalid in new[] { "binary.txt", "pdf.txt", "bad.txt" })
             Check((await execute(select(invalid))).Status == ToolStatus.Failed, "unsupported encoding or binary: " + invalid);
@@ -131,6 +131,9 @@ internal static class FileToolTests
         File.WriteAllText(Path.Combine(root, "replace.txt"), "new");
         Check((await execute(select("replace.txt"))).Status == ToolStatus.Denied && bytes == 0, "file identity changed since listing");
 
+        var localResult = await execute(select("valid.txt"));
+        Check(localResult.Status == ToolStatus.Success && localResult.Text.Contains("SENTINEL_FILE_CONTENT"), "synthetic file result fixture");
+
         for (int i = 0; i < 1200; i++) File.WriteAllText(Path.Combine(root, "entry-" + i + ".dat"), "");
         visited = 0;
         list = await execute(dir) as FileTools.Result;
@@ -144,7 +147,7 @@ internal static class FileToolTests
         }
         stop = null;
 
-        await ModelBoundary(tools, dir, adjacent);
+        await ModelBoundary(tools, dir, adjacent, new PersonalityStore(directory));
         var staleList = await execute(dir);
         File.AppendAllText(config, " ");
         bool displayed = false;
@@ -153,11 +156,12 @@ internal static class FileToolTests
         Console.WriteLine("PASS: file roots, native metadata, containment and selection IDs, 500 item cancellation, UTF-8/security and byte caps");
     }
 
-    private static async Task ModelBoundary(AgentTools tools, FileTools.Operation dir, string adjacent)
+    private static async Task ModelBoundary(AgentTools tools, FileTools.Operation dir, string adjacent, PersonalityStore store)
     {
         var handler = new Probe();
         var model = new PersonaModel(new HttpClient(handler));
-        var settings = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        var settings = store.Data;
+        settings.Endpoint = "https://localhost:9999/v1/chat/completions"; settings.Model = "unit-test";
         foreach (var intent in new[] { ToolIntent.ListDir, ToolIntent.ReadTextFile })
         {
             var request = tools.BeginRequest(intent, true);
@@ -166,7 +170,7 @@ internal static class FileToolTests
             var proposal = await model.ProposeToolAsync(settings, request, CancellationToken.None);
             Check(entry.Access == ToolAccess.ReadOnly && !entry.CanReturnResultToModel &&
                 tools.ValidateProposal(request, proposal) == null && !handler.Body.Contains(adjacent) &&
-                !handler.Body.Contains("secret.txt") && !handler.Body.Contains("OUTSIDE_MARKER") &&
+                !handler.Body.Contains("SENTINEL_FILE_CONTENT") && !handler.Body.Contains("secret.txt") && !handler.Body.Contains("OUTSIDE_MARKER") &&
                 tools.ValidateProposal(request, new AgentToolCall(entry.Name, new Dictionary<string, object> {
                     { "selection", "file supplied by model" }
                 })).Status == ToolStatus.InvalidArguments, "only a fixed intent/empty proposal is sent and accepted");
@@ -175,6 +179,10 @@ internal static class FileToolTests
         Check((await tools.ExecuteAsync(query, dir.Call())).Status == ToolStatus.Success && handler.Calls == 2,
             "listing does not cause a follow-up HTTP request");
 
+        store.MemoryFor(store.Active.Id).AddTurn("user", "SENTINEL_CHAT_AFTER_READ", DateTime.UtcNow);
+        await model.ReplyAsync(store, null, false, CancellationToken.None);
+        Check(handler.Calls == 3 && handler.Body.Contains("SENTINEL_CHAT_AFTER_READ") &&
+            !handler.Body.Contains("SENTINEL_FILE_CONTENT") && !handler.Body.Contains(adjacent), "chat after real file read");
         var timedOut = tools.BeginRequest(ToolIntent.ListDir, true);
         handler.Name = FileTools.ReadText;
         var wrongTool = await model.ProposeToolAsync(settings, timedOut, CancellationToken.None);

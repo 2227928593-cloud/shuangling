@@ -85,7 +85,7 @@ internal static class LaunchPresetTests
         var webRequest = tools.BeginRequest(ToolIntent.OpenUrl, true);
         var handler = new Probe();
         var model = new PersonaModel(new HttpClient(handler));
-        var settings = new PersonalityData { Endpoint = "http://localhost:9999/v1/chat/completions", Model = "unit-test" };
+        var settings = new PersonalityData { Endpoint = "https://localhost:9999/v1/chat/completions", Model = "unit-test" };
         var proposal = await model.ProposeToolAsync(settings, webRequest, CancellationToken.None);
         var metadata = webRequest.Catalog.Single();
         Check(metadata.Name == LaunchPresets.OpenUrl && metadata.Access == ToolAccess.Write && !metadata.CanReturnResultToModel &&

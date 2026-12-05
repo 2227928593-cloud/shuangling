@@ -78,6 +78,11 @@ internal sealed partial class ShuanglingDesktop
                 ShowTaskResult("工具权限已变更，请重新预览。");
             }
         }
+        catch (OutboundDenied)
+        {
+            agentTools.Reject(operation);
+            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult("本地数据政策已阻止请求。");
+        }
         catch (Exception)
         {
             agentTools.Reject(operation);

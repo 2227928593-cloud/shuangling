@@ -192,14 +192,15 @@ internal sealed partial class ShuanglingDesktop
             PersonaReply sample;
             using (var request = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
                 sample = PersonaModel.Configured(identities.Data)
-                    ? await personaModel.ReplyAsync(identities.Data, draft, memory, context, null, false, request.Token)
+                    ? await personaModel.PreviewAsync(identities.Data, draft, request.Token)
                     : LocalReply(draft, memory, context, "timer-1", true);
             if (revision != editorVersion || personalityWindow == null) return;
             if (String.IsNullOrWhiteSpace(sample.Text)) { SocialStatus("这次预览没有收到对白。"); return; }
             SocialRender(sample, false);
             SocialStatus("预览 · " + sample.Text);
         }
-        catch (Exception error) { identities.Log("preview", error.GetType().Name); SocialStatus("预览失败，请检查模型配置。"); }
+        catch (OutboundDenied) { SocialStatus("本地数据政策已阻止请求。"); }
+        catch (Exception) { identities.Log("preview", "request_failed"); SocialStatus("预览失败，请检查模型配置。"); }
     }
     private async void GeneratePersona()
     {
@@ -220,7 +221,8 @@ internal sealed partial class ShuanglingDesktop
                 SocialStatus("草稿生成完成，可继续编辑后保存。");
             }
         }
-        catch (Exception error) { identities.Log("generate", error.GetType().Name); SocialStatus("生成失败，请核对模型配置或稍后重试。"); }
+        catch (OutboundDenied) { SocialStatus("本地数据政策已阻止请求。"); }
+        catch (Exception) { identities.Log("generate", "request_failed"); SocialStatus("生成失败，请核对模型配置或稍后重试。"); }
         finally { generatingPersona = false; }
     }
 
@@ -363,9 +365,9 @@ internal sealed partial class ShuanglingDesktop
         var panel = FormPanel();
         panel.Children.Add(proactiveOption = Option("允许她主动开口", settings.Proactive, SetProactive));
         panel.Children.Add(Option("对话勿扰", settings.Quiet, delegate(bool v) { settings.Quiet = v; ChangePersonality(); SavePersonality(); }));
-        panel.Children.Add(Option("随机定时", settings.Timer, delegate(bool v) { settings.Timer = v; ResetProactive(); SavePersonality(); }));
-        panel.Children.Add(Option("事件提示（切换应用类别、回到电脑或完成专注）", settings.Events, delegate(bool v) { settings.Events = v; ResetProactive(); SavePersonality(); }));
-        panel.Children.Add(Option("智能判断（本地筛选，可用模型进一步判断）", settings.Smart, delegate(bool v) { settings.Smart = v; ResetProactive(); SavePersonality(); }));
+        panel.Children.Add(Option("随机定时", settings.Timer, delegate(bool v) { settings.Timer = v; OutboundPolicy.Invalidate(); ResetProactive(); SavePersonality(); }));
+        panel.Children.Add(Option("事件提示（切换应用类别、回到电脑或完成专注）", settings.Events, delegate(bool v) { settings.Events = v; OutboundPolicy.Invalidate(); ResetProactive(); SavePersonality(); }));
+        panel.Children.Add(Option("智能判断（本地筛选，可用模型进一步判断）", settings.Smart, delegate(bool v) { settings.Smart = v; OutboundPolicy.Invalidate(); ResetProactive(); SavePersonality(); }));
         var frequency = SliderRow(panel, "平均间隔（分钟）", PersonalityData.MinimumFrequency, 180, settings.Frequency);
         var cooldown = SliderRow(panel, "最短冷却（分钟）", PersonalityData.MinimumCooldown, 180, settings.Cooldown);
         panel.Children.Add(FormButton("保存频率和冷却", delegate {
@@ -376,7 +378,7 @@ internal sealed partial class ShuanglingDesktop
         var endpoint = SocialBox(500); endpoint.Text = settings.Endpoint ?? ""; panel.Children.Add(endpoint);
         panel.Children.Add(Label("模型名"));
         var model = SocialBox(120); model.Text = settings.Model ?? ""; panel.Children.Add(model);
-        panel.Children.Add(Label("密钥从 Windows 环境变量 SHUANGLING_API_KEY 读取。启用联网模型后，回答会发送角色设定、近期对话、显式记忆和基本活动类别。"));
+        panel.Children.Add(Label("密钥从 Windows 环境变量 SHUANGLING_API_KEY 读取。普通联网聊天会发送当前人格设定、最近 8 条对话和最近 6 条显式笔记。主动对话仅发送固定触发码。"));
         panel.Children.Add(FormButton("保存模型配置", delegate {
             string proposed = endpoint.Text.Trim();
             string tag = model.Text.Trim();
