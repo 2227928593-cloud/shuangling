@@ -217,6 +217,7 @@ internal sealed partial class ShuanglingDesktop : Window
         timer.Tick += delegate { Animate(); };
         ConnectRecycleDrop(overlay);
         Closed += delegate {
+            InvalidateReminder();
             timer.Stop();
             CancelToy();
             CloseFireScene();
@@ -1553,8 +1554,9 @@ internal sealed partial class ShuanglingDesktop : Window
         Play(Idle);
     }
 
-    private static IntPtr KeepDesktopFocus(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    private IntPtr KeepDesktopFocus(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        HandleReminderPower(message, wParam);
         if (message != 0x21) return IntPtr.Zero; // WM_MOUSEACTIVATE
         handled = true;
         return new IntPtr(3); // MA_NOACTIVATE, still deliver the click.

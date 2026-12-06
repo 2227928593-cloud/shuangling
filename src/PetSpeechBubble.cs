@@ -17,19 +17,20 @@ internal sealed partial class ShuanglingDesktop
     private IntPtr speechHandle;
     private long speechUntil;
 
-    private void SpeakDialogue(string words, bool audible)
+    private void SpeakDialogue(string words, bool audible, Func<bool> reminderEligible = null)
     {
         if (handle != IntPtr.Zero && IsVisible)
         {
             if (speechWindow == null) BuildSpeechWindow();
             companionEffect.Visibility = Visibility.Collapsed;
+            reminderBubble = reminderEligible != null;
             speechText.Text = words;
             speechUntil = clock.ElapsedMilliseconds + Clamp(1700 + words.Length * 115, 2600, 6200);
             if (!speechWindow.IsVisible) speechWindow.Show();
             speechWindow.UpdateLayout();
             PositionSpeechBubble();
         }
-        if (audible) Talk(words);
+        if (audible && (reminderEligible == null || reminderEligible())) Talk(words, reminderEligible != null);
     }
 
     private void BuildSpeechWindow()
