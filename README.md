@@ -4,7 +4,11 @@
 
 ## 下载
 
-[下载 Windows 便携版](release/大肥龙桌宠.exe)。这是仓库随附的旧版，双击即可运行。要体验下面介绍的当前功能，请参照 [从源码构建](#从源码构建)。
+[**下载 Windows 便携版（EXE）**](https://github.com/2227928593-cloud/shuangling/releases/download/windows-57c85f3/Shuangling-Windows.exe) · [发布说明与 SHA-256 校验值](https://github.com/2227928593-cloud/shuangling/releases/tag/windows-57c85f3)
+
+适用于 64 位 Windows，需要 .NET Framework 4.x。下载后放在可写的文件夹里，双击即可运行。无需下载源码和素材。
+
+需要旧版时，也可下载 [仓库旧版 EXE](release/大肥龙桌宠.exe)。
 
 ## 日常操作
 
