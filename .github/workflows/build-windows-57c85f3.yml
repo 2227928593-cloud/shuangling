@@ -1,0 +1,75 @@
+name: Build Shuangling Windows portable (57c85f3)
+on:
+  push:
+    branches: ['release-build/windows-57c85f3']
+permissions:
+  contents: read
+jobs:
+  portable:
+    if: github.repository == '2227928593-cloud/shuangling' && github.ref == 'refs/heads/release-build/windows-57c85f3'
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - name: Fetch the exact accepted main revision
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $commit = '57c85f322c3b9ac881eb2f0ef6f3b35b52cbd007'
+          git init accepted
+          if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+          Set-Location accepted
+          git remote add origin https://github.com/2227928593-cloud/shuangling.git
+          git fetch --no-tags --depth 1 origin $commit
+          if ($LASTEXITCODE -ne 0) { throw 'Fetching pinned revision failed' }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD).Trim() -cne $commit) { throw 'Unexpected revision' }
+      - name: Build and run Windows regressions
+        shell: pwsh
+        working-directory: accepted
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:SHUANGLING_API_KEY -ErrorAction SilentlyContinue
+          $desktopPS = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
+          & $desktopPS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./build.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Portable build failed' }
+          $names = @('test-weather.ps1','test-personality.ps1','test-todo.ps1','test-todo-interrupt.ps1','test-read-tools-wpf.ps1','test-launch-presets-wpf.ps1','test-file-tools-wpf.ps1')
+          foreach ($name in $names) {
+            Write-Output ('Running ' + $name)
+            & $desktopPS -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path './tests' $name)
+            if ($LASTEXITCODE -ne 0) { throw ('Regression failed: ' + $name) }
+          }
+      - name: Smoke-test the single EXE and stage only the clean package
+        shell: pwsh
+        working-directory: accepted
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = @(Get-ChildItem -LiteralPath ./dist -File -Filter '*.exe' | Where-Object {$_.BaseName -like '*桌宠'})
+          if ($source.Count -ne 1 -or $source[0].Length -lt 3000000) { throw 'Unexpected standalone binary' }
+          $probe = Join-Path $env:RUNNER_TEMP ('desktop-pet-' + [Guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($probe)
+          $probeFile = Join-Path $probe 'Shuangling-Windows.exe'
+          Copy-Item -LiteralPath $source[0].FullName -Destination $probeFile
+          $app = Start-Process -FilePath $probeFile -WorkingDirectory $probe -PassThru
+          try {
+            $ready = $app.WaitForInputIdle(15000)
+            Start-Sleep -Seconds 2
+            $app.Refresh()
+            if (!$ready -or $app.HasExited) { throw 'The standalone executable did not start and stay running' }
+            Write-Output 'Standalone Windows startup passed.'
+          } finally {
+            if (!$app.HasExited) { Stop-Process -InputObject $app -ErrorAction Stop }
+          }
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'release-package'
+          [void][IO.Directory]::CreateDirectory($stage)
+          $clean = Join-Path $stage 'Shuangling-Windows.exe'
+          Copy-Item -LiteralPath $source[0].FullName -Destination $clean
+          $hash = (Get-FileHash -LiteralPath $clean -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Encoding ascii -Value ($hash + '  Shuangling-Windows.exe')
+          Write-Output ('SHA256 ' + $hash)
+      - name: Save the audited standalone build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shuangling-windows-57c85f3
+          path: release-package/
+          if-no-files-found: error
+          retention-days: 5
