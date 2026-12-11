@@ -219,6 +219,8 @@ internal sealed partial class ShuanglingDesktop
         int seconds = focusUntil == DateTime.MinValue ? pausedSeconds : Math.Max(0, (int)Math.Ceiling((focusUntil - DateTime.UtcNow).TotalSeconds));
         focusStatus.Text = seconds == 0 ? "准备开始" : (pausedSeconds != 0 ? "已暂停 " : breakTime ? "休息 " : "专注 ")
             + (seconds / 60).ToString("00") + ":" + (seconds % 60).ToString("00");
+        if (breakAppAction != null)
+            breakAppAction.Visibility = breakTime && pausedSeconds == 0 && seconds > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void PauseOrResume()

@@ -10,6 +10,7 @@ internal sealed partial class ShuanglingDesktop
 {
     private readonly MenuItem proactiveSwitch = new MenuItem { Header = "主动对话", IsCheckable = true };
     private Window personalityWindow;
+    private TabControl personalityTabs;
     private TextBlock personalityStatus, activePersonaLabel, focusPreferenceStatus, taskQueryResult;
     private ComboBox profilePicker;
     private TextBox personaName, personaDescription, personaPrompt, personaIdea, socialHistory, memoryHistory;
@@ -30,7 +31,7 @@ internal sealed partial class ShuanglingDesktop
         personalityStatus.Foreground = new SolidColorBrush(Color.FromRgb(93, 62, 116));
         DockPanel.SetDock(personalityStatus, Dock.Bottom);
         shell.Children.Add(personalityStatus);
-        var tabs = new TabControl();
+        var tabs = personalityTabs = new TabControl();
         tabs.Items.Add(new TabItem { Header = "人格", Content = Scroll(ProfileEditor()) });
         tabs.Items.Add(new TabItem { Header = "对话与记忆", Content = ChatEditor() });
         tabs.Items.Add(new TabItem { Header = "主动设置与模型", Content = Scroll(SocialSettings()) });
@@ -38,7 +39,8 @@ internal sealed partial class ShuanglingDesktop
         personalityWindow.Content = shell;
         personalityWindow.Closed += delegate {
             editorVersion++;
-            personalityWindow = null; personalityStatus = null; activePersonaLabel = focusPreferenceStatus = null;
+            personalityWindow = null; personalityTabs = null;
+            personalityStatus = null; activePersonaLabel = focusPreferenceStatus = null;
             socialHistory = memoryHistory = null;
             taskQueryResult = null;
             proactiveOption = null;
@@ -231,19 +233,32 @@ internal sealed partial class ShuanglingDesktop
         var editor = new DockPanel();
         var header = new StackPanel { Margin = new Thickness(16, 12, 16, 0) };
         header.Children.Add(activePersonaLabel = Label(""));
-        header.Children.Add(focusPreferenceStatus = Label(""));
+        activePersonaLabel.FontSize = 19;
+        activePersonaLabel.FontWeight = FontWeights.SemiBold;
+        header.Children.Add(Label("发消息、查任务，或让霜铃打开一个预设应用。"));
+        var memoryPanel = new StackPanel { Margin = new Thickness(8, 5, 8, 8) };
+        memoryPanel.Children.Add(focusPreferenceStatus = Label(""));
         var preferenceControls = new WrapPanel();
         preferenceControls.Children.Add(FormButton("询问", delegate { SetFocusNextStepPreference(true); }));
         preferenceControls.Children.Add(FormButton("不询问", delegate { SetFocusNextStepPreference(false); }));
         preferenceControls.Children.Add(FormButton("删除偏好", delegate { SetFocusNextStepPreference(null); }));
-        header.Children.Add(preferenceControls);
+        memoryPanel.Children.Add(preferenceControls);
         DockPanel.SetDock(header, Dock.Top);
         editor.Children.Add(header);
 
         var panel = FormPanel();
-        panel.Children.Add(socialHistory = SocialBox(0, 230));
+        panel.Children.Add(socialHistory = SocialBox(0, 138));
         socialHistory.IsReadOnly = true;
-        var input = SocialBox(1000, 60);
+        socialHistory.Padding = new Thickness(9);
+        var history = socialHistory;
+        personalityWindow.SizeChanged += delegate(object sender, SizeChangedEventArgs e) {
+            history.Height = e.NewSize.Height < 540 ? 62 : 138;
+        };
+        System.Windows.Automation.AutomationProperties.SetName(socialHistory, "对话记录");
+        var input = SocialBox(1000, 64);
+        input.Padding = new Thickness(9);
+        System.Windows.Automation.AutomationProperties.SetName(input, "输入消息或指令");
+        System.Windows.Automation.AutomationProperties.SetHelpText(input, "例如：开始专注。输入后用 Tab 前往发送按钮。");
         panel.Children.Add(input);
         var controls = new WrapPanel();
         controls.Children.Add(FormButton("发送", delegate {
@@ -308,21 +323,47 @@ internal sealed partial class ShuanglingDesktop
         }));
         controls.Children.Add(FormButton("查询今日任务", delegate { QueryReadTool(ToolIntent.TodayTasks); }));
         controls.Children.Add(FormButton("添加明日待办", delegate { RequestTodo("", null, false); }));
+        controls.Children.Add(FormButton("打开应用…", delegate { RequestLaunch(ToolIntent.OpenApp); }));
+        foreach (Button action in controls.Children) action.MinHeight = 34;
+        var send = (Button)controls.Children[0];
+        send.FontWeight = FontWeights.SemiBold;
+        send.MinWidth = 68;
+        if (!SystemParameters.HighContrast)
+        {
+            send.Background = new SolidColorBrush(Color.FromRgb(238, 228, 248));
+            send.Foreground = new SolidColorBrush(Color.FromRgb(65, 39, 91));
+        }
         panel.Children.Add(controls);
         panel.Children.Add(taskQueryResult = Label(""));
+        taskQueryResult.Padding = new Thickness(12, 9, 12, 9);
+        taskQueryResult.Background = SystemColors.ControlBrush;
+        taskQueryResult.Foreground = SystemColors.ControlTextBrush;
+        System.Windows.Automation.AutomationProperties.SetName(taskQueryResult, "本地执行结果");
         taskQueryResult.Visibility = Visibility.Collapsed;
-        panel.Children.Add(Label("记住的事 · 明确添加的内容只归当前人格"));
-        panel.Children.Add(memoryHistory = SocialBox(0, 95));
+        memoryPanel.Children.Add(Label("只保存你明确添加的内容，并且只归当前人格。"));
+        memoryPanel.Children.Add(memoryHistory = SocialBox(0, 95));
+        System.Windows.Automation.AutomationProperties.SetName(memoryHistory, "当前人格的本地记忆");
         memoryHistory.IsReadOnly = true;
         var note = SocialBox(350);
-        panel.Children.Add(note);
-        panel.Children.Add(FormButton("添加记忆", delegate {
+        System.Windows.Automation.AutomationProperties.SetName(note, "输入要记住的内容");
+        memoryPanel.Children.Add(note);
+        memoryPanel.Children.Add(FormButton("添加记忆", delegate {
             if (note.Text.Trim().Length == 0) return;
             identities.MemoryFor(identities.Active.Id).AddNote(note.Text);
             note.Clear(); SavePersonality(); RefreshSocialHistory();
         }));
+        var memoryExpander = new Expander { Header = "本地记忆与专注偏好", Content = memoryPanel,
+            Margin = new Thickness(0, 10, 0, 0) };
+        panel.Children.Add(memoryExpander);
         editor.Children.Add(Scroll(panel));
         return editor;
+    }
+
+    private void OpenAppFromStudy()
+    {
+        OpenPersonality();
+        personalityTabs.SelectedIndex = 1;
+        RequestLaunch(ToolIntent.OpenApp);
     }
 
     private void ShowTaskResult(string message)
@@ -351,7 +392,8 @@ internal sealed partial class ShuanglingDesktop
         var profile = identities.Active;
         var memory = identities.MemoryFor(profile.Id);
         activePersonaLabel.Text = "正在对话 · " + profile.Name + (memory.AwaitingReply ? "（等你回应）" : "");
-        socialHistory.Text = String.Join("\n\n", memory.Turns.Select(t => (t.Role == "user" ? "你" : profile.Name) + "  " + t.Text));
+        socialHistory.Text = memory.Turns.Count == 0 ? "还没有对话。试试「开始专注」，或用下方的快捷操作。" :
+            String.Join("\n\n", memory.Turns.Select(t => (t.Role == "user" ? "你" : profile.Name) + "  " + t.Text));
         socialHistory.ScrollToEnd();
         memoryHistory.Text = String.Join("\n", memory.Notes);
         bool? ask = memory.AskToRecordNextStep;

@@ -13,6 +13,8 @@ using System.Windows.Media.Imaging;
 
 internal sealed partial class ShuanglingDesktop
 {
+    private Button breakAppAction;
+
     private void OpenCompanion(int tab)
     {
         if (companionWindow != null) { companionTabs.SelectedIndex = tab; companionWindow.Activate(); return; }
@@ -24,7 +26,7 @@ internal sealed partial class ShuanglingDesktop
         companionTabs.Items.Add(new TabItem { Header = "设置", Content = SettingsPanel() });
         companionTabs.SelectedIndex = tab;
         companionWindow.Content = companionTabs;
-        companionWindow.Closed += delegate { companionWindow = null; tasksView = memoriesView = null; focusStatus = weatherStatus = null; startupSettings = null; };
+        companionWindow.Closed += delegate { companionWindow = null; tasksView = memoriesView = null; focusStatus = weatherStatus = null; startupSettings = null; breakAppAction = null; };
         companionWindow.Show();
     }
 
@@ -56,6 +58,10 @@ internal sealed partial class ShuanglingDesktop
         controls.Children.Add(FormButton("结束", EndFocus));
         panel.Children.Add(controls);
         panel.Children.Add(FormButton("查看独立待办", OpenTodoList));
+        breakAppAction = FormButton("休息中 · 打开预设应用…", OpenAppFromStudy);
+        breakAppAction.MinHeight = 34;
+        System.Windows.Automation.AutomationProperties.SetHelpText(breakAppAction, "选择本地预设后，还需要你单独确认才会启动。");
+        panel.Children.Add(breakAppAction);
         panel.Children.Add(Label("填写要学的主题，用逗号分隔。每天自动生成三项任务。"));
         var subject = new TextBox { Text = companion.Subject ?? "", MaxLength = 200, Margin = new Thickness(0, 4, 0, 3) };
         panel.Children.Add(subject);
