@@ -152,38 +152,50 @@ internal sealed class LaunchPresets
 
     private Task<ToolResult> LaunchAsync(string tool, IDictionary<string, object> approved, Func<bool> tryBegin)
     {
+        bool web = tool == OpenUrl;
+        return WithCurrentPresetAsync(tool, (string)approved["id"], (string)approved["name"],
+            (string)approved["target"], (string)approved["host"], (string)approved["version"], delegate {
+                if (!tryBegin()) return AgentTools.Denied();
+                try
+                {
+                    start(new ProcessStartInfo((string)approved["target"]) { UseShellExecute = web, Arguments = "", ErrorDialog = false });
+                    return new ToolResult(ToolStatus.Success, web ? "已交给默认浏览器。" : "已启动应用。");
+                }
+                catch (Win32Exception) { return LaunchFailed(web); }
+                catch (InvalidOperationException) { return LaunchFailed(web); }
+                catch (IOException) { return LaunchFailed(web); }
+                catch (UnauthorizedAccessException) { return LaunchFailed(web); }
+            });
+    }
+
+    internal Task<ToolResult> WithCurrentAppAsync(Preset preset, string version, Func<ToolResult> action)
+    {
+        return WithCurrentPresetAsync(OpenApp, preset.Id, preset.Name, preset.Target, preset.Host, version, action);
+    }
+
+    private Task<ToolResult> WithCurrentPresetAsync(string tool, string id, string name, string target,
+        string host, string version, Func<ToolResult> action)
+    {
         return Task.Run(async delegate {
-            // Keep the configuration read lease until the dispatched launch returns.
+            // Keep the configuration read lease until the dispatched action returns.
             try
             {
                 using (var stream = OpenConfig())
                 {
                     var catalog = Read(stream);
-                    var preset = catalog.Entries.SingleOrDefault(entry => entry.Tool == tool && entry.Id == (string)approved["id"]);
-                    if (preset == null || catalog.Version != (string)approved["version"] ||
-                        preset.Name != (string)approved["name"] || preset.Target != (string)approved["target"] ||
-                        preset.Host != (string)approved["host"])
+                    var preset = catalog.Entries.SingleOrDefault(entry => entry.Tool == tool && entry.Id == id);
+                    if (preset == null || catalog.Version != version || preset.Name != name ||
+                        preset.Target != target || preset.Host != host)
                         return Refresh();
 
                     return await dispatch(delegate {
-                        bool web = tool == OpenUrl;
-                        if (!web)
+                        if (tool == OpenApp)
                         {
                             string checkedTarget;
                             if (CheckAppPath(preset.Target, out checkedTarget) != null || checkedTarget != preset.Target)
                                 return Refresh();
                         }
-                        if (!tryBegin()) return AgentTools.Denied();
-
-                        try
-                        {
-                            start(new ProcessStartInfo(preset.Target) { UseShellExecute = web, Arguments = "", ErrorDialog = false });
-                            return new ToolResult(ToolStatus.Success, web ? "已交给默认浏览器。" : "已启动应用。");
-                        }
-                        catch (Win32Exception) { return LaunchFailed(web); }
-                        catch (InvalidOperationException) { return LaunchFailed(web); }
-                        catch (IOException) { return LaunchFailed(web); }
-                        catch (UnauthorizedAccessException) { return LaunchFailed(web); }
+                        return action();
                     }).ConfigureAwait(false);
                 }
             }

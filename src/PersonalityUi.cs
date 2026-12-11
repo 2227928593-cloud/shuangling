@@ -324,6 +324,7 @@ internal sealed partial class ShuanglingDesktop
         controls.Children.Add(FormButton("查询今日任务", delegate { QueryReadTool(ToolIntent.TodayTasks); }));
         controls.Children.Add(FormButton("添加明日待办", delegate { RequestTodo("", null, false); }));
         controls.Children.Add(FormButton("打开应用…", delegate { RequestLaunch(ToolIntent.OpenApp); }));
+        controls.Children.Add(FormButton("切到已打开的应用", RequestAppWindowSwitch));
         foreach (Button action in controls.Children) action.MinHeight = 34;
         var send = (Button)controls.Children[0];
         send.FontWeight = FontWeights.SemiBold;
