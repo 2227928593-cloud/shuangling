@@ -42,6 +42,38 @@ $rows = @(
 $todoHash = (Get-FileHash -LiteralPath $todoPath).Hash
 
 function Read-PetField($name) { $type.GetField($name, $flags).GetValue($pet) }
+$clockField = $type.GetField('reminderClock', $flags)
+$realClock = $clockField.GetValue($pet)
+$timeType = $assembly.GetType('ReminderTime', $true)
+function Step-FocusPhase {
+    $now = $clockField.GetValue($pet).DynamicInvoke()
+    [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @($now))
+}
+function Start-FocusTestClock {
+    $anchor = $type.GetField('focusDeadline', $flags).GetValue($pet).Anchor
+    $script:focusTestAnchor = $anchor
+    $script:focusTestClock = [long[]]@($anchor.Utc.Ticks, $anchor.Interrupt, $anchor.Awake, 0)
+    $expr = [Linq.Expressions.Expression]
+    $constant = $expr::Constant($script:focusTestClock)
+    $values = [Linq.Expressions.Expression[]]@(0..3 | ForEach-Object {
+        $expr::ArrayIndex($constant, $expr::Constant($_))
+    })
+    $new = $expr.GetMethod('New', [type[]]@([Reflection.ConstructorInfo], [Linq.Expressions.Expression[]]))
+    $dateArgs = [Linq.Expressions.Expression[]]@($values[0], $expr::Constant([DateTimeKind]::Utc))
+    $date = $new.Invoke($null, [object[]]@([DateTime].GetConstructor([type[]]@([long], [DateTimeKind])), $dateArgs))
+    $sampleArgs = [Linq.Expressions.Expression[]]@($date, $values[1], $values[2], $values[3])
+    $sample = $new.Invoke($null, [object[]]@($timeType.GetConstructors()[0], $sampleArgs))
+    $lambda = $expr.GetMethod('Lambda', [type[]]@([type], [Linq.Expressions.Expression], [Linq.Expressions.ParameterExpression[]]))
+    $clockField.SetValue($pet, $lambda.Invoke($null, [object[]]@($clockField.FieldType, $sample,
+        [Linq.Expressions.ParameterExpression[]]@())).Compile())
+    $type.GetField('lastReminderPowerSample', $flags).SetValue($pet, $anchor)
+}
+function Set-FocusTestTime([DateTime]$utc) {
+    $elapsed = ($utc - $script:focusTestAnchor.Utc).Ticks
+    $script:focusTestClock[0] = $utc.Ticks
+    $script:focusTestClock[1] = $script:focusTestAnchor.Interrupt + $elapsed
+    $script:focusTestClock[2] = $script:focusTestAnchor.Awake + $elapsed
+}
 function Open-Chat {
     [void]$type.GetMethod('OpenPersonality', $flags).Invoke($pet, @())
     $window = Read-PetField 'personalityWindow'
@@ -148,7 +180,7 @@ $timer.add_Tick({
                 Send-Question '查看专注状态'
                 Assert-Case ((Read-Result) -ceq '专注中 · 剩余 0 秒' -and !(Read-PetField 'breakTime') -and
                     (Read-PetField 'focusUntil') -eq $expired) 'Query advanced the expired timer.'
-                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @([DateTime]::UtcNow))
+                Step-FocusPhase
                 Send-Question '查看专注状态'
                 Assert-Case ((Read-Result).StartsWith('休息中')) 'Normal phase completion still enters break.'
                 [void]$type.GetMethod('PauseOrResume', $flags).Invoke($pet, @())
@@ -284,7 +316,7 @@ $timer.add_Tick({
                 Click-Button $script:focusControls[2]
                 $type.GetField('focusUntil', $flags).SetValue($pet, [DateTime]::UtcNow.AddSeconds(-1))
                 Assert-FocusBusy '专注中 · 剩余 0 秒'
-                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @([DateTime]::UtcNow))
+                Step-FocusPhase
                 Assert-FocusBusy '休息中'
                 Click-Button $script:focusControls[2]
                 Assert-FocusBusy '休息已暂停'
@@ -352,25 +384,41 @@ $timer.add_Tick({
                     return
                 }
 
+                Start-FocusTestClock
                 Click-Button $script:focusControls[2]
-                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @($until))
+                Set-FocusTestTime $until
+                Step-FocusPhase
                 Assert-Case ((Read-PetField 'pausedSeconds') -gt 0 -and !(Read-PetField 'breakTime')) 'Paused session must not complete.'
                 Click-Button $script:focusControls[2]
-                $until = Read-PetField 'focusUntil'
+                $script:verifiedSession = $session
+                $script:verifiedDue = Read-PetField 'focusUntil'
                 $companion = Read-PetField 'companion'
                 $companion.Quiet = $true
-                $oldCount = $companion.Memories.Count
-                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @($until))
+                $script:oldMemoryCount = $companion.Memories.Count
+                Set-FocusTestTime $script:verifiedDue
+                Step-FocusPhase
+                $script:step = 151
+            }
+            151 {
+                if ((Read-PetField 'speechText').Text -cne '专注完成，休息五分钟。') { return }
                 $policy = Read-PetField 'proactivePolicy'
                 $consumed = $policy.GetType().GetField('consumedEvents', $flags).GetValue($policy)
-                Assert-Case ((Read-PetField 'focusSessionId') -eq $session -and (Read-PetField 'focusUntil') -eq $until.AddMinutes(5) -and
-                    (Read-PetField 'breakTime') -and $consumed.Contains($session) -and $companion.Memories.Count -eq ($oldCount + 1) -and
-                    (Read-PetField 'speechText').Text -ceq '专注完成，休息五分钟。') 'Tool session must feed the original completion event and quiet-mode notice.'
-                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @($until))
-                Assert-Case ($companion.Memories.Count -eq ($oldCount + 1)) 'Repeated completion must not append a second event.'
-                [void]$type.GetMethod('CompletePhase', $flags).Invoke($pet, @($until.AddMinutes(5)))
-                Assert-Case ((Read-PetField 'focusUntil') -eq [DateTime]::MinValue -and
-                    (Read-PetField 'speechText').Text -ceq '休息结束。') 'Original rest phase must complete.'
+                $companion = Read-PetField 'companion'
+                Assert-Case ((Read-PetField 'focusSessionId') -eq $script:verifiedSession -and
+                    (Read-PetField 'focusUntil') -eq $script:verifiedDue.AddMinutes(5) -and
+                    (Read-PetField 'breakTime') -and $consumed.Contains($script:verifiedSession) -and
+                    $companion.Memories.Count -eq ($script:oldMemoryCount + 1)) 'Tool session must feed the original completion event and quiet-mode notice.'
+                Step-FocusPhase
+                Assert-Case ($companion.Memories.Count -eq ($script:oldMemoryCount + 1)) 'Repeated completion must not append a second event.'
+                Set-FocusTestTime $script:verifiedDue.AddMinutes(5)
+                Step-FocusPhase
+                $script:step = 152
+            }
+            152 {
+                if ((Read-PetField 'speechText').Text -cne '休息结束。') { return }
+                Assert-Case ((Read-PetField 'focusUntil') -eq [DateTime]::MinValue) 'Original rest phase must complete.'
+                $clockField.SetValue($pet, $realClock)
+                $type.GetField('lastReminderPowerSample', $flags).SetValue($pet, $realClock.DynamicInvoke())
                 $script:step = 16
             }
             16 {

@@ -26,7 +26,13 @@ internal sealed partial class ShuanglingDesktop
         companionTabs.Items.Add(new TabItem { Header = "设置", Content = SettingsPanel() });
         companionTabs.SelectedIndex = tab;
         companionWindow.Content = companionTabs;
-        companionWindow.Closed += delegate { companionWindow = null; tasksView = memoriesView = null; focusStatus = weatherStatus = null; startupSettings = null; breakAppAction = null; };
+        companionWindow.Closed += delegate {
+            companionWindow = null;
+            tasksView = memoriesView = null;
+            focusStatus = weatherStatus = reminderStorageStatus = null;
+            startupSettings = null;
+            breakAppAction = null;
+        };
         companionWindow.Show();
     }
 
@@ -57,6 +63,9 @@ internal sealed partial class ShuanglingDesktop
         controls.Children.Add(FormButton("暂停 / 继续", PauseOrResume));
         controls.Children.Add(FormButton("结束", EndFocus));
         panel.Children.Add(controls);
+        reminderStorageStatus = Label("");
+        panel.Children.Add(reminderStorageStatus);
+        RefreshReminderStorageStatus();
         panel.Children.Add(FormButton("查看独立待办", OpenTodoList));
         breakAppAction = FormButton("休息中 · 打开预设应用…", OpenAppFromStudy);
         breakAppAction.MinHeight = 34;

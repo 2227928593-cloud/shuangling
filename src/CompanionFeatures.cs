@@ -77,6 +77,7 @@ internal sealed partial class ShuanglingDesktop
     private void AddCompanionMenu(ContextMenu menu)
     {
         companion = LoadCompanion();
+        InitializeReminderDelivery();
         seatedSprite = ReadArt("seated.png");
         dragFrames = ReadArtStrip("flap.png", 4);
         var group = new MenuItem { Header = "学习与陪伴" };
@@ -109,7 +110,7 @@ internal sealed partial class ShuanglingDesktop
         return new CompanionData();
     }
 
-    private void SaveCompanion()
+    private bool SaveCompanion(bool showError = true)
     {
         string stage = companionFile + ".pending";
         try
@@ -117,9 +118,12 @@ internal sealed partial class ShuanglingDesktop
             File.WriteAllText(stage, json.Serialize(companion));
             if (File.Exists(companionFile)) File.Replace(stage, companionFile, null);
             else File.Move(stage, companionFile);
+            return true;
         }
-        catch (IOException) { ShowEffect("保存失败"); }
-        catch (UnauthorizedAccessException) { ShowEffect("保存失败"); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        if (showError) ShowEffect("保存失败");
+        return false;
     }
 
     private void CompanionTick(long now)
@@ -135,7 +139,7 @@ internal sealed partial class ShuanglingDesktop
             TryLoginGreeting(now, inactive);
         }
         DateTime utc = DateTime.UtcNow;
-        CompletePhase(utc);
+        CompletePhase(reminderClock());
         RefreshFocusStatus();
         if (!String.IsNullOrWhiteSpace(companion.Subject) && companion.Day != DateTime.Today.ToString("yyyy-MM-dd")) EnsureTasks(false);
         if (!String.IsNullOrEmpty(companion.City) && utc >= nextWeatherRefresh) RefreshWeather();
@@ -151,11 +155,12 @@ internal sealed partial class ShuanglingDesktop
 
     private void StartFocus(int minutes)
     {
+        InvalidateReminder();
         focusStateVersion++;
         breakTime = false;
         pausedSeconds = 0;
         focusSessionId = Guid.NewGuid();
-        focusUntil = DateTime.UtcNow.AddMinutes(minutes);
+        SetFocusDeadline(reminderClock(), TimeSpan.FromMinutes(minutes));
         SuspendAutonomy();
         CancelSpeech();
         if (state == Idle) Play(Work);
@@ -163,24 +168,30 @@ internal sealed partial class ShuanglingDesktop
         RefreshFocusStatus();
     }
 
-    private void CompletePhase(DateTime utc)
+    private void CompletePhase(ReminderTime now)
     {
-        if (focusUntil == DateTime.MinValue || utc < focusUntil) return;
+        if (!ObserveReminderPower(now) || focusUntil == DateTime.MinValue) return;
+        var deadline = focusDeadline;
+        if (now.Valid) focusClockConflict |= !now.AgreesWithUtc(deadline.Anchor);
+        if (now.Utc < focusUntil) return;
+        if (now.Valid && deadline.Anchor.Valid &&
+            now.Interrupt - deadline.Anchor.Interrupt < (focusUntil - deadline.Anchor.Utc).Ticks) return;
+
+        var key = new ReminderKey(focusSessionId, breakTime ? ReminderPhase.Break : ReminderPhase.Focus);
+        bool eligible = !focusClockConflict && deadline.IsOpen(now);
         focusStateVersion++;
         if (breakTime)
         {
-            focusUntil = DateTime.MinValue;
             breakTime = false;
-            Say("休息结束。", Wave, true);
-            return;
+            ClearFocusDeadline();
         }
-        breakTime = true;
-        focusUntil = utc.AddMinutes(5);
-        AddMemory("完成一轮专注" + (String.IsNullOrWhiteSpace(companion.Subject) ? "。" : " · " + companion.Subject));
-        var completed = new SystemEvent(focusSessionId, SystemEventKind.FocusCompleted, utc);
-        string prompt = LocalEventPrompt(completed);
-        const string notice = "专注完成，休息五分钟。";
-        Say(prompt == null ? notice : notice + "\n" + prompt, Wave, true);
+        else
+        {
+            breakTime = true;
+            SetFocusDeadline(now, TimeSpan.FromMinutes(5));
+            RecordCompletedFocus();
+        }
+        if (eligible) SubmitReminder(key, deadline, now.Utc);
     }
 
     private Task<ToolResult> StartApprovedFocusAsync(int minutes, int stateVersion, Func<bool> tryBegin)
@@ -196,7 +207,7 @@ internal sealed partial class ShuanglingDesktop
 
     private FocusStatusQuery.Snapshot FocusSnapshot()
     {
-        return FocusStatusQuery.Read(DateTime.UtcNow, focusUntil, pausedSeconds, breakTime);
+        return FocusStatusQuery.Read(reminderClock().Utc, focusUntil, pausedSeconds, breakTime);
     }
 
     private ToolResult ReadFocusStatus()
@@ -206,8 +217,9 @@ internal sealed partial class ShuanglingDesktop
 
     private void EndFocus()
     {
+        InvalidateReminder();
         if (focusUntil != DateTime.MinValue || pausedSeconds != 0) focusStateVersion++;
-        focusUntil = DateTime.MinValue;
+        ClearFocusDeadline();
         pausedSeconds = 0;
         breakTime = false;
         RefreshFocusStatus();
@@ -216,7 +228,7 @@ internal sealed partial class ShuanglingDesktop
     private void RefreshFocusStatus()
     {
         if (focusStatus == null) return;
-        int seconds = focusUntil == DateTime.MinValue ? pausedSeconds : Math.Max(0, (int)Math.Ceiling((focusUntil - DateTime.UtcNow).TotalSeconds));
+        int seconds = focusUntil == DateTime.MinValue ? pausedSeconds : Math.Max(0, (int)Math.Ceiling((focusUntil - reminderClock().Utc).TotalSeconds));
         focusStatus.Text = seconds == 0 ? "准备开始" : (pausedSeconds != 0 ? "已暂停 " : breakTime ? "休息 " : "专注 ")
             + (seconds / 60).ToString("00") + ":" + (seconds % 60).ToString("00");
         if (breakAppAction != null)
@@ -225,17 +237,19 @@ internal sealed partial class ShuanglingDesktop
 
     private void PauseOrResume()
     {
+        InvalidateReminder();
+        var now = reminderClock();
         if (pausedSeconds != 0)
         {
             focusStateVersion++;
-            focusUntil = DateTime.UtcNow.AddSeconds(pausedSeconds);
+            SetFocusDeadline(now, TimeSpan.FromSeconds(pausedSeconds));
             pausedSeconds = 0;
             if (CompanionQuiet) SuspendAutonomy();
         }
-        else if (focusUntil != DateTime.MinValue)
+        else if (focusUntil != DateTime.MinValue && now.Utc < focusUntil)
         {
             focusStateVersion++;
-            pausedSeconds = Math.Max(1, (int)Math.Ceiling((focusUntil - DateTime.UtcNow).TotalSeconds));
+            pausedSeconds = (int)Math.Ceiling((focusUntil - now.Utc).TotalSeconds);
             focusUntil = DateTime.MinValue;
         }
         RefreshFocusStatus();
@@ -279,12 +293,13 @@ internal sealed partial class ShuanglingDesktop
         }
     }
 
-    private void AddMemory(string entry)
+    private bool AddMemory(string entry, bool showSaveError = true)
     {
-        if (String.IsNullOrWhiteSpace(entry)) return;
+        if (String.IsNullOrWhiteSpace(entry)) return false;
         companion.Memories.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm") + "  " + entry.Trim());
-        SaveCompanion();
+        bool saved = SaveCompanion(showSaveError);
         RefreshMemories();
+        return saved;
     }
 
     private void RefreshMemories()
@@ -300,7 +315,7 @@ internal sealed partial class ShuanglingDesktop
         ShowEffect(enabled ? "安静陪伴" : "已恢复互动");
     }
 
-    private void Talk(string words)
+    private void Talk(string words, bool isReminder)
     {
         if (!companion.Voice || CompanionQuiet) return;
         try
@@ -323,6 +338,7 @@ internal sealed partial class ShuanglingDesktop
             int rate = words.EndsWith("呀？") || state == Sulk || state == Inspect ? -1 : state == Wave || state == Jump || words.Contains("真好") ? 1 : 0;
             VoiceCall(voice, "Rate", BindingFlags.SetProperty, rate);
             VoiceCall(voice, "Speak", BindingFlags.InvokeMethod, words, 3);
+            reminderVoice = isReminder;
         }
         catch (COMException) { ShowEffect("语音暂不可用"); }
         catch (TargetInvocationException) { ShowEffect("语音暂不可用"); }
@@ -377,6 +393,7 @@ internal sealed partial class ShuanglingDesktop
 
     private void CancelSpeech()
     {
+        reminderVoice = false;
         if (voice == null) return;
         try { VoiceCall(voice, "Speak", BindingFlags.InvokeMethod, "", 3); }
         catch (COMException) { }
@@ -390,10 +407,10 @@ internal sealed partial class ShuanglingDesktop
         effectUntil = clock.ElapsedMilliseconds + 2900;
     }
 
-    private void Say(string words, int action, bool audible)
+    private void Say(string words, int action, bool audible, Func<bool> reminderEligible = null)
     {
         if (state == Idle && !pressed && !hasPeek) Play(action);
-        SpeakDialogue(words, audible);
+        SpeakDialogue(words, audible, reminderEligible);
     }
 
     private void GreetLogin()
