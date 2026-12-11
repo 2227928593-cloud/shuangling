@@ -25,32 +25,50 @@ internal sealed partial class ShuanglingDesktop
 
     private async void RequestLaunch(ToolIntent intent)
     {
-        if (launchPreviewOpen || socialRequest != null) { SocialStatus("请先处理当前请求。"); return; }
+        if (launchPreviewOpen || activeLocalApp != null || socialRequest != null)
+        {
+            SocialStatus("请先处理当前请求。");
+            return;
+        }
         bool web = intent == ToolIntent.OpenUrl;
         var owner = personalityWindow;
         int version = personalityVersion;
+        var run = web ? null : BeginLocalApp("打开预设应用");
+        Func<bool> current = () => owner == personalityWindow && version == personalityVersion &&
+            (web || IsCurrentLocalApp(run));
         bool useModel = PersonaModel.Configured(identities.Data);
         var operation = agentTools.BeginRequest(intent, useModel);
-        if (operation.Catalog.Count == 0) { ShowTaskResult(agentTools.Reject(operation).Text); return; }
+        if (operation.Catalog.Count == 0)
+        {
+            ShowLaunchPreparation(run, LocalAppState.NotExecuted, agentTools.Reject(operation).Text);
+            if (!web) ReleaseLocalApp(run);
+            return;
+        }
 
-        launchPreviewOpen = true;
+        if (web) launchPreviewOpen = true;
         bool opened = false;
         try
         {
             var catalog = await launchPresets.LoadAsync();
-            if (owner != personalityWindow || version != personalityVersion) { agentTools.Reject(operation); return; }
+            if (!current()) { agentTools.Reject(operation); return; }
             var entries = catalog.Entries.Where(entry => entry.Tool == operation.ToolName).ToArray();
             string notices = String.Join("\n", catalog.Notices);
             if (entries.Length == 0)
             {
                 agentTools.Reject(operation);
-                ShowTaskResult(notices.Length == 0 ? "没有可用的本地启动预设。" : notices);
+                ShowLaunchPreparation(run, LocalAppState.NotExecuted,
+                    notices.Length == 0 ? "没有可用的本地启动预设。" : notices);
                 return;
             }
 
             if (useModel)
             {
-                if (socialRequest != null) { agentTools.Reject(operation); return; }
+                if (socialRequest != null)
+                {
+                    agentTools.Reject(operation);
+                    if (!web) PublishLocalApp(run, LocalAppState.NotExecuted, "请先处理当前请求。");
+                    return;
+                }
                 using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
                 {
                     socialRequest = cancel;
@@ -61,7 +79,7 @@ internal sealed partial class ShuanglingDesktop
                         var error = agentTools.ValidateProposal(operation, proposal);
                         if (error != null)
                         {
-                            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult(error.Text);
+                            if (current()) ShowLaunchPreparation(run, LocalAppState.NotExecuted, error.Text);
                             return;
                         }
                     }
@@ -69,30 +87,43 @@ internal sealed partial class ShuanglingDesktop
                 }
             }
 
-            if (owner != personalityWindow || version != personalityVersion) { agentTools.Reject(operation); return; }
+            if (!current()) { agentTools.Reject(operation); return; }
             opened = agentTools.TryPresent(operation, ToolAccess.Write,
-                () => ShowLaunchPreview(owner, version, operation, web, catalog.Version, entries, notices));
+                () => ShowLaunchPreview(owner, version, operation, web, catalog.Version, entries, notices, run));
             if (!opened)
             {
                 agentTools.Reject(operation);
-                ShowTaskResult("工具权限已变更，请重新预览。");
+                ShowLaunchPreparation(run, LocalAppState.NotExecuted, "工具权限已变更，请重新预览。");
             }
         }
         catch (OutboundDenied)
         {
             agentTools.Reject(operation);
-            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult("本地数据政策已阻止请求。");
+            if (current()) ShowLaunchPreparation(run, LocalAppState.NotExecuted, "本地数据政策已阻止请求。");
         }
         catch (Exception)
         {
             agentTools.Reject(operation);
-            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult("无法准备启动预览，请稍后重试。");
+            if (current()) ShowLaunchPreparation(run, LocalAppState.Failed, "无法准备启动预览，请稍后重试。");
         }
-        finally { if (!opened) launchPreviewOpen = false; }
+        finally
+        {
+            if (!opened)
+            {
+                if (web) launchPreviewOpen = false;
+                else ReleaseLocalApp(run);
+            }
+        }
+    }
+
+    private void ShowLaunchPreparation(LocalAppRun run, LocalAppState state, string text)
+    {
+        if (run == null) ShowTaskResult(text);
+        else PublishLocalApp(run, state, text);
     }
 
     private void ShowLaunchPreview(Window owner, int version, AgentTools.Request operation, bool web,
-        string configVersion, LaunchPresets.Preset[] entries, string notices)
+        string configVersion, LaunchPresets.Preset[] entries, string notices, LocalAppRun run)
     {
         var approval = new ToolApproval(operation.RequestId);
         var window = new Window {
@@ -119,6 +150,19 @@ internal sealed partial class ShuanglingDesktop
         panel.Children.Add(buttons);
         if (notices.Length != 0)
             panel.Children.Add(new ScrollViewer { Content = Label(notices), MaxHeight = 110 });
+
+        if (!web)
+        {
+            choices.SelectionChanged += delegate {
+                target.Text = choices.SelectedIndex < 0 ? "" : entries[choices.SelectedIndex].Target;
+            };
+            BindLocalAppPreview(run, window, panel, choices, confirm, approval,
+                index => entries[index].Preview(configVersion),
+                (index, call, grant) => agentTools.ExecuteAsync(operation, call, grant, () => run.Started = true),
+                () => agentTools.Reject(operation),
+                publish => agentTools.TryPresent(operation, ToolAccess.Write, publish));
+            return;
+        }
 
         AgentToolCall preview = null;
         choices.SelectionChanged += delegate {

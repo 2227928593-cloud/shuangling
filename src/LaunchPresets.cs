@@ -159,11 +159,11 @@ internal sealed class LaunchPresets
                 try
                 {
                     start(new ProcessStartInfo((string)approved["target"]) { UseShellExecute = web, Arguments = "", ErrorDialog = false });
-                    return new ToolResult(ToolStatus.Success, web ? "已交给默认浏览器。" : "已启动应用。");
+                    return new ToolResult(ToolStatus.Success, web ? "已交给默认浏览器。" : "系统已启动应用进程。");
                 }
                 catch (Win32Exception) { return LaunchFailed(web); }
-                catch (InvalidOperationException) { return LaunchFailed(web); }
-                catch (IOException) { return LaunchFailed(web); }
+                catch (InvalidOperationException) { return LaunchUnconfirmed(web); }
+                catch (IOException) { return LaunchUnconfirmed(web); }
                 catch (UnauthorizedAccessException) { return LaunchFailed(web); }
             });
     }
@@ -209,6 +209,11 @@ internal sealed class LaunchPresets
     private static ToolResult Refresh()
     {
         return new ToolResult(ToolStatus.Denied, RefreshMessage);
+    }
+
+    private static ToolResult LaunchUnconfirmed(bool web)
+    {
+        return web ? LaunchFailed(true) : new ToolResult(ToolStatus.ResultUnknown, "无法确认系统是否已启动应用。");
     }
 
     private static ToolResult LaunchFailed(bool web)

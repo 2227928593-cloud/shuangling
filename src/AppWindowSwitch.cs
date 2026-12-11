@@ -93,7 +93,7 @@ internal sealed class AppWindowSwitch
             return new ToolResult(ToolStatus.Failed, "Windows 拒绝前置目标窗口，未确认切换。");
         if (windows.Foreground() == handle && choice.Window.Matches(windows.Read(handle)))
             return new ToolResult(ToolStatus.Success, "已确认目标窗口处于前台。");
-        return new ToolResult(ToolStatus.Failed, "已请求切换，但无法确认目标窗口处于前台。");
+        return new ToolResult(ToolStatus.ResultUnknown, "已请求切换，但无法确认目标窗口处于前台。");
     }
 }
 

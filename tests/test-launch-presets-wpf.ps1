@@ -190,7 +190,7 @@ $timer.add_Tick({
                 $script:step = 2
             }
             2 {
-                if (Read-PetField 'launchPreviewOpen') { return }
+                if (Read-PetField 'activeLocalApp') { return }
                 Assert-Case ((Result).Contains('重新预览') -and $probe.Calls.Count -eq 0) 'Late junction must cause explicit rejection and zero launches.'
                 [IO.Directory]::Delete($appDirectory)
                 [IO.Directory]::Move($savedDirectory, $appDirectory)
@@ -207,8 +207,8 @@ $timer.add_Tick({
                 $script:step = 4
             }
             4 {
-                if ((Read-PetField 'launchPreviewOpen') -or !(Test-Path -LiteralPath $marker)) { return }
-                Assert-Case ((Result) -ceq '已启动应用。' -and $probe.Calls.Count -eq 1 -and
+                if ((Read-PetField 'activeLocalApp') -or !(Test-Path -LiteralPath $marker)) { return }
+                Assert-Case ((Result) -ceq "打开预设应用 · 已执行`n系统已启动应用进程。" -and $probe.Calls.Count -eq 1 -and
                     $probe.Calls[0].FileName -ceq $exe -and !$probe.Calls[0].UseShellExecute -and
                     $probe.Calls[0].Arguments -ceq '' -and [IO.File]::ReadAllText($marker).Trim() -ceq '0') 'Real local app should run once with zero arguments.'
                 Send-Question '打开网页'

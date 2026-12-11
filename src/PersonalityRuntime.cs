@@ -60,6 +60,7 @@ internal sealed partial class ShuanglingDesktop
     private void ChangePersonality()
     {
         agentTools.ChangePersonaVersion(() => personalityVersion++);
+        InvalidateLocalApp();
         OutboundPolicy.Invalidate();
         if (socialRequest != null) socialRequest.Cancel();
         socialEmotion.Set("calm", DateTime.UtcNow);

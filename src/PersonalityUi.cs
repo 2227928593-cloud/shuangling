@@ -38,6 +38,7 @@ internal sealed partial class ShuanglingDesktop
         shell.Children.Add(tabs);
         personalityWindow.Content = shell;
         personalityWindow.Closed += delegate {
+            InvalidateLocalApp();
             editorVersion++;
             personalityWindow = null; personalityTabs = null;
             personalityStatus = null; activePersonaLabel = focusPreferenceStatus = null;
@@ -369,6 +370,7 @@ internal sealed partial class ShuanglingDesktop
 
     private void ShowTaskResult(string message)
     {
+        localAppReceiptOwner = null;
         if (taskQueryResult == null) return;
         taskQueryResult.Text = message;
         taskQueryResult.Visibility = Visibility.Visible;

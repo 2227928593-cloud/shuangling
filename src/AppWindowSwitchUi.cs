@@ -10,38 +10,36 @@ internal sealed partial class ShuanglingDesktop
 
     private async void RequestAppWindowSwitch()
     {
-        if (launchPreviewOpen || socialRequest != null) { SocialStatus("请先处理当前请求。"); return; }
-        var owner = personalityWindow;
-        int version = personalityVersion;
-        launchPreviewOpen = true;
+        if (launchPreviewOpen || activeLocalApp != null || socialRequest != null)
+        {
+            SocialStatus("请先处理当前请求。");
+            return;
+        }
+        var run = BeginLocalApp("切到已打开的应用");
         bool opened = false;
         try
         {
             var catalog = await launchPresets.LoadAsync();
-            if (owner != personalityWindow || version != personalityVersion) return;
+            if (!IsCurrentLocalApp(run)) return;
             var choices = await Task.Run(() => appWindowSwitch.List(catalog));
-            if (owner != personalityWindow || version != personalityVersion) return;
+            if (!IsCurrentLocalApp(run)) return;
             if (choices.Length == 0)
             {
                 string notice = catalog.Version.Length == 0 && catalog.Notices.Length > 0 ? "\n" + catalog.Notices[0] : "";
-                ShowTaskResult("没有符合本地预设的已打开窗口。" + notice);
+                PublishLocalApp(run, LocalAppState.NotExecuted, "没有符合本地预设的已打开窗口。" + notice);
                 return;
             }
-            ShowAppWindowPreview(owner, version, catalog.Version, choices);
+            ShowAppWindowPreview(run, catalog.Version, choices);
             opened = true;
         }
-        catch (Exception)
-        {
-            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult("无法读取可切换窗口。");
-        }
-        finally { if (!opened) launchPreviewOpen = false; }
+        catch (Exception) { PublishLocalApp(run, LocalAppState.Failed, "无法读取可切换窗口。"); }
+        finally { if (!opened) ReleaseLocalApp(run); }
     }
 
-    private void ShowAppWindowPreview(Window owner, int version, string configVersion, AppWindowSwitch.Choice[] entries)
+    private void ShowAppWindowPreview(LocalAppRun run, string configVersion, AppWindowSwitch.Choice[] entries)
     {
-        var approval = new ToolApproval();
         var window = new Window {
-            Title = "确认切到已打开的应用", Owner = owner, Width = 540,
+            Title = "确认切到已打开的应用", Owner = run.Owner, Width = 540,
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var panel = FormPanel();
@@ -56,45 +54,13 @@ internal sealed partial class ShuanglingDesktop
         buttons.Children.Add(FormButton("取消", window.Close));
         panel.Children.Add(buttons);
 
-        bool attempted = false, closed = false;
-        AgentToolCall preview = null;
-        choices.SelectionChanged += delegate {
-            preview = choices.SelectedIndex < 0 ? null : new AgentToolCall("switch_local_window",
-                new Dictionary<string, object> { { "selection", choices.SelectedIndex } });
-            approval.Update(preview);
-            confirm.IsEnabled = preview != null && !attempted;
-        };
-        window.Closed += delegate {
-            closed = true;
-            approval.Revoke();
-            launchPreviewOpen = false;
-        };
-        confirm.Click += async delegate {
-            if (attempted || closed || preview == null) return;
-            if (owner != personalityWindow || version != personalityVersion)
-            {
-                window.Close();
-                if (owner == personalityWindow) ShowTaskResult("人格已切换，请重新预览。");
-                return;
-            }
-            var grant = approval.Confirm();
-            if (grant == null || grant.Match(approval.RequestId, preview) == null) return;
-            var choice = entries[choices.SelectedIndex];
-            attempted = true;
-            choices.IsEnabled = confirm.IsEnabled = false;
-            string message;
-            try
-            {
-                var result = await launchPresets.WithCurrentAppAsync(choice.Preset, configVersion, () =>
-                    appWindowSwitch.Execute(choice, () => !closed && owner == personalityWindow &&
-                        version == personalityVersion && grant.Consume()));
-                message = result.Text;
-            }
-            catch (Exception) { message = "无法确认窗口切换结果。"; }
-            if (closed) return;
-            window.Close();
-            if (owner == personalityWindow && version == personalityVersion) ShowTaskResult(message);
-        };
-        window.Show();
+        BindLocalAppPreview(run, window, panel, choices, confirm, new ToolApproval(),
+            index => new AgentToolCall("switch_local_window", new Dictionary<string, object> { { "selection", index } }),
+            (index, preview, grant) => launchPresets.WithCurrentAppAsync(entries[index].Preset, configVersion, () =>
+                appWindowSwitch.Execute(entries[index], () => {
+                    if (!IsCurrentLocalApp(run) || !grant.Consume()) return false;
+                    run.Started = true;
+                    return true;
+                })));
     }
 }

@@ -46,7 +46,7 @@ internal sealed class AgentToolCall
 }
 
 internal enum ToolAccess { ReadOnly, Write }
-internal enum ToolStatus { Success, Denied, UnknownTool, InvalidArguments, Failed }
+internal enum ToolStatus { Success, Denied, UnknownTool, InvalidArguments, Failed, ResultUnknown }
 
 internal class ToolResult
 {
@@ -294,7 +294,13 @@ internal sealed class AgentTools
         }
     }
 
-    public async Task<ToolResult> ExecuteAsync(Request request, AgentToolCall call, ToolApproval.Grant grant = null)
+    public Task<ToolResult> ExecuteAsync(Request request, AgentToolCall call, ToolApproval.Grant grant = null)
+    {
+        return ExecuteAsync(request, call, grant, null);
+    }
+
+    internal async Task<ToolResult> ExecuteAsync(Request request, AgentToolCall call, ToolApproval.Grant grant,
+        Action appLaunchStarted)
     {
         Registration tool;
         AgentToolCall approved;
@@ -317,8 +323,9 @@ internal sealed class AgentTools
                 if (began || !IsCurrent(request, tool) || (request.RequiresProposal && !request.ProposalAccepted) ||
                     (tool.Metadata.Access == ToolAccess.Write && !grant.Consume())) return false;
                 began = true;
-                return true;
             }
+            if (request.Intent == ToolIntent.OpenApp && appLaunchStarted != null) appLaunchStarted();
+            return true;
         };
 
         ToolResult result;
@@ -330,12 +337,15 @@ internal sealed class AgentTools
         }
         catch (OperationCanceledException)
         {
-            result = began ? new ToolResult(ToolStatus.Failed, "工具执行中断，结果未知。") : Denied();
+            result = began ? new ToolResult(appLaunchStarted != null && request.Intent == ToolIntent.OpenApp
+                ? ToolStatus.ResultUnknown : ToolStatus.Failed, "工具执行中断，结果未知。") : Denied();
             outcome = began ? AgentAuditOutcome.InterruptedUnknown : AgentAuditOutcome.Failed;
         }
         catch (Exception)
         {
-            result = new ToolResult(ToolStatus.Failed, "工具执行失败。");
+            result = began && appLaunchStarted != null && request.Intent == ToolIntent.OpenApp
+                ? new ToolResult(ToolStatus.ResultUnknown, "无法确认系统调用结果。")
+                : new ToolResult(ToolStatus.Failed, "工具执行失败。");
             outcome = AgentAuditOutcome.Failed;
         }
 
