@@ -48,6 +48,7 @@ internal sealed partial class ShuanglingDesktop
         var item = new MenuItem { Header = "人格与主动对话" };
         item.Click += delegate { OpenPersonality(); };
         menu.Items.Add(item);
+        InitializeAgentFeatures(directory, menu);
         ResetProactive();
     }
 
@@ -113,6 +114,7 @@ internal sealed partial class ShuanglingDesktop
     private void PersonalityTick(long clockNow)
     {
         if (identities == null || clockNow < nextPersonalityTick) return;
+        AutonomousWatchTick(clockNow);
         nextPersonalityTick = clockNow + 1500;
         if (!identities.Data.Proactive || identities.Data.Quiet || CompanionQuiet || lifeSleeping) return;
         DateTime now = DateTime.UtcNow;

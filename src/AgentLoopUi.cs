@@ -1,0 +1,321 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+
+internal sealed partial class ShuanglingDesktop
+{
+    private const int EmergencyHotkeyId = 0x534C;
+    private const int WmHotkey = 0x0312;
+    private const uint ModControl = 0x0002;
+    private const uint ModShift = 0x0004;
+    private const uint VkF12 = 0x7B;
+
+    private readonly DesktopActions desktopActions = new DesktopActions();
+    private readonly AutonomousWatcher autonomousWatcher = new AutonomousWatcher();
+    private AgentRunLog agentRunLog;
+    private CheckBox autoControlOption, autonomousWatchOption;
+    private Button stopAgentButton;
+    private Border autonomousBanner;
+    private TextBlock autonomousBannerText;
+    private MenuItem autonomousActionMenuItem;
+    private AutonomousSignal pendingAutonomousSignal;
+    private bool emergencyHotkeyRegistered;
+    private long nextAutonomousWatchTick;
+    private bool autonomousWatchBusy;
+
+    private void InitializeAgentFeatures(string directory, ContextMenu menu)
+    {
+        agentRunLog = new AgentRunLog(directory);
+        autonomousActionMenuItem = new MenuItem
+        {
+            Header = "接手处理巡检建议",
+            Visibility = Visibility.Collapsed
+        };
+        autonomousActionMenuItem.Click += delegate { AcceptAutonomousSuggestion(); };
+        menu.Items.Add(autonomousActionMenuItem);
+    }
+
+    private void RegisterEmergencyStopHotkey(HwndSource source)
+    {
+        if (source == null || handle == IntPtr.Zero || emergencyHotkeyRegistered) return;
+        source.AddHook(HandleEmergencyHotkey);
+        emergencyHotkeyRegistered = RegisterHotKey(handle, EmergencyHotkeyId, ModControl | ModShift, VkF12);
+    }
+
+    private void UnregisterEmergencyStopHotkey()
+    {
+        if (!emergencyHotkeyRegistered || handle == IntPtr.Zero) return;
+        UnregisterHotKey(handle, EmergencyHotkeyId);
+        emergencyHotkeyRegistered = false;
+    }
+
+    private IntPtr HandleEmergencyHotkey(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WmHotkey && wParam.ToInt32() == EmergencyHotkeyId)
+        {
+            handled = true;
+            if (socialRequest != null)
+            {
+                socialRequest.Cancel();
+                SocialStatus("已通过快捷键 Ctrl+Shift+F12 紧急停止当前任务。");
+                SpeakDialogue("已紧急停止当前任务啦！", false);
+            }
+        }
+        return IntPtr.Zero;
+    }
+
+    private FrameworkElement BuildAutonomousBanner()
+    {
+        autonomousBannerText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Color.FromRgb(82, 46, 108)),
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+        var actions = new WrapPanel();
+        actions.Children.Add(FormButton("让霜铃接手排查", AcceptAutonomousSuggestion));
+        actions.Children.Add(FormButton("忽略", ClearAutonomousSuggestion));
+
+        var stack = new StackPanel();
+        stack.Children.Add(autonomousBannerText);
+        stack.Children.Add(actions);
+
+        autonomousBanner = new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(243, 234, 252)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(186, 154, 214)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 0, 0, 8),
+            Child = stack,
+            Visibility = Visibility.Collapsed
+        };
+        RefreshAutonomousBanner();
+        return autonomousBanner;
+    }
+
+    private void RefreshAutonomousBanner()
+    {
+        bool visible = pendingAutonomousSignal != null && !String.IsNullOrEmpty(pendingAutonomousSignal.SuggestedGoal);
+        if (autonomousActionMenuItem != null)
+        {
+            autonomousActionMenuItem.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (visible)
+                autonomousActionMenuItem.Header = "接手排查：" + PersonalityStore.Limit(pendingAutonomousSignal.SuggestedGoal, 22);
+        }
+        if (autonomousBanner == null || autonomousBannerText == null) return;
+        autonomousBanner.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (visible)
+            autonomousBannerText.Text = "巡检发现：" + pendingAutonomousSignal.SuggestedBubble;
+    }
+
+    private void ClearAutonomousSuggestion()
+    {
+        pendingAutonomousSignal = null;
+        RefreshAutonomousBanner();
+    }
+
+    private void AcceptAutonomousSuggestion()
+    {
+        var signal = pendingAutonomousSignal;
+        if (signal == null || String.IsNullOrEmpty(signal.SuggestedGoal)) return;
+        string goal = signal.SuggestedGoal;
+        ClearAutonomousSuggestion();
+        OpenPersonality();
+        if (personalityTabs != null) personalityTabs.SelectedIndex = 1;
+        if (PersonaModel.Configured(identities.Data))
+            RequestAgentTask(goal);
+        else
+            RequestDesktopPerception(goal);
+    }
+
+    private void StopAgentTask()
+    {
+        if (socialRequest == null)
+        {
+            SocialStatus("当前没有正在执行的自主任务。");
+            return;
+        }
+        socialRequest.Cancel();
+        SocialStatus("已发出紧急停止信号，正在中止当前任务…");
+    }
+
+    private async void RequestAgentTask(string goal)
+    {
+        string trimmed = (goal ?? "").Trim();
+        if (trimmed.Length == 0)
+        {
+            SocialStatus("请先在输入框写下你想让霜铃自主完成的任务。");
+            return;
+        }
+        if (socialRequest != null)
+        {
+            SocialStatus("她还在执行上一条任务，可点「停止执行」或按 Ctrl+Shift+F12 紧急停止。");
+            return;
+        }
+        if (!PersonaModel.Configured(identities.Data))
+        {
+            ShowTaskResult("当前未配置大模型 API，无法启动多步自主规划。\n请先在「主动设置与模型」填写支持视觉的 Chat Completions 地址与模型名，并设置环境变量 SHUANGLING_API_KEY。\n（你现在仍然可以直接使用「读取桌面」「打开应用」「切到已打开的应用」「最大化窗口」等本地能力。）");
+            SocialStatus("请先配置模型 API 再运行多步自主任务。");
+            return;
+        }
+
+        var request = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        socialRequest = request;
+        if (stopAgentButton != null) stopAgentButton.IsEnabled = true;
+
+        var window = personalityWindow;
+        int revision = personalityVersion;
+        var profile = identities.Active;
+        bool includeShot = identities.Data.DesktopScreenshot;
+        var liveLines = new List<string>();
+        liveLines.Add("任务目标：" + trimmed);
+        liveLines.Add("正在观察桌面并规划第 1 步…（随时可按 Ctrl+Shift+F12 紧急停止）");
+        ShowTaskResult(String.Join("\n", liveLines));
+        SocialStatus("自主任务运行中（随时可点「停止执行」或按 Ctrl+Shift+F12）…");
+
+        identities.MemoryFor(profile.Id).AddTurn("user", "[自主任务] " + trimmed, DateTime.UtcNow);
+        SavePersonality();
+        RefreshSocialHistory();
+
+        try
+        {
+            var runner = new AgentLoopRunner(desktopPerception, desktopActions,
+                (ctx, ct) => personaModel.PlanAgentStepAsync(
+                    identities,
+                    ctx.Goal,
+                    ctx.ToolCatalogText,
+                    ctx.HistoryText,
+                    ctx.Snapshot != null ? ctx.Snapshot.ToModelContextText() : "",
+                    includeShot && ctx.Snapshot != null ? ctx.Snapshot.ScreenshotJpegBase64 : null,
+                    ctx.StepIndex,
+                    ctx.MaxSteps,
+                    ct));
+
+            var options = new AgentLoopOptions
+            {
+                MaxSteps = 6,
+                AutoApproveStandard = identities.Data.AutoControl,
+                IncludeScreenshot = includeShot
+            };
+
+            AgentLoopResult result = await runner.RunAsync(
+                trimmed,
+                options,
+                (step, risk, tool, argsSummary) => Dispatcher.InvokeAsync(() => {
+                    string levelLabel = risk == ActionRiskLevel.HighRisk ? "高风险操作（必须确认）" : "常规桌面操作";
+                    string prompt = "第 " + step + " 步 · " + levelLabel + "\n\n" +
+                        "拟执行动作：" + tool + "\n" +
+                        "参数：" + argsSummary + "\n\n" +
+                        "是否允许霜铃执行这一步？";
+                    var owner = personalityWindow ?? (Window)this;
+                    return MessageBox.Show(owner, prompt, "霜铃 · 自主操作确认",
+                        MessageBoxButton.YesNo,
+                        risk == ActionRiskLevel.HighRisk ? MessageBoxImage.Warning : MessageBoxImage.Question) == MessageBoxResult.Yes;
+                }).Task,
+                trace => Dispatcher.InvokeAsync(() => {
+                    if (revision != personalityVersion || window != personalityWindow) return;
+                    if (liveLines.Count == 2 && liveLines[1].StartsWith("正在观察桌面", StringComparison.Ordinal))
+                        liveLines.RemoveAt(1);
+                    liveLines.Add(trace.FormatLine());
+                    ShowTaskResult(String.Join("\n", liveLines));
+                    SocialStatus("已完成第 " + trace.StepNumber + " 步…");
+                }),
+                request.Token);
+
+            if (agentRunLog != null) agentRunLog.Append(trimmed, result);
+            if (revision != personalityVersion || window != personalityWindow) return;
+            if (result.LastSnapshot != null) lastDesktopSnapshot = result.LastSnapshot;
+
+            ShowTaskResult("任务目标：" + trimmed + "\n" + result.FormatTranscript());
+            if (!String.IsNullOrEmpty(result.FinalReply))
+            {
+                identities.MemoryFor(profile.Id).AddTurn("assistant", result.FinalReply, DateTime.UtcNow);
+                SavePersonality();
+                RefreshSocialHistory();
+                SocialRender(new PersonaReply
+                {
+                    Text = result.FinalReply,
+                    Emotion = result.Emotion,
+                    Action = result.Action,
+                    Initiate = true
+                }, false);
+            }
+            SocialStatus(result.Completed ? "自主任务已完成（轨迹已记入 agent-runs.jsonl）。" : "自主任务已结束（" + result.StoppedReason + "）。");
+        }
+        catch (OperationCanceledException)
+        {
+            if (revision == personalityVersion && window == personalityWindow)
+            {
+                liveLines.Add("[已停止] 用户手动中止或任务超时。");
+                ShowTaskResult(String.Join("\n", liveLines));
+                SocialStatus("自主任务已停止。");
+            }
+        }
+        catch (OutboundDenied)
+        {
+            if (revision == personalityVersion && window == personalityWindow)
+                SocialStatus("本地数据政策阻止了模型请求。");
+        }
+        catch (Exception)
+        {
+            identities.Log("agent-loop", "run_failed");
+            if (revision == personalityVersion && window == personalityWindow)
+                SocialStatus("自主任务执行异常，请检查模型配置或重试。");
+        }
+        finally
+        {
+            if (socialRequest == request) socialRequest = null;
+            if (stopAgentButton != null) stopAgentButton.IsEnabled = false;
+            request.Dispose();
+        }
+    }
+
+    private async void AutonomousWatchTick(long clockNow)
+    {
+        if (identities == null || !identities.Data.AutonomousWatch || autonomousWatchBusy || socialRequest != null) return;
+        if (clockNow < nextAutonomousWatchTick) return;
+        nextAutonomousWatchTick = clockNow + 30000;
+
+        if (identities.Data.Quiet || CompanionQuiet || lifeSleeping) return;
+        autonomousWatchBusy = true;
+        try
+        {
+            using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            {
+                DesktopSnapshot snap = await desktopPerception.CaptureAsync(false, false, 640, cts.Token);
+                AutonomousSignal signal = autonomousWatcher.Evaluate(DateTime.UtcNow, snap);
+                if (signal != null && !String.IsNullOrEmpty(signal.SuggestedBubble) && socialRequest == null)
+                {
+                    if (!String.IsNullOrEmpty(signal.SuggestedGoal))
+                    {
+                        pendingAutonomousSignal = signal;
+                        RefreshAutonomousBanner();
+                    }
+                    SocialRender(new PersonaReply
+                    {
+                        Text = signal.SuggestedBubble,
+                        Emotion = signal.Kind == AutonomousSignalKind.ErrorWindowDetected ? "focused" : "calm",
+                        Action = "inspect",
+                        Initiate = true
+                    }, true);
+                }
+            }
+        }
+        catch (Exception) { }
+        finally { autonomousWatchBusy = false; }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+}

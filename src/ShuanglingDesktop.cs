@@ -202,6 +202,7 @@ internal sealed partial class ShuanglingDesktop : Window
             var source = (HwndSource)PresentationSource.FromVisual(this);
             handle = source.Handle;
             source.AddHook(KeepDesktopFocus);
+            RegisterEmergencyStopHotkey(source);
             CreateTrayIcon();
         };
         picture.MouseLeftButtonDown += BeginPress;
@@ -217,6 +218,7 @@ internal sealed partial class ShuanglingDesktop : Window
         timer.Tick += delegate { Animate(); };
         ConnectRecycleDrop(overlay);
         Closed += delegate {
+            UnregisterEmergencyStopHotkey();
             InvalidateReminder();
             timer.Stop();
             CancelToy();

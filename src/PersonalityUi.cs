@@ -45,6 +45,12 @@ internal sealed partial class ShuanglingDesktop
             socialHistory = memoryHistory = null;
             taskQueryResult = null;
             proactiveOption = null;
+            desktopScreenshotOption = null;
+            autoControlOption = null;
+            autonomousWatchOption = null;
+            stopAgentButton = null;
+            autonomousBanner = null;
+            autonomousBannerText = null;
         };
         personalityWindow.Show();
         RefreshSocialHistory();
@@ -248,6 +254,7 @@ internal sealed partial class ShuanglingDesktop
         editor.Children.Add(header);
 
         var panel = FormPanel();
+        panel.Children.Add(BuildAutonomousBanner());
         panel.Children.Add(socialHistory = SocialBox(0, 138));
         socialHistory.IsReadOnly = true;
         socialHistory.Padding = new Thickness(9);
@@ -266,7 +273,7 @@ internal sealed partial class ShuanglingDesktop
             if (socialRequest != null) { SocialStatus("她还在想上一条消息。"); return; }
             string value = input.Text.Trim();
             if (value.Length == 0) return;
-            if (HandleFileIntent(value) || HandleLaunchIntent(value))
+            if (HandleDesktopIntent(value) || HandleFileIntent(value) || HandleLaunchIntent(value))
             {
                 input.Clear();
                 return;
@@ -327,6 +334,19 @@ internal sealed partial class ShuanglingDesktop
         controls.Children.Add(FormButton("打开应用…", delegate { RequestLaunch(ToolIntent.OpenApp); }));
         controls.Children.Add(FormButton("切到已打开的应用", RequestAppWindowSwitch));
         controls.Children.Add(FormButton("最大化已打开的应用窗口", RequestAppWindowMaximize));
+        controls.Children.Add(FormButton("读取桌面", delegate {
+            string question = input.Text.Trim();
+            input.Clear();
+            RequestDesktopPerception(question);
+        }));
+        controls.Children.Add(FormButton("自主执行任务", delegate {
+            string goal = input.Text.Trim();
+            input.Clear();
+            RequestAgentTask(goal);
+        }));
+        stopAgentButton = FormButton("停止执行", StopAgentTask);
+        stopAgentButton.IsEnabled = socialRequest != null;
+        controls.Children.Add(stopAgentButton);
         foreach (Button action in controls.Children) action.MinHeight = 34;
         var send = (Button)controls.Children[0];
         send.FontWeight = FontWeights.SemiBold;
@@ -337,6 +357,22 @@ internal sealed partial class ShuanglingDesktop
             send.Foreground = new SolidColorBrush(Color.FromRgb(65, 39, 91));
         }
         panel.Children.Add(controls);
+        panel.Children.Add(desktopScreenshotOption = Option("读取桌面/执行任务时附带屏幕截图（供视觉模型分析）", identities.Data.DesktopScreenshot, delegate(bool v) {
+            identities.Data.DesktopScreenshot = v;
+            SavePersonality();
+        }));
+        panel.Children.Add(autoControlOption = Option("允许自主控电脑（常规操作免逐次确认，高风险仍弹窗，Ctrl+Shift+F12 急停）", identities.Data.AutoControl, delegate(bool v) {
+            identities.Data.AutoControl = v;
+            SavePersonality();
+            SocialStatus(v ? "已开启自主控电脑模式（高风险操作仍需确认，按 Ctrl+Shift+F12 可随时急停）。" : "已切回逐次确认模式。");
+        }));
+        panel.Children.Add(autonomousWatchOption = Option("开启桌面自主巡检（发现报错窗口或久坐时主动提醒）", identities.Data.AutonomousWatch, delegate(bool v) {
+            identities.Data.AutonomousWatch = v;
+            autonomousWatcher.Reset();
+            nextAutonomousWatchTick = 0;
+            SavePersonality();
+            SocialStatus(v ? "已开启桌面自主巡检（每 30 秒轻量检查窗口状态）。" : "已关闭桌面自主巡检。");
+        }));
         panel.Children.Add(taskQueryResult = Label(""));
         taskQueryResult.Padding = new Thickness(12, 9, 12, 9);
         taskQueryResult.Background = SystemColors.ControlBrush;
