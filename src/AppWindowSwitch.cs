@@ -56,15 +56,17 @@ internal sealed class AppWindowSwitch
         }
     }
 
-    public Choice[] List(LaunchPresets.Catalog catalog)
+    public IntPtr CurrentDesktop() { return windows.CurrentDesktop(); }
+
+    public Choice[] List(LaunchPresets.Catalog catalog, IntPtr desktop = default(IntPtr))
     {
         var apps = catalog.Entries.Where(entry => entry.Tool == LaunchPresets.OpenApp).ToArray();
         var choices = new List<Choice>();
         if (apps.Length == 0) return choices.ToArray();
-        foreach (IntPtr handle in windows.TopLevel())
+        foreach (IntPtr handle in desktop == IntPtr.Zero ? windows.TopLevel() : windows.OnDesktop(desktop))
         {
             AppWindow window = windows.Read(handle);
-            if (window == null) continue;
+            if (window == null || (desktop != IntPtr.Zero && !windows.IsExternal(window))) continue;
             var preset = Array.Find(apps, app => String.Equals(app.Target, window.Path, StringComparison.OrdinalIgnoreCase));
             if (preset != null) choices.Add(new Choice(preset, window));
         }
@@ -116,6 +118,20 @@ internal class WindowSystem
             return new IntPtr[0];
         return windows.ToArray();
     }
+
+    internal virtual IntPtr CurrentDesktop() { return GetThreadDesktop(GetCurrentThreadId()); }
+
+    internal virtual IntPtr[] OnDesktop(IntPtr desktop)
+    {
+        var windows = new List<IntPtr>();
+        if (desktop == IntPtr.Zero || !EnumDesktopWindows(desktop, (window, _) => { windows.Add(window); return true; }, IntPtr.Zero))
+            return new IntPtr[0];
+        return windows.ToArray();
+    }
+
+    internal virtual bool IsExternal(AppWindow window) { return window.ProcessId != GetCurrentProcessId(); }
+
+    internal virtual bool Maximized(IntPtr window) { return IsZoomed(window); }
 
     internal virtual AppWindow Read(IntPtr window)
     {
@@ -184,6 +200,10 @@ internal class WindowSystem
 
     private delegate bool WindowCallback(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumDesktopWindows(IntPtr desktop, WindowCallback callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint threadId);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);

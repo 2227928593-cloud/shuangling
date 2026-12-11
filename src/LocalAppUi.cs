@@ -5,7 +5,7 @@ using System.Windows.Controls;
 
 internal sealed partial class ShuanglingDesktop
 {
-    private enum LocalAppState { Preparing, AwaitingConfirmation, Executing, NotExecuted, Cancelled, Executed, Failed, Unknown }
+    private enum LocalAppState { Preparing, AwaitingConfirmation, Executing, NotExecuted, Cancelled, Executed, Failed, Unknown, NoChange }
 
     private sealed class LocalAppRun
     {
@@ -55,6 +55,7 @@ internal sealed partial class ShuanglingDesktop
             case LocalAppState.NotExecuted: label = "未执行"; break;
             case LocalAppState.Cancelled: label = "已取消 · 未执行"; break;
             case LocalAppState.Executed: label = "已执行"; break;
+            case LocalAppState.NoChange: label = "无需操作"; break;
             case LocalAppState.Failed: label = "失败"; break;
             default: label = "结果未知"; break;
         }
@@ -162,6 +163,7 @@ internal sealed partial class ShuanglingDesktop
         switch (status)
         {
             case ToolStatus.Success: return LocalAppState.Executed;
+            case ToolStatus.NoChange: return LocalAppState.NoChange;
             case ToolStatus.Failed: return LocalAppState.Failed;
             case ToolStatus.ResultUnknown: return LocalAppState.Unknown;
             default: return LocalAppState.NotExecuted;

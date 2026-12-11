@@ -46,7 +46,7 @@ internal sealed class AgentToolCall
 }
 
 internal enum ToolAccess { ReadOnly, Write }
-internal enum ToolStatus { Success, Denied, UnknownTool, InvalidArguments, Failed, ResultUnknown }
+internal enum ToolStatus { Success, Denied, UnknownTool, InvalidArguments, Failed, ResultUnknown, NoChange }
 
 internal class ToolResult
 {
