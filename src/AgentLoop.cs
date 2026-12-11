@@ -1,0 +1,288 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+internal sealed class AgentLoopOptions
+{
+    public int MaxSteps = 6;
+    public bool AutoApproveStandard = false;
+    public bool IncludeScreenshot = true;
+}
+
+internal sealed class AgentPlanContext
+{
+    public readonly string Goal;
+    public readonly string ToolCatalogText;
+    public readonly string HistoryText;
+    public readonly DesktopSnapshot Snapshot;
+    public readonly int StepIndex;
+    public readonly int MaxSteps;
+
+    public AgentPlanContext(string goal, string toolCatalogText, string historyText,
+        DesktopSnapshot snapshot, int stepIndex, int maxSteps)
+    {
+        Goal = goal;
+        ToolCatalogText = toolCatalogText;
+        HistoryText = historyText;
+        Snapshot = snapshot;
+        StepIndex = stepIndex;
+        MaxSteps = maxSteps;
+    }
+}
+
+internal sealed class AgentStepTrace
+{
+    public readonly int StepNumber;
+    public readonly string Thought;
+    public readonly string ToolName;
+    public readonly string ArgumentsSummary;
+    public readonly ActionRiskLevel Risk;
+    public readonly bool Approved;
+    public readonly bool Success;
+    public readonly string OutcomeSummary;
+
+    public AgentStepTrace(int stepNumber, string thought, string toolName, string argumentsSummary,
+        ActionRiskLevel risk, bool approved, bool success, string outcomeSummary)
+    {
+        StepNumber = stepNumber;
+        Thought = thought ?? "";
+        ToolName = toolName ?? "";
+        ArgumentsSummary = argumentsSummary ?? "";
+        Risk = risk;
+        Approved = approved;
+        Success = success;
+        OutcomeSummary = outcomeSummary ?? "";
+    }
+
+    public string FormatLine()
+    {
+        var sb = new StringBuilder();
+        sb.Append("[步骤 ").Append(StepNumber).Append("] ");
+        if (!String.IsNullOrEmpty(Thought))
+            sb.Append(Thought).Append(" → ");
+        if (String.IsNullOrEmpty(ToolName))
+        {
+            sb.Append(OutcomeSummary);
+        }
+        else
+        {
+            sb.Append(ToolName);
+            if (!String.IsNullOrEmpty(ArgumentsSummary) && ArgumentsSummary != "{}")
+                sb.Append("(").Append(ArgumentsSummary).Append(")");
+            sb.Append(" → ").Append(Approved ? (Success ? "成功" : "失败") : "已拒绝")
+              .Append("：").Append(OutcomeSummary);
+        }
+        return sb.ToString();
+    }
+}
+
+internal sealed class AgentLoopResult
+{
+    public readonly bool Completed;
+    public readonly string StoppedReason;
+    public readonly string FinalReply;
+    public readonly string Emotion;
+    public readonly string Action;
+    public readonly AgentStepTrace[] Steps;
+    public readonly DesktopSnapshot LastSnapshot;
+
+    public AgentLoopResult(bool completed, string stoppedReason, string finalReply, string emotion,
+        string action, AgentStepTrace[] steps, DesktopSnapshot lastSnapshot)
+    {
+        Completed = completed;
+        StoppedReason = stoppedReason ?? "";
+        FinalReply = finalReply ?? "";
+        Emotion = PetEmotion.Clean(emotion);
+        Action = String.IsNullOrWhiteSpace(action) ? "inspect" : action;
+        Steps = steps ?? new AgentStepTrace[0];
+        LastSnapshot = lastSnapshot;
+    }
+
+    public string FormatTranscript()
+    {
+        var sb = new StringBuilder();
+        foreach (var step in Steps)
+            sb.AppendLine(step.FormatLine());
+        if (!String.IsNullOrEmpty(FinalReply))
+            sb.Append("总结：").Append(FinalReply);
+        return sb.ToString().Trim();
+    }
+}
+
+internal sealed class AgentLoopRunner
+{
+    private readonly DesktopPerception perception;
+    private readonly DesktopActions actions;
+    private readonly Func<AgentPlanContext, CancellationToken, Task<AgentStepPlan>> planner;
+
+    public AgentLoopRunner(DesktopPerception perception, DesktopActions actions,
+        Func<AgentPlanContext, CancellationToken, Task<AgentStepPlan>> planner)
+    {
+        this.perception = perception ?? new DesktopPerception();
+        this.actions = actions ?? new DesktopActions(null, this.perception);
+        this.planner = planner;
+    }
+
+    public static string BuildToolCatalogText()
+    {
+        var sb = new StringBuilder();
+        foreach (var spec in DesktopActions.Catalog)
+        {
+            sb.Append("- ").Append(spec.Name)
+              .Append(" [").Append(spec.Risk).Append("]：")
+              .Append(spec.Description)
+              .Append(" 参数示例：").AppendLine(spec.ParametersHint);
+        }
+        return sb.ToString().Trim();
+    }
+
+    public async Task<AgentLoopResult> RunAsync(string goal, AgentLoopOptions options,
+        Func<int, ActionRiskLevel, string, string, Task<bool>> confirmAsync,
+        Action<AgentStepTrace> onProgress,
+        CancellationToken cancel)
+    {
+        if (String.IsNullOrWhiteSpace(goal))
+            return new AgentLoopResult(false, "empty_goal", "请先告诉我你想让我做什么任务。", "calm", "idle", new AgentStepTrace[0], null);
+        if (planner == null)
+            return new AgentLoopResult(false, "no_planner", "当前未配置规划模型，无法启动多步自主执行。", "calm", "idle", new AgentStepTrace[0], null);
+
+        var opts = options ?? new AgentLoopOptions();
+        int maxSteps = Math.Max(1, Math.Min(12, opts.MaxSteps));
+        string catalogText = BuildToolCatalogText();
+        var traces = new List<AgentStepTrace>();
+        var serializer = new JavaScriptSerializer();
+
+        DesktopSnapshot currentSnapshot = await perception.CaptureAsync(opts.IncludeScreenshot, true, 1280, cancel).ConfigureAwait(false);
+        bool needRefreshBeforePlan = false;
+
+        for (int step = 1; step <= maxSteps; step++)
+        {
+            cancel.ThrowIfCancellationRequested();
+
+            if (needRefreshBeforePlan)
+            {
+                currentSnapshot = await perception.CaptureAsync(opts.IncludeScreenshot, true, 1280, cancel).ConfigureAwait(false);
+                needRefreshBeforePlan = false;
+            }
+
+            string historyText = String.Join("\n", traces.Select(t => t.FormatLine()));
+            var planCtx = new AgentPlanContext(goal, catalogText, historyText, currentSnapshot, step, maxSteps);
+            AgentStepPlan plan = await planner(planCtx, cancel).ConfigureAwait(false);
+            if (plan == null)
+            {
+                return new AgentLoopResult(false, "empty_plan", "模型没有返回有效的下一步计划，已停止执行。",
+                    "calm", "idle", traces.ToArray(), currentSnapshot);
+            }
+            plan.Normalize();
+
+            if (plan.Done || String.IsNullOrWhiteSpace(plan.Tool))
+            {
+                var doneTrace = new AgentStepTrace(step, plan.Thought, "", "", ActionRiskLevel.ReadOnly, true, true,
+                    String.IsNullOrEmpty(plan.Reply) ? "任务已完成。" : plan.Reply);
+                traces.Add(doneTrace);
+                if (onProgress != null) onProgress(doneTrace);
+                return new AgentLoopResult(true, "completed",
+                    String.IsNullOrEmpty(plan.Reply) ? "任务执行完成。" : plan.Reply,
+                    plan.Emotion, plan.Action, traces.ToArray(), currentSnapshot);
+            }
+
+            string argsSummary = "{}";
+            try { argsSummary = serializer.Serialize(plan.Arguments ?? new Dictionary<string, object>()); }
+            catch (Exception) { argsSummary = "{...}"; }
+
+            ActionRiskLevel risk = DesktopActions.ClassifyRisk(plan.Tool, plan.Arguments);
+            bool needsConfirm = risk == ActionRiskLevel.HighRisk ||
+                (risk == ActionRiskLevel.Standard && !opts.AutoApproveStandard);
+
+            bool approved = true;
+            if (needsConfirm)
+            {
+                approved = confirmAsync != null && await confirmAsync(step, risk, plan.Tool, argsSummary).ConfigureAwait(false);
+            }
+
+            if (!approved)
+            {
+                var deniedTrace = new AgentStepTrace(step, plan.Thought, plan.Tool, argsSummary, risk, false, false,
+                    risk == ActionRiskLevel.HighRisk ? "高风险操作未获确认，已中止任务。" : "用户取消了该步操作，已中止任务。");
+                traces.Add(deniedTrace);
+                if (onProgress != null) onProgress(deniedTrace);
+                return new AgentLoopResult(false, "user_denied", deniedTrace.OutcomeSummary,
+                    "calm", "idle", traces.ToArray(), currentSnapshot);
+            }
+
+            DesktopActionOutcome outcome = await actions.ExecuteAsync(plan.Tool, plan.Arguments, opts.IncludeScreenshot, cancel).ConfigureAwait(false);
+            var stepTrace = new AgentStepTrace(step, plan.Thought, plan.Tool, argsSummary, risk, true, outcome.Success, outcome.Summary);
+            traces.Add(stepTrace);
+            if (onProgress != null) onProgress(stepTrace);
+
+            if (outcome.UpdatedSnapshot != null)
+            {
+                currentSnapshot = outcome.UpdatedSnapshot;
+                needRefreshBeforePlan = false;
+            }
+            else if (!String.Equals(plan.Tool, "wait", StringComparison.OrdinalIgnoreCase))
+            {
+                needRefreshBeforePlan = true;
+            }
+        }
+
+        return new AgentLoopResult(false, "max_steps_reached",
+            "已达到单次任务最大步数上限（" + maxSteps + " 步），为防止死循环已自动停止。",
+            "calm", "idle", traces.ToArray(), currentSnapshot);
+    }
+}
+
+internal sealed class AgentRunLog
+{
+    private const long MaxBytes = 524288;
+    private readonly string path;
+    private readonly object gate = new object();
+
+    public AgentRunLog(string directory)
+    {
+        path = Path.Combine(directory, "agent-runs.jsonl");
+    }
+
+    public string FilePath { get { return path; } }
+
+    public void Append(string goal, AgentLoopResult result)
+    {
+        if (result == null) return;
+        try
+        {
+            var serializer = new JavaScriptSerializer();
+            var entry = new {
+                atUtc = DateTime.UtcNow.ToString("o"),
+                goal = PersonalityStore.Limit((goal ?? "").Trim(), 200),
+                completed = result.Completed,
+                stoppedReason = result.StoppedReason,
+                stepCount = result.Steps.Length,
+                steps = result.Steps.Select(s => new {
+                    step = s.StepNumber,
+                    tool = s.ToolName,
+                    risk = s.Risk.ToString(),
+                    approved = s.Approved,
+                    success = s.Success,
+                    outcome = PersonalityStore.Limit(s.OutcomeSummary, 160)
+                }).ToArray()
+            };
+            string line = serializer.Serialize(entry) + Environment.NewLine;
+            lock (gate)
+            {
+                if (File.Exists(path) && new FileInfo(path).Length > MaxBytes)
+                {
+                    File.Copy(path, path + ".old", true);
+                    File.Delete(path);
+                }
+                File.AppendAllText(path, line, new UTF8Encoding(false));
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+}

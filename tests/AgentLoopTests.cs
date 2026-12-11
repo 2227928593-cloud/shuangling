@@ -1,0 +1,437 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+internal static class AgentLoopTests
+{
+    private sealed class StubPerception : DesktopPerception
+    {
+        public int CaptureCount;
+        public string ActiveProcess = "Code";
+        public string ActiveTitle = "Main.cs - VS Code";
+
+        public override bool Equals(object obj) { return base.Equals(obj); }
+        public override int GetHashCode() { return base.GetHashCode(); }
+
+        protected override Rectangle ReadWindowBounds(IntPtr handle) { return new Rectangle(0, 0, 1280, 720); }
+        protected override Rectangle SelectCaptureRegion(DesktopWindowInfo foreground) { return new Rectangle(0, 0, 1280, 720); }
+        protected override DesktopUiElementInfo[] ReadUiElements(IntPtr windowHandle, CancellationToken cancel) { return new DesktopUiElementInfo[0]; }
+        protected override string CaptureScreenJpegBase64(Rectangle region, int maxWidth, long quality, out int outWidth, out int outHeight)
+        {
+            outWidth = 640; outHeight = 360;
+            return Convert.ToBase64String(new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 });
+        }
+
+        public new Task<DesktopSnapshot> CaptureAsync(bool includeScreenshot, bool includeUiTree, int maxScreenshotWidth = 1280, CancellationToken cancel = default(CancellationToken))
+        {
+            CaptureCount++;
+            var fg = new DesktopWindowInfo(new IntPtr(100), 123, ActiveProcess, ActiveTitle, new Rectangle(0, 0, 1280, 720), true, false, false);
+            return Task.FromResult(new DesktopSnapshot(DateTime.UtcNow, fg, new[] { fg }, new DesktopUiElementInfo[0],
+                includeScreenshot ? Convert.ToBase64String(new byte[] { 1, 2, 3 }) : null, 640, 360));
+        }
+    }
+
+    private sealed class FakeWindowSystem : WindowSystem
+    {
+        public readonly List<AppWindow> List = new List<AppWindow>();
+        internal override IntPtr[] TopLevel() { return new[] { new IntPtr(100) }; }
+        internal override AppWindow Read(IntPtr window) { return List.Count > 0 ? List[0] : null; }
+        internal override bool IsExternal(AppWindow window) { return true; }
+        internal override bool Maximized(IntPtr window) { return false; }
+        internal override string Caption(AppWindow window) { return "TestApp"; }
+        internal override IntPtr Foreground() { return new IntPtr(100); }
+    }
+
+    private sealed class StubActions : DesktopActions
+    {
+        public readonly List<string> Executed = new List<string>();
+
+        public StubActions() : base(new FakeWindowSystem()) { }
+
+        public override Task<DesktopActionOutcome> ExecuteAsync(string toolName, IDictionary<string, object> args, bool allowScreenshot, CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            Executed.Add(toolName);
+            return Task.FromResult(new DesktopActionOutcome(true, "已模拟执行 " + toolName));
+        }
+    }
+
+    private sealed class MockPlannerHttp : HttpMessageHandler
+    {
+        public string LastBody;
+        public string ResponseJson;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            LastBody = request.Content != null ? await request.Content.ReadAsStringAsync() : null;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(ResponseJson, Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException("ASSERTION FAILED: " + message);
+    }
+
+    public static int Main()
+    {
+        TestRiskClassification();
+        TestMultiStepAutonomousLoop().GetAwaiter().GetResult();
+        TestHighRiskAlwaysRequiresConfirm().GetAwaiter().GetResult();
+        TestStandardDeniedWhenNotAuto().GetAwaiter().GetResult();
+        TestMaxStepsStopsLoop().GetAwaiter().GetResult();
+        TestPlanAgentStepProtocol().GetAwaiter().GetResult();
+        TestAutonomousWatcher();
+        TestAutonomousSettingsPersistence();
+        TestAgentRunLogAppend();
+        TestExtendedDesktopActions();
+        Console.WriteLine("PASS: desktop action risk tiers, multi-step autonomous AgentLoop, high-risk guard, max-step cap, planner vision payload, autonomous watcher, settings persistence, run log, and extended file/window/scroll actions");
+        return 0;
+    }
+
+    private static void TestRiskClassification()
+    {
+        Assert(DesktopActions.ClassifyRisk("observe_desktop", null) == ActionRiskLevel.ReadOnly, "observe_desktop must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("wait", null) == ActionRiskLevel.ReadOnly, "wait must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("focus_window", new Dictionary<string, object> { { "query", "Code" } }) == ActionRiskLevel.Standard, "focus_window must be Standard");
+        Assert(DesktopActions.ClassifyRisk("press_keys", new Dictionary<string, object> { { "keys", "%{F4}" } }) == ActionRiskLevel.HighRisk, "Alt+F4 must be HighRisk");
+        Assert(DesktopActions.ClassifyRisk("open_app", new Dictionary<string, object> { { "target", "powershell.exe" } }) == ActionRiskLevel.HighRisk, "powershell launch must be HighRisk");
+        Assert(DesktopActions.ClassifyRisk("unknown_tool", null) == ActionRiskLevel.HighRisk, "unknown tool must be HighRisk");
+
+        var realActions = new DesktopActions();
+        var blocked = realActions.ExecuteAsync("open_app", new Dictionary<string, object> { { "target", "cmd.exe" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(!blocked.Success, "cmd.exe must be blocked by DesktopActions");
+    }
+
+    private static async Task TestMultiStepAutonomousLoop()
+    {
+        var actions = new StubActions();
+        var ws = new FakeWindowSystem();
+        ws.List.Add(new AppWindow(new IntPtr(100), 123, 1, 1, 1, @"C:\app\Code.exe"));
+        var perception = new DesktopPerception(ws);
+
+        int planCalls = 0;
+        string secondStepHistory = "";
+        var runner = new AgentLoopRunner(perception, actions, (ctx, ct) => {
+            planCalls++;
+            if (planCalls == 1)
+            {
+                return Task.FromResult(new AgentStepPlan
+                {
+                    Thought = "先切到目标窗口",
+                    Done = false,
+                    Tool = "focus_window",
+                    Arguments = new Dictionary<string, object> { { "query", "Code" } }
+                });
+            }
+            if (planCalls == 2)
+            {
+                secondStepHistory = ctx.HistoryText;
+                return Task.FromResult(new AgentStepPlan
+                {
+                    Thought = "点击保存按钮",
+                    Done = false,
+                    Tool = "ui_click",
+                    Arguments = new Dictionary<string, object> { { "name", "保存" } }
+                });
+            }
+            return Task.FromResult(new AgentStepPlan
+            {
+                Thought = "都完成了",
+                Done = true,
+                Reply = "已经帮你切过去并点击保存啦！",
+                Emotion = "happy",
+                Action = "jump"
+            });
+        });
+
+        int confirmCalls = 0;
+        var progressSteps = new List<int>();
+        var result = await runner.RunAsync(
+            "帮我切到 Code 并点保存",
+            new AgentLoopOptions { MaxSteps = 6, AutoApproveStandard = true, IncludeScreenshot = false },
+            (step, risk, tool, args) => { confirmCalls++; return Task.FromResult(true); },
+            trace => progressSteps.Add(trace.StepNumber),
+            CancellationToken.None);
+
+        Assert(result.Completed, "multi-step loop should complete");
+        Assert(confirmCalls == 0, "auto-approve standard should not prompt for standard actions");
+        Assert(actions.Executed.Count == 2 && actions.Executed[0] == "focus_window" && actions.Executed[1] == "ui_click", "both actions should execute in order");
+        Assert(secondStepHistory.Contains("focus_window") && secondStepHistory.Contains("成功"), "previous step outcome must feed back to next plan");
+        Assert(progressSteps.Count == 3, "progress callback should fire for all 3 steps");
+        Assert(result.FinalReply == "已经帮你切过去并点击保存啦！", "final reply mismatch");
+    }
+
+    private static async Task TestHighRiskAlwaysRequiresConfirm()
+    {
+        var actions = new StubActions();
+        var ws = new FakeWindowSystem();
+        ws.List.Add(new AppWindow(new IntPtr(100), 123, 1, 1, 1, @"C:\app\Code.exe"));
+        var runner = new AgentLoopRunner(new DesktopPerception(ws), actions, (ctx, ct) => Task.FromResult(new AgentStepPlan
+        {
+            Thought = "尝试关闭窗口",
+            Done = false,
+            Tool = "press_keys",
+            Arguments = new Dictionary<string, object> { { "keys", "%{F4}" } }
+        }));
+
+        bool prompted = false;
+        var result = await runner.RunAsync(
+            "关闭窗口",
+            new AgentLoopOptions { MaxSteps = 4, AutoApproveStandard = true, IncludeScreenshot = false },
+            (step, risk, tool, args) => {
+                prompted = true;
+                Assert(risk == ActionRiskLevel.HighRisk, "Alt+F4 must prompt as HighRisk");
+                return Task.FromResult(false);
+            },
+            null,
+            CancellationToken.None);
+
+        Assert(prompted, "HighRisk action must prompt even when AutoApproveStandard is true");
+        Assert(!result.Completed && result.StoppedReason == "user_denied", "denied HighRisk must stop task");
+        Assert(actions.Executed.Count == 0, "denied action must not execute");
+    }
+
+    private static async Task TestStandardDeniedWhenNotAuto()
+    {
+        var actions = new StubActions();
+        var ws = new FakeWindowSystem();
+        ws.List.Add(new AppWindow(new IntPtr(100), 123, 1, 1, 1, @"C:\app\Code.exe"));
+        var runner = new AgentLoopRunner(new DesktopPerception(ws), actions, (ctx, ct) => Task.FromResult(new AgentStepPlan
+        {
+            Thought = "切换窗口",
+            Done = false,
+            Tool = "focus_window",
+            Arguments = new Dictionary<string, object> { { "query", "Code" } }
+        }));
+
+        var result = await runner.RunAsync(
+            "切换窗口",
+            new AgentLoopOptions { MaxSteps = 4, AutoApproveStandard = false, IncludeScreenshot = false },
+            (step, risk, tool, args) => Task.FromResult(false),
+            null,
+            CancellationToken.None);
+
+        Assert(!result.Completed && result.StoppedReason == "user_denied", "manual mode denial must stop");
+        Assert(actions.Executed.Count == 0, "denied standard action must not execute");
+    }
+
+    private static async Task TestMaxStepsStopsLoop()
+    {
+        var actions = new StubActions();
+        var ws = new FakeWindowSystem();
+        ws.List.Add(new AppWindow(new IntPtr(100), 123, 1, 1, 1, @"C:\app\Code.exe"));
+        var runner = new AgentLoopRunner(new DesktopPerception(ws), actions, (ctx, ct) => Task.FromResult(new AgentStepPlan
+        {
+            Thought = "等待一下",
+            Done = false,
+            Tool = "wait",
+            Arguments = new Dictionary<string, object> { { "ms", 100 } }
+        }));
+
+        var result = await runner.RunAsync(
+            "一直等",
+            new AgentLoopOptions { MaxSteps = 2, AutoApproveStandard = true, IncludeScreenshot = false },
+            null,
+            null,
+            CancellationToken.None);
+
+        Assert(!result.Completed && result.StoppedReason == "max_steps_reached", "loop must halt at MaxSteps");
+        Assert(result.Steps.Length == 2, "step count must match MaxSteps");
+    }
+
+    private static async Task TestPlanAgentStepProtocol()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "shuangling-agentloop-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new PersonalityStore(tempDir);
+            store.Data.Endpoint = "https://api.example.com/v1/chat/completions";
+            store.Data.Model = "vision-agent-model";
+
+            var handler = new MockPlannerHttp
+            {
+                ResponseJson = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"thought\\\":\\\"先切到记事本\\\",\\\"done\\\":false,\\\"reply\\\":\\\"\\\",\\\"emotion\\\":\\\"focused\\\",\\\"action\\\":\\\"work\\\",\\\"tool\\\":\\\"focus_window\\\",\\\"arguments\\\":{\\\"query\\\":\\\"notepad\\\"}}\"}}]}"
+            };
+            using (var client = new HttpClient(handler))
+            {
+                var model = new PersonaModel(client);
+                string b64 = Convert.ToBase64String(new byte[] { 10, 20, 30 });
+                var plan = await model.PlanAgentStepAsync(store, "在记事本写一句话", AgentLoopRunner.BuildToolCatalogText(),
+                    "", "前台窗口：Code", b64, 1, 6, CancellationToken.None);
+
+                Assert(!plan.Done && plan.Tool == "focus_window", "parsed plan tool mismatch");
+                Assert(DesktopActions.ReadString(plan.Arguments, "query") == "notepad", "parsed plan argument mismatch");
+                Assert(handler.LastBody.Contains("data:image/jpeg;base64," + b64), "planner payload must contain screenshot");
+                Assert(handler.LastBody.Contains("focus_window"), "planner payload must include tool catalog");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestAutonomousWatcher()
+    {
+        var watcher = new AutonomousWatcher(TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(20));
+        DateTime t0 = new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc);
+
+        var errSnap = new DesktopSnapshot(t0,
+            new DesktopWindowInfo(new IntPtr(1), 10, "devenv", "Build Failed - Error CS0103", new Rectangle(0, 0, 800, 600), true, false, false),
+            null, null, null, 0, 0);
+        var sig1 = watcher.Evaluate(t0, errSnap);
+        Assert(sig1 != null && sig1.Kind == AutonomousSignalKind.ErrorWindowDetected, "error title should trigger ErrorWindowDetected");
+
+        // 冷却期内不重复提醒
+        var sig2 = watcher.Evaluate(t0.AddSeconds(20), errSnap);
+        Assert(sig2 == null, "cooldown should suppress repeated notification");
+
+        // 正常窗口长时间停留 25 分钟应触发久坐提醒
+        var codeSnap = new DesktopSnapshot(t0.AddMinutes(2),
+            new DesktopWindowInfo(new IntPtr(2), 20, "Code", "App.cs", new Rectangle(0, 0, 800, 600), true, false, false),
+            null, null, null, 0, 0);
+        Assert(watcher.Evaluate(t0.AddMinutes(2), codeSnap) == null, "initial normal window should not trigger");
+        var sig3 = watcher.Evaluate(t0.AddMinutes(25), codeSnap);
+        Assert(sig3 != null && sig3.Kind == AutonomousSignalKind.LongSameWindow, "long stay should trigger LongSameWindow");
+    }
+
+    private static void TestAutonomousSettingsPersistence()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "shuangling-prefs-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store1 = new PersonalityStore(tempDir);
+            Assert(store1.Data.DesktopScreenshot && !store1.Data.AutoControl && !store1.Data.AutonomousWatch, "default autonomous flags mismatch");
+            store1.Data.DesktopScreenshot = false;
+            store1.Data.AutoControl = true;
+            store1.Data.AutonomousWatch = true;
+            store1.Save();
+
+            var store2 = new PersonalityStore(tempDir);
+            Assert(!store2.Data.DesktopScreenshot && store2.Data.AutoControl && store2.Data.AutonomousWatch, "persisted autonomous flags should reload");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestAgentRunLogAppend()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "shuangling-runlog-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var log = new AgentRunLog(tempDir);
+            var trace = new AgentStepTrace(1, "切窗", "focus_window", "{\"query\":\"Code\"}", ActionRiskLevel.Standard, true, true, "已切换");
+            var result = new AgentLoopResult(true, "completed", "完成", "happy", "jump", new[] { trace }, null);
+            log.Append("测试目标", result);
+
+            Assert(File.Exists(log.FilePath), "agent-runs.jsonl should be created");
+            string content = File.ReadAllText(log.FilePath, Encoding.UTF8);
+            Assert(content.Contains("focus_window") && content.Contains("\"completed\":true"), "run log should serialize structured step trace");
+            Assert(!content.Contains("data:image/jpeg;base64"), "run log must never persist screenshots");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private sealed class SandboxedFileActions : DesktopActions
+    {
+        private readonly string rootDir;
+        public SandboxedFileActions(string rootDir) : base(new FakeWindowSystem()) { this.rootDir = rootDir; }
+        protected override string ResolveRootDirectory(string area)
+        {
+            string k = (area ?? "").Trim().ToLowerInvariant();
+            if (k == "" || k == "desktop" || k == "documents" || k == "downloads") return rootDir;
+            return null;
+        }
+    }
+
+    private static void TestExtendedDesktopActions()
+    {
+        // 风险分级校验
+        Assert(DesktopActions.ClassifyRisk("read_clipboard", null) == ActionRiskLevel.ReadOnly, "read_clipboard must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("list_desktop_files", null) == ActionRiskLevel.ReadOnly, "list_desktop_files must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("read_text_snippet", null) == ActionRiskLevel.ReadOnly, "read_text_snippet must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("window_state", new Dictionary<string, object> { { "state", "snap_left" } }) == ActionRiskLevel.Standard, "snap_left must be Standard");
+        Assert(DesktopActions.ClassifyRisk("window_state", new Dictionary<string, object> { { "state", "close" } }) == ActionRiskLevel.HighRisk, "window_state close must be HighRisk");
+        Assert(DesktopActions.ClassifyRisk("organize_files", new Dictionary<string, object> { { "dryRun", true } }) == ActionRiskLevel.ReadOnly, "organize_files dryRun must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("organize_files", new Dictionary<string, object> { { "dryRun", false } }) == ActionRiskLevel.Standard, "organize_files real run must be Standard");
+
+        string catalog = AgentLoopRunner.BuildToolCatalogText();
+        Assert(catalog.Contains("window_state") && catalog.Contains("mouse_scroll") && catalog.Contains("read_clipboard") && catalog.Contains("organize_files"),
+            "tool catalog must expose all new desktop control actions");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "shuangling-ext-actions-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var actions = new SandboxedFileActions(tempDir);
+            File.WriteAllText(Path.Combine(tempDir, "photo.png"), "png", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(tempDir, "report.pdf"), "pdf", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(tempDir, "archive.zip"), "zip", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(tempDir, "shortcut.lnk"), "lnk", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(tempDir, ".env"), "API_KEY=secret", Encoding.UTF8);
+            File.WriteAllBytes(Path.Combine(tempDir, "bin.dat"), new byte[] { 1, 0, 2, 3 });
+
+            // list_desktop_files + 路径穿越拦截
+            var listed = actions.ExecuteAsync("list_desktop_files", new Dictionary<string, object> { { "area", "desktop" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(listed.Success && listed.Summary.Contains("photo.png"), "list_desktop_files should list files");
+            var traversal = actions.ExecuteAsync("list_desktop_files", new Dictionary<string, object> { { "area", "desktop" }, { "subdir", "..\\..\\Windows" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(!traversal.Success, "path traversal must be blocked");
+
+            // write_text_note 创建、追加与脚本扩展名拦截
+            var wrote = actions.ExecuteAsync("write_text_note", new Dictionary<string, object> { { "area", "desktop" }, { "path", "todo.md" }, { "content", "# 计划" }, { "append", false } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(wrote.Success, "write_text_note should create .md note");
+            var appended = actions.ExecuteAsync("write_text_note", new Dictionary<string, object> { { "area", "desktop" }, { "path", "todo.md" }, { "content", "- 写测试" }, { "append", true } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(appended.Success, "write_text_note should append .md note");
+            var badExt = actions.ExecuteAsync("write_text_note", new Dictionary<string, object> { { "area", "desktop" }, { "path", "evil.bat" }, { "content", "echo hi" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(!badExt.Success, "write_text_note must reject executable extensions");
+
+            // read_text_snippet 正常读、敏感文件拦截、二进制拦截
+            var readOk = actions.ExecuteAsync("read_text_snippet", new Dictionary<string, object> { { "area", "desktop" }, { "path", "todo.md" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(readOk.Success && readOk.Summary.Contains("# 计划") && readOk.Summary.Contains("- 写测试"), "read_text_snippet should read written note");
+            var readEnv = actions.ExecuteAsync("read_text_snippet", new Dictionary<string, object> { { "area", "desktop" }, { "path", ".env" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(!readEnv.Success, "read_text_snippet must block .env");
+            var readBin = actions.ExecuteAsync("read_text_snippet", new Dictionary<string, object> { { "area", "desktop" }, { "path", "bin.dat" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(!readBin.Success, "read_text_snippet must block binary files");
+
+            // organize_files dryRun 预览不移动
+            var dry = actions.ExecuteAsync("organize_files", new Dictionary<string, object> { { "area", "desktop" }, { "dryRun", true } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(dry.Success && dry.Summary.Contains("整理预览") && File.Exists(Path.Combine(tempDir, "photo.png")), "dryRun must not move files");
+
+            // organize_files 真实归类，保留 .lnk 快捷方式
+            var organized = actions.ExecuteAsync("organize_files", new Dictionary<string, object> { { "area", "desktop" }, { "dryRun", false } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(organized.Success, "organize_files should succeed");
+            Assert(File.Exists(Path.Combine(tempDir, "图片", "photo.png")), "png should move to 图片");
+            Assert(File.Exists(Path.Combine(tempDir, "文档", "report.pdf")), "pdf should move to 文档");
+            Assert(File.Exists(Path.Combine(tempDir, "压缩包", "archive.zip")), "zip should move to 压缩包");
+            Assert(File.Exists(Path.Combine(tempDir, "shortcut.lnk")), ".lnk shortcut must remain untouched");
+
+            // mouse_scroll 边界校验
+            var zeroScroll = actions.ExecuteAsync("mouse_scroll", new Dictionary<string, object> { { "lines", 0 } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(!zeroScroll.Success, "mouse_scroll with 0 lines must fail");
+            var badState = actions.ExecuteAsync("window_state", new Dictionary<string, object> { { "query", "Code" }, { "state", "explode" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(!badState.Success, "invalid window_state must fail");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+}

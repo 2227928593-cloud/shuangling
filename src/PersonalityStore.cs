@@ -179,10 +179,14 @@ public sealed class PersonalityData
     public string Endpoint { get; set; }
     public string Model { get; set; }
     public long LastProactive { get; set; }
+    public bool DesktopScreenshot { get; set; }
+    public bool AutoControl { get; set; }
+    public bool AutonomousWatch { get; set; }
     public PersonalityData()
     {
         Active = "preset-cute"; Custom = new List<PetPersona>(); Memory = new Dictionary<string, PersonaMemory>();
         Timer = Events = Smart = true; Frequency = 45; Cooldown = 15;
+        DesktopScreenshot = true; AutoControl = false; AutonomousWatch = false;
     }
     public void Normalize()
     {
