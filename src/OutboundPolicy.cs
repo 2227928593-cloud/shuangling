@@ -9,7 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-internal enum OutboundUse { Tool, Chat, Proactive, Preview, Generate, City, Forecast, Backup }
+internal enum OutboundUse { Tool, Chat, Proactive, Preview, Generate, City, Forecast, Backup, DesktopVision, AgentLoop }
 internal enum OutboundDenial { Denied, CheckFailed }
 internal sealed class OutboundDenied : Exception
 {
@@ -95,7 +95,7 @@ internal static partial class OutboundPolicy
         {
             Use = use; Version = version; Target = target; Json = json; Credential = credential;
             bool model = use == OutboundUse.Tool || use == OutboundUse.Chat || use == OutboundUse.Proactive ||
-                use == OutboundUse.Preview || use == OutboundUse.Generate;
+                use == OutboundUse.Preview || use == OutboundUse.Generate || use == OutboundUse.DesktopVision || use == OutboundUse.AgentLoop;
             Method = model ? HttpMethod.Post : HttpMethod.Get;
             UserAgent = model ? null : WeatherAgent;
         }

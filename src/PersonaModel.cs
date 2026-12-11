@@ -25,10 +25,32 @@ public sealed class PersonaReply
     }
 }
 
+public sealed class AgentStepPlan
+{
+    public string Thought { get; set; }
+    public bool Done { get; set; }
+    public string Reply { get; set; }
+    public string Emotion { get; set; }
+    public string Action { get; set; }
+    public string Tool { get; set; }
+    public Dictionary<string, object> Arguments { get; set; }
+
+    public void Normalize()
+    {
+        Thought = PersonalityStore.Limit((Thought ?? "").Trim(), 240);
+        Reply = PersonalityStore.Limit((Reply ?? "").Trim(), 240);
+        Emotion = PetEmotion.Clean(Emotion);
+        string action = (Action ?? "").Trim().ToLowerInvariant();
+        Action = new[] { "wave", "jump", "sulk", "shy", "work", "inspect", "yawn", "idle" }.Contains(action) ? action : "inspect";
+        Tool = (Tool ?? "").Trim();
+        if (Arguments == null) Arguments = new Dictionary<string, object>();
+    }
+}
+
 internal sealed class PersonaModel
 {
     private static readonly HttpClient DefaultClient = new HttpClient(OutboundPolicy.Handler())
-        { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 1048576 };
+        { Timeout = TimeSpan.FromSeconds(45), MaxResponseContentBufferSize = 1048576 };
     private readonly HttpClient client;
     public PersonaModel(HttpClient client = null) { this.client = client ?? DefaultClient; }
 
@@ -66,6 +88,13 @@ internal sealed class PersonaModel
 
     public Task<AgentToolCall> ProposeToolAsync(PersonalityData settings, AgentTools.Request request, CancellationToken cancel)
     { return OutboundPolicy.ProposeToolAsync(client, settings, request, cancel); }
+
+    public Task<PersonaReply> AnalyzeDesktopAsync(PersonalityStore store, string desktopContext, string screenshotJpegBase64, string question, CancellationToken cancel)
+    { return OutboundPolicy.AnalyzeDesktopAsync(client, store, desktopContext, screenshotJpegBase64, question, cancel); }
+
+    public Task<AgentStepPlan> PlanAgentStepAsync(PersonalityStore store, string goal, string toolCatalogText,
+        string historyText, string desktopContext, string screenshotJpegBase64, int stepIndex, int maxSteps, CancellationToken cancel)
+    { return OutboundPolicy.PlanAgentStepAsync(client, store, goal, toolCatalogText, historyText, desktopContext, screenshotJpegBase64, stepIndex, maxSteps, cancel); }
 
     internal static T Parse<T>(string raw)
     {
@@ -181,8 +210,113 @@ internal static partial class OutboundPolicy
         return profile;
     }
 
-    private static async Task<string> CompleteAsync(HttpClient client, PersonalityData settings, OutboundUse use, long version, IEnumerable<Message> messages, CancellationToken cancellation,
+    private const string DesktopVisionProtocol = "你是 Windows 桌宠个人助手大肥龙。保持角色一致，用简洁清晰的简体中文回复。"
+        + "用户刚刚明确让你读取当前桌面，以下提供了本地采集的窗口列表、前台界面元素摘要及可选屏幕截图。"
+        + "请严格基于实际看到的桌面内容回答用户问题或给出贴合当前画面的建议，不要编造未看到的信息。"
+        + "只返回一个 JSON 对象，含 text 字符串（最多 180 字）、emotion(happy/shy/tsundere/sleepy/focused/calm)、"
+        + "action(wave/jump/sulk/shy/work/inspect/yawn/idle)、initiate 布尔值。";
+
+    internal static async Task<PersonaReply> AnalyzeDesktopAsync(HttpClient client, PersonalityStore store,
+        string desktopContext, string screenshotJpegBase64, string question, CancellationToken cancel)
+    {
+        if (store == null || String.IsNullOrWhiteSpace(desktopContext)) throw OutboundPolicy.Reject(OutboundUse.DesktopVision);
+        long version = OutboundPolicy.Version;
+        var settings = store.Data;
+        var profile = store.Active;
+        if (profile == null || profile.Id != settings.Active) throw Reject(OutboundUse.DesktopVision);
+
+        string userPrompt = String.IsNullOrWhiteSpace(question)
+            ? "请看看我现在的桌面，简短说说你看到了什么、我现在可能在做什么，以及有没有可以帮我的地方。"
+            : PersonalityStore.Limit(question.Trim(), 400);
+        string textBlock = "用户问题：" + userPrompt + "\n\n【当前桌面观察】\n" + PersonalityStore.Limit(desktopContext, 3500);
+
+        object userContent;
+        if (!String.IsNullOrEmpty(screenshotJpegBase64))
+        {
+            userContent = new object[] {
+                new { type = "text", text = textBlock },
+                new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + screenshotJpegBase64, detail = "auto" } }
+            };
+        }
+        else
+        {
+            userContent = textBlock;
+        }
+
+        var wireMessages = new object[] {
+            new { role = "system", content = DesktopVisionProtocol + "\n" + Character(profile) },
+            new { role = "user", content = userContent }
+        };
+
+        string raw = await CompleteRawAsync(client, settings, OutboundUse.DesktopVision, version, wireMessages, cancel, null);
+        var reply = PersonaModel.Parse<PersonaReply>(raw);
+        if (reply == null) throw new InvalidOperationException("empty_reply");
+        reply.Normalize();
+        return reply;
+    }
+
+    private const string AgentLoopProtocol = "你是 Windows 桌宠个人助手大肥龙，正在执行用户委托的自主桌面任务（Observe-Think-Act 循环）。"
+        + "请根据目标、历史执行记录和当前桌面状态，决定下一步只调用一个工具，或判定任务已完成/无法继续。"
+        + "注意：不要编造没执行成功的结果；如果上一步失败请尝试换一种方法或诚实结束并说明原因。"
+        + "只返回一个 JSON 对象，字段：thought（简短中文思考）、done（布尔值）、reply（给用户看的话，done=true时必填）、"
+        + "emotion(happy/shy/tsundere/sleepy/focused/calm)、action(wave/jump/sulk/shy/work/inspect/yawn/idle)、"
+        + "tool（done=false时填工具名，done=true时留空）、arguments（对象，传给工具的参数）。";
+
+    internal static async Task<AgentStepPlan> PlanAgentStepAsync(HttpClient client, PersonalityStore store,
+        string goal, string toolCatalogText, string historyText, string desktopContext,
+        string screenshotJpegBase64, int stepIndex, int maxSteps, CancellationToken cancel)
+    {
+        if (store == null || String.IsNullOrWhiteSpace(goal)) throw OutboundPolicy.Reject(OutboundUse.AgentLoop);
+        long version = OutboundPolicy.Version;
+        var settings = store.Data;
+        var profile = store.Active;
+        if (profile == null || profile.Id != settings.Active) throw Reject(OutboundUse.AgentLoop);
+
+        var sb = new StringBuilder();
+        sb.Append("用户目标：").AppendLine(PersonalityStore.Limit(goal.Trim(), 400));
+        sb.Append("当前步数：第 ").Append(stepIndex).Append(" / ").Append(maxSteps).AppendLine(" 步");
+        if (!String.IsNullOrWhiteSpace(historyText))
+        {
+            sb.AppendLine("\n【已执行步骤与回执】");
+            sb.AppendLine(PersonalityStore.Limit(historyText, 2400));
+        }
+        sb.AppendLine("\n【当前桌面观察】");
+        sb.AppendLine(PersonalityStore.Limit(desktopContext ?? "", 3200));
+
+        object userContent;
+        if (!String.IsNullOrEmpty(screenshotJpegBase64))
+        {
+            userContent = new object[] {
+                new { type = "text", text = sb.ToString() },
+                new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + screenshotJpegBase64, detail = "auto" } }
+            };
+        }
+        else
+        {
+            userContent = sb.ToString();
+        }
+
+        string systemPrompt = AgentLoopProtocol + "\n" + Character(profile) + "\n\n【可用工具清单】\n" + (toolCatalogText ?? "");
+        var wireMessages = new object[] {
+            new { role = "system", content = systemPrompt },
+            new { role = "user", content = userContent }
+        };
+
+        string raw = await CompleteRawAsync(client, settings, OutboundUse.AgentLoop, version, wireMessages, cancel, null);
+        var plan = PersonaModel.Parse<AgentStepPlan>(raw);
+        if (plan == null) throw new InvalidOperationException("empty_plan");
+        plan.Normalize();
+        return plan;
+    }
+
+    private static Task<string> CompleteAsync(HttpClient client, PersonalityData settings, OutboundUse use, long version, IEnumerable<Message> messages, CancellationToken cancellation,
         Func<bool> permission = null)
+    {
+        return CompleteRawAsync(client, settings, use, version, messages.Cast<object>().ToArray(), cancellation, permission);
+    }
+
+    private static async Task<string> CompleteRawAsync(HttpClient client, PersonalityData settings, OutboundUse use, long version, object[] messages, CancellationToken cancellation,
+        Func<bool> permission)
     {
         string active = settings.Active, endpoint = settings.Endpoint, configuredModel = settings.Model;
         Uri target;
@@ -190,12 +324,12 @@ internal static partial class OutboundPolicy
         catch (ArgumentException) { throw Reject(use); }
         string model = PersonalityStore.Limit((configuredModel ?? "").Trim(), 120);
         if (model.Length == 0) throw Reject(use);
-        var json = new JavaScriptSerializer { MaxJsonLength = 1048576 };
+        var json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
         string key, payload;
         try
         {
             key = PersonaModel.Credential(client);
-            payload = json.Serialize(new { model, messages = messages.ToArray(), stream = false });
+            payload = json.Serialize(new { model, messages, stream = false });
         }
         catch (Exception) { throw Reject(use, OutboundDenial.CheckFailed); }
         var raw = await OutboundPolicy.Send(client, use, version, target, payload,
