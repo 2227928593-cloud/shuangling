@@ -141,7 +141,7 @@ internal sealed partial class ShuanglingDesktop
             pet.reminderClock = Clock.Read;
             pet.lastReminderPowerSample = Clock.Read();
             pet.OpenCompanion(0);
-            var page = (StackPanel)((TabItem)pet.companionTabs.Items[0]).Content;
+            var page = (StackPanel)((ScrollViewer)((TabItem)pet.companionTabs.Items[0]).Content).Content;
             var buttons = (WrapPanel)page.Children[1];
             Start = (Button)buttons.Children[0];
             Pause = (Button)buttons.Children[2];

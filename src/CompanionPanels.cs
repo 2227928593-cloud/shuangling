@@ -21,7 +21,7 @@ internal sealed partial class ShuanglingDesktop
         companionWindow = new Window { Title = "大肥龙 · 学习与陪伴", Width = 520, Height = 500,
             MinWidth = 460, MinHeight = 420, WindowStartupLocation = WindowStartupLocation.CenterScreen };
         companionTabs = new TabControl { Margin = new Thickness(12) };
-        companionTabs.Items.Add(new TabItem { Header = "学习", Content = StudyPanel() });
+        companionTabs.Items.Add(new TabItem { Header = "学习", Content = Scroll(StudyPanel()) });
         companionTabs.Items.Add(new TabItem { Header = "回忆日记", Content = DiaryPanel() });
         companionTabs.Items.Add(new TabItem { Header = "设置", Content = SettingsPanel() });
         companionTabs.SelectedIndex = tab;
@@ -32,6 +32,8 @@ internal sealed partial class ShuanglingDesktop
             focusStatus = weatherStatus = reminderStorageStatus = null;
             startupSettings = null;
             breakAppAction = null;
+            nextStudySwitch = null;
+            nextStudyCard = nextStudySaveStatus = null;
         };
         companionWindow.Show();
     }
@@ -71,6 +73,7 @@ internal sealed partial class ShuanglingDesktop
         breakAppAction.MinHeight = 34;
         System.Windows.Automation.AutomationProperties.SetHelpText(breakAppAction, "选择本地预设后，还需要你单独确认才会启动。");
         panel.Children.Add(breakAppAction);
+        AddNextStudyTaskControls(panel);
         panel.Children.Add(Label("填写要学的主题，用逗号分隔。每天自动生成三项任务。"));
         var subject = new TextBox { Text = companion.Subject ?? "", MaxLength = 200, Margin = new Thickness(0, 4, 0, 3) };
         panel.Children.Add(subject);

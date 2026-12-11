@@ -63,7 +63,11 @@ internal sealed partial class ShuanglingDesktop
         reminderLedger.SetActive(null);
     }
 
-    private void InvalidateReminder() { Interlocked.Increment(ref reminderGeneration); }
+    private void InvalidateReminder()
+    {
+        Interlocked.Increment(ref reminderGeneration);
+        InvalidateNextStudyTask();
+    }
 
     private void SuspendReminder()
     {
@@ -125,6 +129,10 @@ internal sealed partial class ShuanglingDesktop
     {
         int generation = Volatile.Read(ref reminderGeneration);
         int stateVersion = focusStateVersion;
+        int studyRevision = studyTaskRevision;
+        string studyDay = key.Phase == ReminderPhase.Focus && companion.PrepareNextStudyTask
+            ? DateTime.Today.ToString("yyyy-MM-dd") : null;
+        if (studyDay != null && studyDay != companion.Day) studyDay = null;
         var ledger = reminderLedger;
         var readClock = reminderClock;
         var result = await Task.Run(() => ledger.Commit(key, deadline.DueUtc, () => {
@@ -146,6 +154,9 @@ internal sealed partial class ShuanglingDesktop
                 if (!CanPresentReminder(generation, stateVersion, deadline)) return;
                 Say(prompt == null ? notice : notice + "\n" + prompt, Wave, true,
                     () => CanPresentReminder(generation, stateVersion, deadline));
+                if (studyDay != null)
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                        new Action(() => PrepareNextStudyTask(key.SessionId, deadline, studyRevision, studyDay)));
             }
             catch (Exception)
             {

@@ -61,6 +61,7 @@ internal sealed partial class ShuanglingDesktop
         public string Day { get; set; }
         public List<DayTask> Tasks { get; set; }
         public List<string> Memories { get; set; }
+        public bool PrepareNextStudyTask { get; set; }
         public bool Quiet { get; set; }
         public bool Voice { get; set; }
         public bool Startup { get; set; }
@@ -105,6 +106,7 @@ internal sealed partial class ShuanglingDesktop
     {
         try { if (File.Exists(companionFile)) return json.Deserialize<CompanionData>(File.ReadAllText(companionFile)) ?? new CompanionData(); }
         catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         catch (ArgumentException) { }
         catch (InvalidOperationException) { }
         return new CompanionData();
@@ -227,6 +229,7 @@ internal sealed partial class ShuanglingDesktop
 
     private void RefreshFocusStatus()
     {
+        RefreshNextStudyTask();
         if (focusStatus == null) return;
         int seconds = focusUntil == DateTime.MinValue ? pausedSeconds : Math.Max(0, (int)Math.Ceiling((focusUntil - reminderClock().Utc).TotalSeconds));
         focusStatus.Text = seconds == 0 ? "准备开始" : (pausedSeconds != 0 ? "已暂停 " : breakTime ? "休息 " : "专注 ")
@@ -264,6 +267,7 @@ internal sealed partial class ShuanglingDesktop
     {
         string today = DateTime.Today.ToString("yyyy-MM-dd");
         if (!regenerate && companion.Day == today) return;
+        InvalidateNextStudyTask();
         string subject = companion.Subject ?? "";
         var topics = Regex.Split(subject, "[，,、；;\\r\\n]").Select(x => x.Trim()).Where(x => x.Length > 0).Take(3).ToList();
         companion.Day = today;
@@ -285,10 +289,18 @@ internal sealed partial class ShuanglingDesktop
     {
         if (tasksView == null) return;
         tasksView.Items.Clear();
+        if (companion.Tasks == null) return;
         foreach (DayTask task in companion.Tasks)
         {
+            if (task == null) continue;
             var box = new CheckBox { Content = task.Text, IsChecked = task.Done, Margin = new Thickness(3) };
-            box.Click += delegate { task.Done = box.IsChecked == true; SaveCompanion(); };
+            box.Click += delegate {
+                bool done = box.IsChecked == true;
+                if (task.Done != done) studyTaskRevision++;
+                task.Done = done;
+                RefreshNextStudyTask();
+                SaveCompanion();
+            };
             tasksView.Items.Add(box);
         }
     }

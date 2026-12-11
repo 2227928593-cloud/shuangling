@@ -307,7 +307,7 @@ $timer.add_Tick({
                 Assert-Case ($audit.Count -eq 4 -and $audit[-1].decision -eq 'approved_confirmation' -and $audit[-1].result -eq 'success') 'Presentation must not change the committed audit result.'
                 [Console]::WriteLine('PASS: full list marks both states; completed write audit survives withheld WPF display.')
                 [void]$type.GetMethod('OpenCompanion', $flags).Invoke($pet, @(0))
-                $script:focusControls = (Read-PetField 'companionTabs').Items[0].Content.Children[1].Children
+                $script:focusControls = (Read-PetField 'companionTabs').Items[0].Content.Content.Children[1].Children
                 Click-Button $script:focusControls[3]
                 Click-Button $script:focusControls[0]
                 Assert-FocusBusy '专注中'
