@@ -94,7 +94,10 @@ internal static class AgentLoopTests
         TestAutonomousSettingsPersistence();
         TestAgentRunLogAppend();
         TestExtendedDesktopActions();
-        Console.WriteLine("PASS: desktop action risk tiers, multi-step autonomous AgentLoop, high-risk guard, max-step cap, planner vision payload, autonomous watcher, settings persistence, run log, and extended file/window/scroll actions");
+        TestMediaSystemAndScheduler();
+        TestProcessAndResourceMonitoring();
+        TestBrowserAndWebWorkflows();
+        Console.WriteLine("PASS: desktop action risk tiers, multi-step autonomous AgentLoop, high-risk guard, max-step cap, planner vision payload, autonomous watcher, settings persistence, run log, extended file/window/scroll actions, media/system status, task scheduler, process/resource monitoring, and browser/web workflows");
         return 0;
     }
 
@@ -433,5 +436,146 @@ internal static class AgentLoopTests
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
         }
+    }
+
+    private static void TestMediaSystemAndScheduler()
+    {
+        Assert(DesktopActions.ClassifyRisk("system_status", null) == ActionRiskLevel.ReadOnly, "system_status must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("list_scheduled_tasks", null) == ActionRiskLevel.ReadOnly, "list_scheduled_tasks must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("media_control", new Dictionary<string, object> { { "command", "mute" } }) == ActionRiskLevel.Standard, "media_control must be Standard");
+        Assert(DesktopActions.ClassifyRisk("schedule_task", null) == ActionRiskLevel.Standard, "schedule_task must be Standard");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "shuangling-scheduler-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var scheduler = new AgentTaskScheduler(tempDir);
+            var actions = new DesktopActions(new FakeWindowSystem(), null, null, scheduler);
+
+            // system_status 实测
+            var sys = actions.ExecuteAsync("system_status", null, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(sys.Success && sys.Summary.Contains("显示器") && sys.Summary.Contains("本地时间"), "system_status should report screen and time");
+
+            // media_control 非法指令校验
+            var badMedia = actions.ExecuteAsync("media_control", new Dictionary<string, object> { { "command", "invalid_cmd" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(!badMedia.Success, "invalid media command should fail");
+
+            // schedule_task & list_scheduled_tasks 端到端
+            var created = actions.ExecuteAsync("schedule_task", new Dictionary<string, object> {
+                { "name", "晚间整理" }, { "time", "21:30" }, { "mode", "observe" }, { "goal", "帮我看看今天未关的窗口" }
+            }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(created.Success && created.Summary.Contains("21:30"), "schedule_task should create task");
+
+            var listed = actions.ExecuteAsync("list_scheduled_tasks", null, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(listed.Success && listed.Summary.Contains("晚间整理"), "list_scheduled_tasks should list created task");
+
+            // 持久化重载 + 5分钟窗口触发 + 同日去重 + 过期不补弹
+            var reloaded = new AgentTaskScheduler(tempDir);
+            Assert(reloaded.List().Length == 1, "scheduled task should persist across reloads");
+
+            var early = reloaded.PollDueTasks(new DateTime(2026, 12, 11, 21, 29, 0));
+            Assert(early.Length == 0, "task should not fire before scheduled time");
+
+            var missed = reloaded.PollDueTasks(new DateTime(2026, 12, 11, 21, 36, 0));
+            Assert(missed.Length == 0, "missed task outside 5-minute window should not fire");
+
+            var onTime = reloaded.PollDueTasks(new DateTime(2026, 12, 11, 21, 32, 0));
+            Assert(onTime.Length == 1 && onTime[0].Name == "晚间整理", "task within 5-minute window should fire once");
+
+            var duplicate = reloaded.PollDueTasks(new DateTime(2026, 12, 11, 21, 33, 0));
+            Assert(duplicate.Length == 0, "task must not fire twice on the same day");
+
+            var nextDay = reloaded.PollDueTasks(new DateTime(2026, 12, 12, 21, 30, 30));
+            Assert(nextDay.Length == 1, "task should fire again the next day");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void TestProcessAndResourceMonitoring()
+    {
+        Assert(DesktopActions.ClassifyRisk("system_resources", null) == ActionRiskLevel.ReadOnly, "system_resources must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("list_processes", null) == ActionRiskLevel.ReadOnly, "list_processes must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("stop_process", new Dictionary<string, object> { { "pid", 99999 } }) == ActionRiskLevel.HighRisk, "stop_process must be HighRisk");
+        Assert(DesktopActions.IsProtectedProcessName("explorer.exe") && DesktopActions.IsProtectedProcessName("lsass") && DesktopActions.IsProtectedProcessName("svchost"), "critical system processes must be protected");
+        Assert(!DesktopActions.IsProtectedProcessName("notepad"), "notepad should not be marked as system critical");
+
+        var actions = new DesktopActions(new FakeWindowSystem());
+        var res = actions.ExecuteAsync("system_resources", null, false, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(res.Success && res.Summary.Contains("物理内存") && res.Summary.Contains("磁盘空间"), "system_resources should report memory and disks");
+
+        var procs = actions.ExecuteAsync("list_processes", new Dictionary<string, object> { { "limit", 5 } }, false, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(procs.Success && procs.Summary.Contains("PID"), "list_processes should list running processes");
+
+        var stopSystem = actions.ExecuteAsync("stop_process", new Dictionary<string, object> { { "pid", 4 }, { "force", false } }, false, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(!stopSystem.Success, "stop_process must reject system PID <= 4");
+
+        int selfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+        var stopSelf = actions.ExecuteAsync("stop_process", new Dictionary<string, object> { { "pid", selfPid }, { "force", false } }, false, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(!stopSelf.Success, "stop_process must reject self PID");
+
+        // 高内存预警与冷却测试
+        var watcher = new AutonomousWatcher(TimeSpan.FromSeconds(90), TimeSpan.FromMinutes(25));
+        DateTime t0 = new DateTime(2026, 12, 11, 14, 0, 0, DateTimeKind.Utc);
+        Assert(watcher.EvaluateResources(t0, 75) == null, "75% memory should not trigger warning");
+        var highMem = watcher.EvaluateResources(t0, 93);
+        Assert(highMem != null && highMem.Kind == AutonomousSignalKind.HighMemoryDetected && highMem.SuggestedBubble.Contains("93%"), "93% memory should trigger HighMemoryDetected");
+        Assert(watcher.EvaluateResources(t0.AddSeconds(30), 95) == null, "cooldown should suppress repeated high-memory alert");
+        Assert(watcher.EvaluateResources(t0.AddSeconds(100), 95) != null, "alert should be allowed again after cooldown");
+    }
+
+    private sealed class CapturingWebActions : DesktopActions
+    {
+        public readonly List<string> LaunchedUrls = new List<string>();
+        public CapturingWebActions(WindowSystem ws) : base(ws) { }
+        protected override bool LaunchUrlInBrowser(string url)
+        {
+            LaunchedUrls.Add(url);
+            return true;
+        }
+    }
+
+    private static void TestBrowserAndWebWorkflows()
+    {
+        Assert(DesktopActions.ClassifyRisk("read_browser_url", null) == ActionRiskLevel.ReadOnly, "read_browser_url must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("web_search", null) == ActionRiskLevel.Standard, "web_search must be Standard");
+        Assert(DesktopActions.ClassifyRisk("open_url", null) == ActionRiskLevel.Standard, "open_url must be Standard");
+        Assert(DesktopActions.ClassifyRisk("browser_action", null) == ActionRiskLevel.Standard, "browser_action must be Standard");
+
+        string normalized;
+        Assert(DesktopActions.TryValidateWebUrl("https://github.com/test", out normalized) && normalized == "https://github.com/test", "valid https url should pass");
+        Assert(DesktopActions.TryValidateWebUrl("example.com/docs", out normalized) && normalized == "https://example.com/docs", "bare domain should normalize to https");
+        Assert(!DesktopActions.TryValidateWebUrl("file:///C:/Windows/win.ini", out normalized), "file:// must be rejected");
+        Assert(!DesktopActions.TryValidateWebUrl("javascript:alert(1)", out normalized), "javascript: must be rejected");
+        Assert(!DesktopActions.TryValidateWebUrl("https://user:pass@example.com", out normalized), "userinfo url must be rejected");
+
+        string searchUrl, engineLabel;
+        Assert(DesktopActions.TryBuildSearchUrl("霜铃 桌宠", "github", out searchUrl, out engineLabel) &&
+            searchUrl.StartsWith("https://github.com/search?q=", StringComparison.Ordinal) && engineLabel == "GitHub", "github search url builder mismatch");
+        Assert(!DesktopActions.TryBuildSearchUrl("test", "unknown_engine", out searchUrl, out engineLabel), "unknown search engine must fail");
+
+        Assert(DesktopActions.IsBrowserProcess(@"C:\Program Files\Google\Chrome\Application\chrome.exe"), "chrome must be recognized as browser");
+        Assert(DesktopActions.IsBrowserProcess(@"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"), "msedge must be recognized as browser");
+        Assert(!DesktopActions.IsBrowserProcess(@"C:\Windows\notepad.exe"), "notepad must not be recognized as browser");
+
+        var ws = new FakeWindowSystem();
+        ws.List.Add(new AppWindow(new IntPtr(100), 123, 1, 1, 1, @"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+        var web = new CapturingWebActions(ws);
+
+        var s = web.ExecuteAsync("web_search", new Dictionary<string, object> { { "query", "WPF UIAutomation" }, { "engine", "bing" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(s.Success && web.LaunchedUrls.Count == 1 && web.LaunchedUrls[0].StartsWith("https://www.bing.com/search?q=", StringComparison.Ordinal), "web_search should launch encoded Bing URL");
+
+        var batch = web.ExecuteAsync("open_url", new Dictionary<string, object> {
+            { "urls", new object[] { "https://github.com", "https://docs.microsoft.com" } }
+        }, false, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(batch.Success && web.LaunchedUrls.Count == 3, "open_url batch should launch both URLs");
+
+        var blocked = web.ExecuteAsync("open_url", new Dictionary<string, object> { { "url", "file:///C:/secret.txt" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(!blocked.Success && web.LaunchedUrls.Count == 3, "open_url must reject file:// scheme");
+
+        var readUrl = web.ExecuteAsync("read_browser_url", null, false, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(readUrl.Success && readUrl.Summary.Contains("chrome"), "read_browser_url should identify running browser window");
     }
 }

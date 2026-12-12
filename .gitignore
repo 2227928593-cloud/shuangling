@@ -15,5 +15,7 @@ agent-audit.log
 agent-audit.log.1
 agent-runs.jsonl
 agent-runs.jsonl.old
+agent-schedules.json
+agent-schedules.json.pending
 launch-presets.json
 file-roots.json

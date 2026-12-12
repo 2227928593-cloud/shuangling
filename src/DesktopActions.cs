@@ -52,6 +52,7 @@ internal partial class DesktopActions
     private readonly WindowSystem windows;
     private readonly DesktopPerception perception;
     private readonly WindowAutomation automation;
+    private AgentTaskScheduler scheduler;
 
     public static readonly DesktopActionSpec[] Catalog = {
         new DesktopActionSpec("observe_desktop", "重新采集当前桌面窗口、前台 UI 元素与可选截图。", "{\"screenshot\": true}", ActionRiskLevel.ReadOnly),
@@ -64,21 +65,35 @@ internal partial class DesktopActions
         new DesktopActionSpec("mouse_scroll", "发送鼠标垂直滚轮（lines 正数向上、负数向下，可选坐标 x/y）。", "{\"lines\": -5, \"x\": -1, \"y\": -1}", ActionRiskLevel.Standard),
         new DesktopActionSpec("press_keys", "发送键盘按键或组合键（如 {ENTER}、^c、^v、^s、{TAB}）。", "{\"keys\": \"{ENTER}\"}", ActionRiskLevel.Standard),
         new DesktopActionSpec("open_app", "按名称或路径打开本地应用或网页。", "{\"target\": \"notepad 或 https://...\"}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("web_search", "在默认浏览器执行网页搜索（engine: bing/google/baidu/github/bilibili/zhihu）。", "{\"query\": \"关键词\", \"engine\": \"bing\"}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("open_url", "安全打开单个或一组 http/https 网页（支持 url 或 urls 数组，最多 5 个）。", "{\"url\": \"https://github.com\"}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("read_browser_url", "只读获取当前已打开浏览器窗口的标题与地址栏 URL。", "{\"browser\": \"\"}", ActionRiskLevel.ReadOnly),
+        new DesktopActionSpec("browser_action", "操控当前浏览器标签页与导航（action: new_tab/close_tab/reopen_tab/next_tab/prev_tab/refresh/back/forward/focus_address/find/navigate）。", "{\"action\": \"new_tab\", \"browser\": \"\", \"text\": \"\"}", ActionRiskLevel.Standard),
         new DesktopActionSpec("read_clipboard", "读取当前 Windows 剪贴板中的文本内容。", "{}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("write_clipboard", "将文本写入 Windows 剪贴板，方便粘贴。", "{\"text\": \"要复制的文本\"}", ActionRiskLevel.Standard),
         new DesktopActionSpec("list_desktop_files", "列出桌面/文档/下载目录（area: desktop/documents/downloads）中的文件和文件夹。", "{\"area\": \"desktop\", \"subdir\": \"\"}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("read_text_snippet", "读取桌面/文档/下载目录中的纯文本文件内容（自动跳过敏感与二进制文件）。", "{\"area\": \"desktop\", \"path\": \"notes.md\"}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("write_text_note", "在桌面或文档目录下新建或追加 .txt / .md 笔记文件。", "{\"area\": \"desktop\", \"path\": \"今日总结.md\", \"content\": \"...\", \"append\": false}", ActionRiskLevel.Standard),
         new DesktopActionSpec("organize_files", "按扩展名将桌面/下载/文档顶层的散落文件归类到子文件夹（跳过快捷方式，支持 dryRun 预览）。", "{\"area\": \"desktop\", \"dryRun\": true}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("media_control", "控制系统媒体播放或音量（command: play_pause/next/prev/mute/volume_up/volume_down，可选 steps）。", "{\"command\": \"play_pause\", \"steps\": 1}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("system_status", "读取当前电脑电量、充电状态、屏幕分辨率、网络接口与本地时间。", "{}", ActionRiskLevel.ReadOnly),
+        new DesktopActionSpec("system_resources", "读取物理内存使用率、磁盘可用空间、开机时长与运行进程总数。", "{}", ActionRiskLevel.ReadOnly),
+        new DesktopActionSpec("list_processes", "按内存占用降序列出运行中进程（支持 query 按名称过滤，limit 最多 25）。", "{\"query\": \"\", \"limit\": 10}", ActionRiskLevel.ReadOnly),
+        new DesktopActionSpec("stop_process", "温和关闭或结束指定 PID 的外部进程（高风险，系统关键进程受保护且始终需确认）。", "{\"pid\": 1234, \"force\": false}", ActionRiskLevel.HighRisk),
+        new DesktopActionSpec("list_scheduled_tasks", "查看当前已配置的每日定时自主任务列表。", "{}", ActionRiskLevel.ReadOnly),
+        new DesktopActionSpec("schedule_task", "创建一条每日定时自主任务（mode: notify/observe/agent，time: HH:mm）。", "{\"name\": \"晚间整理\", \"time\": \"21:00\", \"mode\": \"notify\", \"goal\": \"提醒整理桌面\"}", ActionRiskLevel.Standard),
         new DesktopActionSpec("wait", "等待指定毫秒数（最多 5000ms），用于等待界面加载。", "{\"ms\": 1000}", ActionRiskLevel.ReadOnly)
     };
 
-    public DesktopActions(WindowSystem windows = null, DesktopPerception perception = null, WindowAutomation automation = null)
+    public DesktopActions(WindowSystem windows = null, DesktopPerception perception = null, WindowAutomation automation = null, AgentTaskScheduler scheduler = null)
     {
         this.windows = windows ?? new WindowSystem();
         this.perception = perception ?? new DesktopPerception(this.windows);
         this.automation = automation ?? new WindowAutomation();
+        this.scheduler = scheduler;
     }
+
+    public void SetScheduler(AgentTaskScheduler taskScheduler) { scheduler = taskScheduler; }
 
     public static DesktopActionSpec FindSpec(string name)
     {
@@ -173,6 +188,18 @@ internal partial class DesktopActions
                 return await RunOnMtaAsync(() => ExecutePressKeys(ReadString(safeArgs, "keys")), cancel).ConfigureAwait(false);
             case "open_app":
                 return await RunOnMtaAsync(() => ExecuteOpenApp(ReadString(safeArgs, "target")), cancel).ConfigureAwait(false);
+            case "web_search":
+                return await RunOnMtaAsync(() => ExecuteWebSearch(ReadString(safeArgs, "query"), ReadString(safeArgs, "engine")), cancel).ConfigureAwait(false);
+            case "open_url":
+            {
+                object urlsVal;
+                safeArgs.TryGetValue("urls", out urlsVal);
+                return await RunOnMtaAsync(() => ExecuteOpenUrl(ReadString(safeArgs, "url"), urlsVal), cancel).ConfigureAwait(false);
+            }
+            case "read_browser_url":
+                return await RunOnMtaAsync(() => ExecuteReadBrowserUrl(ReadString(safeArgs, "browser")), cancel).ConfigureAwait(false);
+            case "browser_action":
+                return await RunOnMtaAsync(() => ExecuteBrowserAction(ReadString(safeArgs, "action"), ReadString(safeArgs, "browser"), ReadString(safeArgs, "text")), cancel).ConfigureAwait(false);
             case "read_clipboard":
                 return await RunOnStaAsync(() => ExecuteReadClipboard(), cancel).ConfigureAwait(false);
             case "write_clipboard":
@@ -185,8 +212,49 @@ internal partial class DesktopActions
                 return await RunOnMtaAsync(() => ExecuteWriteTextNote(ReadString(safeArgs, "area"), ReadString(safeArgs, "path"), ReadString(safeArgs, "content"), ReadBool(safeArgs, "append", false)), cancel).ConfigureAwait(false);
             case "organize_files":
                 return await RunOnMtaAsync(() => ExecuteOrganizeFiles(ReadString(safeArgs, "area"), ReadBool(safeArgs, "dryRun", false)), cancel).ConfigureAwait(false);
+            case "media_control":
+                return await RunOnMtaAsync(() => ExecuteMediaControl(ReadString(safeArgs, "command"), ReadInt(safeArgs, "steps", 1)), cancel).ConfigureAwait(false);
+            case "system_status":
+                return await RunOnMtaAsync(() => ExecuteSystemStatus(), cancel).ConfigureAwait(false);
+            case "system_resources":
+                return await RunOnMtaAsync(() => ExecuteSystemResources(), cancel).ConfigureAwait(false);
+            case "list_processes":
+                return await RunOnMtaAsync(() => ExecuteListProcesses(ReadString(safeArgs, "query"), ReadInt(safeArgs, "limit", 10)), cancel).ConfigureAwait(false);
+            case "stop_process":
+                return await RunOnMtaAsync(() => ExecuteStopProcess(ReadInt(safeArgs, "pid", 0), ReadBool(safeArgs, "force", false)), cancel).ConfigureAwait(false);
+            case "list_scheduled_tasks":
+                return ExecuteListScheduledTasks();
+            case "schedule_task":
+                return ExecuteScheduleTask(ReadString(safeArgs, "name"), ReadString(safeArgs, "time"), ReadString(safeArgs, "mode"), ReadString(safeArgs, "goal"));
             default:
                 return new DesktopActionOutcome(false, "暂不支持的动作：" + spec.Name);
+        }
+    }
+
+    private DesktopActionOutcome ExecuteListScheduledTasks()
+    {
+        if (scheduler == null)
+            return new DesktopActionOutcome(false, "定时调度器未初始化。");
+        return new DesktopActionOutcome(true, scheduler.FormatSummary());
+    }
+
+    private DesktopActionOutcome ExecuteScheduleTask(string name, string timeText, string mode, string goal)
+    {
+        if (scheduler == null)
+            return new DesktopActionOutcome(false, "定时调度器未初始化。");
+        int hour, minute;
+        if (!AgentTaskScheduler.TryParseTime(timeText, out hour, out minute))
+            return new DesktopActionOutcome(false, "时间格式无效，请使用 HH:mm（例如 21:00）。");
+        if (String.IsNullOrWhiteSpace(goal))
+            return new DesktopActionOutcome(false, "请填写定时任务的执行目标或提醒内容 goal。");
+        try
+        {
+            var created = scheduler.Add(name, hour, minute, mode, goal);
+            return new DesktopActionOutcome(true, "已创建定时自主任务：" + created.ToString() + " — " + created.Goal);
+        }
+        catch (Exception error)
+        {
+            return new DesktopActionOutcome(false, "创建定时任务失败：" + error.Message);
         }
     }
 

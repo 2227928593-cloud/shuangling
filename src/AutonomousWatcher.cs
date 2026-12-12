@@ -6,6 +6,7 @@ internal enum AutonomousSignalKind
     None,
     ErrorWindowDetected,
     LongSameWindow,
+    HighMemoryDetected,
     ContextChanged
 }
 
@@ -99,6 +100,21 @@ internal sealed class AutonomousWatcher
         }
 
         return null;
+    }
+
+    public AutonomousSignal EvaluateResources(DateTime nowUtc, int memoryLoadPercent, int thresholdPercent = 90)
+    {
+        if (memoryLoadPercent < thresholdPercent) return null;
+        bool inCooldown = lastNotifiedUtc != DateTime.MinValue && (nowUtc - lastNotifiedUtc) < minCooldown;
+        if (inCooldown) return null;
+
+        lastNotifiedUtc = nowUtc;
+        lastNotifiedSignature = "mem|" + memoryLoadPercent;
+        return new AutonomousSignal(
+            AutonomousSignalKind.HighMemoryDetected,
+            lastNotifiedSignature,
+            "提醒一下，电脑内存占用已经达到 " + memoryLoadPercent + "% 了，要我帮你查一下哪些进程占内存最多吗？",
+            "检查当前系统资源与内存占用最高的前 10 个进程，并给出可释放内存的建议");
     }
 
     private static bool ContainsErrorKeyword(string title)
