@@ -97,7 +97,8 @@ internal static class AgentLoopTests
         TestMediaSystemAndScheduler();
         TestProcessAndResourceMonitoring();
         TestBrowserAndWebWorkflows();
-        Console.WriteLine("PASS: desktop action risk tiers, multi-step autonomous AgentLoop, high-risk guard, max-step cap, planner vision payload, autonomous watcher, settings persistence, run log, extended file/window/scroll actions, media/system status, task scheduler, process/resource monitoring, and browser/web workflows");
+        TestWorkflowsAndScreenshotSave();
+        Console.WriteLine("PASS: all 31 desktop actions, autonomous AgentLoop, watcher, scheduler, process/resource monitoring, browser/web workflows, personal workflow playbooks, and screenshot archive");
         return 0;
     }
 
@@ -577,5 +578,55 @@ internal static class AgentLoopTests
 
         var readUrl = web.ExecuteAsync("read_browser_url", null, false, CancellationToken.None).GetAwaiter().GetResult();
         Assert(readUrl.Success && readUrl.Summary.Contains("chrome"), "read_browser_url should identify running browser window");
+    }
+
+    private static void TestWorkflowsAndScreenshotSave()
+    {
+        Assert(DesktopActions.ClassifyRisk("list_workflows", null) == ActionRiskLevel.ReadOnly, "list_workflows must be ReadOnly");
+        Assert(DesktopActions.ClassifyRisk("run_workflow", null) == ActionRiskLevel.Standard, "run_workflow must be Standard");
+        Assert(DesktopActions.ClassifyRisk("save_screenshot", null) == ActionRiskLevel.Standard, "save_screenshot must be Standard");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "shuangling-workflows-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new AgentWorkflowStore(tempDir);
+            var actions = new SandboxedFileActions(tempDir);
+            actions.SetWorkflows(store);
+
+            // save_screenshot 实测保存 PNG 到隔离目录
+            var shot = actions.ExecuteAsync("save_screenshot", new Dictionary<string, object> { { "area", "desktop" }, { "label", "unit_test" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(shot.Success && shot.Summary.Contains("霜铃截图"), "save_screenshot should save PNG in 霜铃截图 folder");
+            string shotDir = Path.Combine(tempDir, "霜铃截图");
+            var pngs = Directory.GetFiles(shotDir, "unit_test_*.png");
+            Assert(pngs.Length == 1, "exactly one PNG screenshot should exist");
+            byte[] header = File.ReadAllBytes(pngs[0]);
+            Assert(header.Length > 100 && header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47, "saved screenshot must have valid PNG header");
+
+            // 运行内置只读工作流「电脑体检快照」
+            var listed = actions.ExecuteAsync("list_workflows", null, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(listed.Success && listed.Summary.Contains("电脑体检快照"), "list_workflows should show built-in playbooks");
+
+            var runBuiltIn = actions.ExecuteAsync("run_workflow", new Dictionary<string, object> { { "name", "电脑体检快照" } }, false, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(runBuiltIn.Success && runBuiltIn.Summary.Contains("物理内存") && runBuiltIn.Summary.Contains("PID"), "built-in health workflow should run all 3 steps offline");
+
+            // 自定义工作流保存、持久化重载与防递归拦截
+            var saved = store.SaveCustom("递归测试", "拦截测试", new List<WorkflowStep> {
+                new WorkflowStep("run_workflow", new Dictionary<string, object> { { "name", "电脑体检快照" } })
+            });
+            var reloaded = new AgentWorkflowStore(tempDir);
+            var found = reloaded.FindByNameOrId(saved.Id);
+            Assert(found != null && found.Name == "递归测试", "custom workflow should persist across reloads");
+
+            var recursive = AgentWorkflowStore.RunAsync(found, actions, true, null, null, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(!recursive.Completed && recursive.Summary.Contains("递归"), "recursive run_workflow must be blocked");
+
+            Assert(reloaded.RemoveCustom(saved.Id), "custom workflow removal should succeed");
+            Assert(!reloaded.RemoveCustom("builtin-health"), "built-in workflow must not be removable");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
     }
 }

@@ -53,6 +53,7 @@ internal partial class DesktopActions
     private readonly DesktopPerception perception;
     private readonly WindowAutomation automation;
     private AgentTaskScheduler scheduler;
+    private AgentWorkflowStore workflows;
 
     public static readonly DesktopActionSpec[] Catalog = {
         new DesktopActionSpec("observe_desktop", "重新采集当前桌面窗口、前台 UI 元素与可选截图。", "{\"screenshot\": true}", ActionRiskLevel.ReadOnly),
@@ -75,6 +76,9 @@ internal partial class DesktopActions
         new DesktopActionSpec("read_text_snippet", "读取桌面/文档/下载目录中的纯文本文件内容（自动跳过敏感与二进制文件）。", "{\"area\": \"desktop\", \"path\": \"notes.md\"}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("write_text_note", "在桌面或文档目录下新建或追加 .txt / .md 笔记文件。", "{\"area\": \"desktop\", \"path\": \"今日总结.md\", \"content\": \"...\", \"append\": false}", ActionRiskLevel.Standard),
         new DesktopActionSpec("organize_files", "按扩展名将桌面/下载/文档顶层的散落文件归类到子文件夹（跳过快捷方式，支持 dryRun 预览）。", "{\"area\": \"desktop\", \"dryRun\": true}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("save_screenshot", "截取当前屏幕高清 PNG 保存到桌面或文档的「霜铃截图」目录。", "{\"area\": \"desktop\", \"label\": \"note\"}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("list_workflows", "查看所有内置及自定义的个人一键工作流。", "{}", ActionRiskLevel.ReadOnly),
+        new DesktopActionSpec("run_workflow", "按名称运行一条已保存的个人工作流（支持多步确定性连跑）。", "{\"name\": \"电脑体检快照\"}", ActionRiskLevel.Standard),
         new DesktopActionSpec("media_control", "控制系统媒体播放或音量（command: play_pause/next/prev/mute/volume_up/volume_down，可选 steps）。", "{\"command\": \"play_pause\", \"steps\": 1}", ActionRiskLevel.Standard),
         new DesktopActionSpec("system_status", "读取当前电脑电量、充电状态、屏幕分辨率、网络接口与本地时间。", "{}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("system_resources", "读取物理内存使用率、磁盘可用空间、开机时长与运行进程总数。", "{}", ActionRiskLevel.ReadOnly),
@@ -94,6 +98,7 @@ internal partial class DesktopActions
     }
 
     public void SetScheduler(AgentTaskScheduler taskScheduler) { scheduler = taskScheduler; }
+    public void SetWorkflows(AgentWorkflowStore workflowStore) { workflows = workflowStore; }
 
     public static DesktopActionSpec FindSpec(string name)
     {
@@ -212,6 +217,12 @@ internal partial class DesktopActions
                 return await RunOnMtaAsync(() => ExecuteWriteTextNote(ReadString(safeArgs, "area"), ReadString(safeArgs, "path"), ReadString(safeArgs, "content"), ReadBool(safeArgs, "append", false)), cancel).ConfigureAwait(false);
             case "organize_files":
                 return await RunOnMtaAsync(() => ExecuteOrganizeFiles(ReadString(safeArgs, "area"), ReadBool(safeArgs, "dryRun", false)), cancel).ConfigureAwait(false);
+            case "save_screenshot":
+                return await RunOnMtaAsync(() => ExecuteSaveScreenshot(ReadString(safeArgs, "area"), ReadString(safeArgs, "label")), cancel).ConfigureAwait(false);
+            case "list_workflows":
+                return ExecuteListWorkflows();
+            case "run_workflow":
+                return await ExecuteRunWorkflowAsync(ReadString(safeArgs, "name"), cancel).ConfigureAwait(false);
             case "media_control":
                 return await RunOnMtaAsync(() => ExecuteMediaControl(ReadString(safeArgs, "command"), ReadInt(safeArgs, "steps", 1)), cancel).ConfigureAwait(false);
             case "system_status":
@@ -229,6 +240,22 @@ internal partial class DesktopActions
             default:
                 return new DesktopActionOutcome(false, "暂不支持的动作：" + spec.Name);
         }
+    }
+
+    private DesktopActionOutcome ExecuteListWorkflows()
+    {
+        if (workflows == null) return new DesktopActionOutcome(false, "工作流存储未初始化。");
+        return new DesktopActionOutcome(true, workflows.FormatSummary());
+    }
+
+    private async Task<DesktopActionOutcome> ExecuteRunWorkflowAsync(string name, CancellationToken cancel)
+    {
+        if (workflows == null) return new DesktopActionOutcome(false, "工作流存储未初始化。");
+        var wf = workflows.FindByNameOrId(name);
+        if (wf == null) return new DesktopActionOutcome(false, "未找到名为「" + name + "」的工作流。");
+        // 当从 AgentLoop 内部调用时，仅自动放行工作流中的 ReadOnly 步骤；含写入/高风险步骤需显式确认
+        var run = await AgentWorkflowStore.RunAsync(wf, this, false, null, null, cancel).ConfigureAwait(false);
+        return new DesktopActionOutcome(run.Completed, run.Summary);
     }
 
     private DesktopActionOutcome ExecuteListScheduledTasks()

@@ -33,6 +33,7 @@ internal sealed partial class ShuanglingDesktop
     {
         agentRunLog = new AgentRunLog(directory);
         InitializeScheduler(directory);
+        InitializeWorkflows(directory);
         autonomousActionMenuItem = new MenuItem
         {
             Header = "接手处理巡检建议",

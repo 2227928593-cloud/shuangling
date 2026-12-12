@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Windows.Forms;
 
 internal partial class DesktopActions
 {
@@ -290,5 +293,40 @@ internal partial class DesktopActions
         if (bytes < 1024) return bytes + " B";
         if (bytes < 1024 * 1024) return (bytes / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
         return (bytes / (1024.0 * 1024.0)).ToString("0.0", CultureInfo.InvariantCulture) + " MB";
+    }
+
+    protected virtual DesktopActionOutcome ExecuteSaveScreenshot(string area, string label)
+    {
+        string areaKey = String.IsNullOrWhiteSpace(area) ? "desktop" : area.Trim().ToLowerInvariant();
+        if (areaKey != "desktop" && areaKey != "桌面" && areaKey != "documents" && areaKey != "文档")
+            return new DesktopActionOutcome(false, "save_screenshot 仅允许保存到 desktop 或 documents 目录下的「霜铃截图」文件夹。");
+
+        string err;
+        string folder = ResolveSafePath(areaKey, "霜铃截图", out err);
+        if (err != null) return new DesktopActionOutcome(false, err);
+
+        try
+        {
+            if (!Directory.Exists(folder)) Directory.CreateDirectory(folder);
+            string safeLabel = new string((label ?? "").Trim().Where(ch => Char.IsLetterOrDigit(ch) || ch == '-' || ch == '_').Take(24).ToArray());
+            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            string fileName = (safeLabel.Length > 0 ? safeLabel + "_" : "shot_") + stamp + ".png";
+            string filePath = UniqueDestination(folder, fileName);
+
+            Rectangle bounds = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.Bounds : new Rectangle(0, 0, 1280, 720);
+            using (var bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
+                }
+                bmp.Save(filePath, ImageFormat.Png);
+            }
+            return new DesktopActionOutcome(true, "已保存高清截图（" + bounds.Width + "x" + bounds.Height + "）：" + filePath);
+        }
+        catch (Exception error)
+        {
+            return new DesktopActionOutcome(false, "保存截图失败：" + error.Message);
+        }
     }
 }

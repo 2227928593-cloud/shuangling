@@ -17,5 +17,7 @@ agent-runs.jsonl
 agent-runs.jsonl.old
 agent-schedules.json
 agent-schedules.json.pending
+agent-workflows.json
+agent-workflows.json.pending
 launch-presets.json
 file-roots.json

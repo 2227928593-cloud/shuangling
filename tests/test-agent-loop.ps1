@@ -15,6 +15,7 @@ $modules = @(
     'DesktopProcessActions.cs',
     'DesktopWebActions.cs',
     'AgentScheduler.cs',
+    'AgentWorkflows.cs',
     'AgentLoop.cs',
     'AutonomousWatcher.cs',
     'PersonalityStore.cs',

@@ -52,6 +52,7 @@ internal sealed partial class ShuanglingDesktop
             autonomousBanner = null;
             autonomousBannerText = null;
             scheduledTaskList = null;
+            workflowList = null;
         };
         personalityWindow.Show();
         RefreshSocialHistory();
@@ -395,6 +396,7 @@ internal sealed partial class ShuanglingDesktop
         var memoryExpander = new Expander { Header = "本地记忆与专注偏好", Content = memoryPanel,
             Margin = new Thickness(0, 10, 0, 0) };
         panel.Children.Add(memoryExpander);
+        panel.Children.Add(BuildWorkflowExpander());
         panel.Children.Add(BuildSchedulerExpander());
         editor.Children.Add(Scroll(panel));
         return editor;
