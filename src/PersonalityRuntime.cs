@@ -115,6 +115,7 @@ internal sealed partial class ShuanglingDesktop
     {
         if (identities == null || clockNow < nextPersonalityTick) return;
         AutonomousWatchTick(clockNow);
+        PollScheduledTasksTick(clockNow);
         nextPersonalityTick = clockNow + 1500;
         if (!identities.Data.Proactive || identities.Data.Quiet || CompanionQuiet || lifeSleeping) return;
         DateTime now = DateTime.UtcNow;

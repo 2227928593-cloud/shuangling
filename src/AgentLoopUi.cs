@@ -32,6 +32,7 @@ internal sealed partial class ShuanglingDesktop
     private void InitializeAgentFeatures(string directory, ContextMenu menu)
     {
         agentRunLog = new AgentRunLog(directory);
+        InitializeScheduler(directory);
         autonomousActionMenuItem = new MenuItem
         {
             Header = "接手处理巡检建议",
@@ -292,6 +293,13 @@ internal sealed partial class ShuanglingDesktop
             {
                 DesktopSnapshot snap = await desktopPerception.CaptureAsync(false, false, 640, cts.Token);
                 AutonomousSignal signal = autonomousWatcher.Evaluate(DateTime.UtcNow, snap);
+                if (signal == null)
+                {
+                    int memLoad;
+                    double usedGb, totalGb;
+                    if (DesktopActions.TryReadMemoryStatus(out memLoad, out usedGb, out totalGb))
+                        signal = autonomousWatcher.EvaluateResources(DateTime.UtcNow, memLoad);
+                }
                 if (signal != null && !String.IsNullOrEmpty(signal.SuggestedBubble) && socialRequest == null)
                 {
                     if (!String.IsNullOrEmpty(signal.SuggestedGoal))
