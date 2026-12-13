@@ -318,7 +318,7 @@ internal static partial class OutboundPolicy
     }
 
     private static async Task<string> CompleteRawAsync(HttpClient client, PersonalityData settings, OutboundUse use, long version, object[] messages, CancellationToken cancellation,
-        Func<bool> permission)
+        Func<bool> permission, object[] tools = null)
     {
         string active = settings.Active, endpoint = settings.Endpoint, configuredModel = settings.Model;
         Uri target;
@@ -331,12 +331,25 @@ internal static partial class OutboundPolicy
         try
         {
             key = PersonaModel.Credential(client);
-            payload = json.Serialize(new { model, messages, stream = false });
+            payload = tools == null ? json.Serialize(new { model, messages, stream = false })
+                : json.Serialize(new { model, messages, stream = false, tools, tool_choice = "required", parallel_tool_calls = false });
         }
         catch (Exception) { throw Reject(use, OutboundDenial.CheckFailed); }
         var raw = await OutboundPolicy.Send(client, use, version, target, payload,
             String.IsNullOrWhiteSpace(key) ? null : key.Trim(), () => settings.Active == active &&
             settings.Endpoint == endpoint && settings.Model == configuredModel && (permission == null || permission()) && (use != OutboundUse.Proactive || settings.Proactive), cancellation);
+        if (tools != null)
+        {
+            var native = json.Deserialize<NativeCompletion>(raw);
+            if (native == null || native.choices == null || native.choices.Length != 1 ||
+                native.choices[0] == null || native.choices[0].finish_reason != "tool_calls") throw new FormatException();
+            var message = native.choices[0].message;
+            if (message == null || message.tool_calls == null || message.tool_calls.Length != 1) throw new FormatException();
+            var call = message.tool_calls[0];
+            if (call == null || call.type != "function" || call.function == null ||
+                String.IsNullOrWhiteSpace(call.function.name) || String.IsNullOrWhiteSpace(call.function.arguments)) throw new FormatException();
+            return json.Serialize(call.function);
+        }
         var result = json.Deserialize<Completion>(raw);
         if (result == null || result.choices == null || result.choices.Length == 0 || result.choices[0].message == null ||
             String.IsNullOrWhiteSpace(result.choices[0].message.content)) throw new InvalidOperationException("missing_completion");
@@ -350,6 +363,12 @@ internal static partial class OutboundPolicy
         public Message() { }
         public Message(string role, string content) { this.role = role; this.content = content; }
     }
+    public sealed class NativeCompletion { public NativeChoice[] choices { get; set; } }
+    public sealed class NativeChoice { public NativeMessage message { get; set; } public string finish_reason { get; set; } }
+    public sealed class NativeMessage { public NativeCall[] tool_calls { get; set; } }
+    public sealed class NativeCall { public string type { get; set; } public NativeFunction function { get; set; } }
+    public sealed class NativeFunction { public string name { get; set; } public string arguments { get; set; } }
+
     public sealed class Choice { public Message message { get; set; } }
     public sealed class Completion { public Choice[] choices { get; set; } }
 }

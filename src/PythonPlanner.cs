@@ -16,19 +16,19 @@ internal sealed class PythonPlannerException : Exception
 internal sealed partial class PersonaModel
 {
     internal Task<AgentStepPlan> PlanWithPythonAsync(PersonalityStore store, AgentPlanContext ctx,
-        bool includeShot, CancellationToken cancel)
+        bool includeShot, CancellationToken cancel, bool native = false, string[] notes = null)
     {
         long version = OutboundPolicy.Version;
         string image = includeShot && ctx.Snapshot != null ? ctx.Snapshot.ScreenshotJpegBase64 : null;
         return PythonPlanner.RunAsync(ctx,
-            (prompt, token) => OutboundPolicy.PythonCompletion(client, store, version, prompt, image, token), cancel);
+            (prompt, tools, token) => OutboundPolicy.PythonCompletion(client, store, version, prompt, image, tools, token), cancel, native: native, notes: notes);
     }
 }
 
 internal static partial class OutboundPolicy
 {
     internal static Task<string> PythonCompletion(HttpClient client, PersonalityStore store, long version,
-        string prompt, string image, CancellationToken cancel)
+        string prompt, string image, object[] tools, CancellationToken cancel)
     {
         var settings = store.Data;
         var profile = store.Active;
@@ -41,11 +41,11 @@ internal static partial class OutboundPolicy
                 new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + image, detail = "auto" } }
             };
         var messages = new object[] {
-            new { role = "system", content = AgentLoopProtocol + "\n" + Character(profile) },
+            new { role = "system", content = (tools == null ? AgentLoopProtocol : "只调用一个工具，确认达成目标才调用 finish_task，无法继续请调用 stop_task。") + "\n" + Character(profile) },
             new { role = "user", content = content }
         };
         return CompleteRawAsync(client, settings, OutboundUse.AgentLoop, version, messages, cancel,
-            () => !attach || settings.DesktopScreenshot);
+            () => !attach || settings.DesktopScreenshot, tools);
     }
 }
 
@@ -55,7 +55,8 @@ internal static class PythonPlanner
 
     // One process per step. Only two JSON lines cross in each direction.
     internal static Task<AgentStepPlan> RunAsync(AgentPlanContext ctx,
-        Func<string, CancellationToken, Task<string>> complete, CancellationToken cancel, int timeoutMs = 55000)
+        Func<string, object[], CancellationToken, Task<string>> complete, CancellationToken cancel, int timeoutMs = 55000,
+        bool native = false, string[] notes = null)
     {
         return Task.Run(async () => {
             string root = Path.GetDirectoryName(Path.GetDirectoryName(typeof(PythonPlanner).Assembly.Location));
@@ -85,7 +86,9 @@ internal static class PythonPlanner
                             goal = PersonalityStore.Limit(ctx.Goal, 400), step = ctx.StepIndex, limit = ctx.MaxSteps,
                             history = PersonalityStore.Limit(ctx.HistoryText ?? "", 2400),
                             desktop = ctx.Snapshot == null ? "" : PersonalityStore.Limit(ctx.Snapshot.ToModelContextText(), 3200),
-                            catalog = ctx.ToolCatalogText, tools = DesktopActions.Catalog.Select(t => t.Name).ToArray()
+                            native, notes = notes ?? new string[0], catalog = ctx.ToolCatalogText,
+                            tools = DesktopActions.Catalog.Select(t => t.Name).ToArray(),
+                            specs = DesktopActions.Catalog.Select(t => new { name = t.Name, description = t.Description, example = t.ParametersHint }).ToArray()
                         };
                         Write(process, json.Serialize(context));
                         var request = json.Deserialize<System.Collections.Generic.Dictionary<string, object>>(Read(process));
@@ -93,7 +96,9 @@ internal static class PythonPlanner
                         if (request == null || !request.TryGetValue("prompt", out prompt) || String.IsNullOrWhiteSpace(prompt as string))
                             throw new FormatException();
                         token.ThrowIfCancellationRequested();
-                        string answer = await complete((string)prompt, token).ConfigureAwait(false);
+                        object[] tools = native ? json.ConvertToType<object[]>(request["functions"]) : null;
+                        if (native && (tools == null || tools.Length != DesktopActions.Catalog.Length + 2)) throw new FormatException();
+                        string answer = await complete((string)prompt, tools, token).ConfigureAwait(false);
                         token.ThrowIfCancellationRequested();
                         if (String.IsNullOrWhiteSpace(answer) || answer.Length > 20000) throw new FormatException();
                         Write(process, json.Serialize(new { answer }));

@@ -89,7 +89,7 @@ internal static class AgentLoopTests
         var actions = new StubActions();
         var ctx = new AgentPlanContext("模拟中文", AgentLoopRunner.BuildToolCatalogText(), "", null, 1, 6);
         var runner = new AgentLoopRunner(new DesktopPerception(new FakeWindowSystem()), actions,
-            (step, ct) => PythonPlanner.RunAsync(step, (prompt, token) =>
+            (step, ct) => PythonPlanner.RunAsync(step, (prompt, functions, token) =>
             {
                 Assert(prompt.Contains("模拟中文") && prompt.Contains("focus_window"), "context missing");
                 if (step.StepIndex == 1) return Task.FromResult("{\"done\":false,\"tool\":\"focus_window\",\"arguments\":{\"query\":\"记事本\"}}");
@@ -104,7 +104,7 @@ internal static class AgentLoopTests
         {
             try
             {
-                await PythonPlanner.RunAsync(ctx, (p,t) => Task.FromResult(invalid), CancellationToken.None);
+                await PythonPlanner.RunAsync(ctx, (p,functions,t) => Task.FromResult(invalid), CancellationToken.None);
                 Assert(false, "invalid plan accepted");
             }
             catch (PythonPlannerException error) { Assert(error.Message.Contains("无效"), "wrong failure"); }
@@ -113,22 +113,78 @@ internal static class AgentLoopTests
         {
             try
             {
-                await PythonPlanner.RunAsync(ctx, (p,t) => { stop.Cancel(); return Task.FromResult("{}"); }, stop.Token);
+                await PythonPlanner.RunAsync(ctx, (p,functions,t) => { stop.Cancel(); return Task.FromResult("{}"); }, stop.Token);
                 Assert(false, "cancel ignored");
             }
             catch (OperationCanceledException) { }
         }
         try
         {
-            await PythonPlanner.RunAsync(ctx, async (p,t) => { await Task.Delay(10000, t); return "{}"; }, CancellationToken.None, 800);
+            await PythonPlanner.RunAsync(ctx, async (p,functions,t) => { await Task.Delay(10000, t); return "{}"; }, CancellationToken.None, 800);
             Assert(false, "timeout ignored");
         }
         catch (PythonPlannerException error) { Assert(error.Message.Contains("超时"), "timeout not reported"); }
         Console.WriteLine("PASS: Python two-step feedback, denial, invalid plans, cancellation and timeout");
     }
 
+    // Evaluate the planner only. No desktop capture, saved profiles or tool execution.
+    private static async Task<int> Evaluate(bool live)
+    {
+        var store = new PersonalityStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        store.Data.Endpoint = live ? Environment.GetEnvironmentVariable("SHUANGLING_EVAL_ENDPOINT") : "https://example.invalid/v1/chat/completions";
+        store.Data.Model = live ? Environment.GetEnvironmentVariable("SHUANGLING_EVAL_MODEL") : "local-fixture";
+        if (!PersonaModel.Configured(store.Data))
+        {
+            Console.Error.WriteLine("Set SHUANGLING_EVAL_ENDPOINT and SHUANGLING_EVAL_MODEL for live evaluation.");
+            return 2;
+        }
+        var cases = new[] {
+            new[] { "查看当前内存占用率", "system_resources", "", "" },
+            new[] { "只查看电池电量", "system_status", "", "" },
+            new[] { "列出所有定时任务", "list_scheduled_tasks", "", "" },
+            new[] { "查看个人工作流清单", "list_workflows", "", "" },
+            new[] { "切换到标题含 fixture-editor 的窗口", "focus_window", "query", "fixture-editor" },
+            new[] { "等待 350 毫秒", "wait", "ms", "350" }
+        };
+        int passed = 0;
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var mock = new MockPlannerHttp();
+        using (var client = new HttpClient(mock))
+        {
+            var model = live ? new PersonaModel() : new PersonaModel(client);
+            foreach (var item in cases)
+            {
+                var parameters = new Dictionary<string, object>();
+                if (item[2].Length != 0) parameters[item[2]] = item[2] == "ms" ? (object)350 : item[3];
+                var call = new { type = "function", function = new { name = item[1], arguments = json.Serialize(parameters) } };
+                mock.ResponseJson = json.Serialize(new { choices = new[] {
+                    new { finish_reason = "tool_calls", message = new { tool_calls = new[] { call } } }
+                } });
+                var ctx = new AgentPlanContext(item[0], AgentLoopRunner.BuildToolCatalogText(), "", null, 1, 6);
+                long start = clock.ElapsedMilliseconds;
+                bool ok = false;
+                try
+                {
+                    var plan = await model.PlanWithPythonAsync(store, ctx, false, CancellationToken.None, true);
+                    object value;
+                    ok = !plan.Done && plan.Tool == item[1] && (item[2].Length == 0 ||
+                        (plan.Arguments.TryGetValue(item[2], out value) && Convert.ToString(value) == item[3]));
+                }
+                catch (Exception error) { Console.Error.WriteLine(error.GetType().Name); }
+                if (ok) passed++;
+                Console.WriteLine("{0} {1} {2}ms", ok ? "PASS" : "FAIL", item[1], clock.ElapsedMilliseconds - start);
+            }
+        }
+        Console.WriteLine("{0} planner selection + arguments: {1}/{2}, mean {3}ms (includes Python startup)",
+            live ? "LIVE" : "MOCK protocol", passed, cases.Length, clock.ElapsedMilliseconds / cases.Length);
+        return passed == cases.Length ? 0 : 1;
+    }
+
     public static int Main(string[] args)
     {
+        if (args.Length == 1 && (args[0] == "--mock-eval" || args[0] == "--live-eval"))
+            return Evaluate(args[0] == "--live-eval").GetAwaiter().GetResult();
         if (args.Length > 0 && args[0] == "--python")
         {
             try { TestPythonPlanner().GetAwaiter().GetResult(); return 0; }

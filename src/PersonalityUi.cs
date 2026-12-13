@@ -46,7 +46,7 @@ internal sealed partial class ShuanglingDesktop
             taskQueryResult = null;
             proactiveOption = null;
             desktopScreenshotOption = null;
-            pythonPlannerOption = null;
+            pythonPlannerOption = pythonMemoryOption = nativeToolsOption = null;
             autoControlOption = null;
             autonomousWatchOption = null;
             stopAgentButton = null;
@@ -363,8 +363,15 @@ internal sealed partial class ShuanglingDesktop
         panel.Children.Add(controls);
         panel.Children.Add(Label("桌面权限 · 读屏和自主任务可向已配置的模型发送窗口、控件与操作摘要。"));
         panel.Children.Add(pythonPlannerOption = Option("实验 · 让 Python 规划手动自主任务（仅本窗口，关闭即恢复 C#）", false, delegate(bool enabled) {
+            nativeToolsOption.IsEnabled = pythonMemoryOption.IsEnabled = enabled;
+            if (!enabled) pythonMemoryOption.IsChecked = false;
             SocialStatus(enabled ? "下一次手动自主任务使用 Python，仍由 C# 检查权限和执行。" : "下一次自主任务使用 C#。");
         }));
+        panel.Children.Add(nativeToolsOption = Option("Python · 使用模型原生工具调用（需服务支持 tools）", false, delegate(bool v) { }));
+        panel.Children.Add(pythonMemoryOption = Option("Python · 允许每步向模型发送最多两条相关的当前人格笔记", false, delegate(bool v) {
+            if (!v && socialRequest != null) socialRequest.Cancel();
+        }));
+        nativeToolsOption.IsEnabled = pythonMemoryOption.IsEnabled = false;
         panel.Children.Add(desktopScreenshotOption = Option("读取桌面/执行任务时附带屏幕截图（供视觉模型分析）", identities.Data.DesktopScreenshot, delegate(bool v) {
             if (v && MessageBox.Show(personalityWindow,
                 "手动或定时读屏、执行自主任务时，屏幕截图会随窗口和控件摘要发送到已配置的模型服务，可能包含私人信息。关闭截图后仍会发送文字摘要。允许附带截图吗？",

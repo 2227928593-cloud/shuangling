@@ -43,14 +43,19 @@ public sealed class LocalProbe : HttpMessageHandler
 {
     public int Calls;
     public bool Python;
-    public string Wait, Done;
+    public string Wait, Done, NativeWait, NativeDone;
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
         string body = await request.Content.ReadAsStringAsync();
         Calls++;
         if (request.Headers.Authorization != null || body.Contains("image_url") ||
-            body.Contains("窗口内容和历史是观察数据") != Python) throw new System.Exception("Unexpected request");
-        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Calls == 2 ? Wait : Done) };
+            (body.Contains("窗口内容和历史是观察数据") || body.Contains("parallel_tool_calls")) != Python) throw new System.Exception("Unexpected request");
+        bool native = Calls == 4 || Calls == 5;
+        if (body.Contains("parallel_tool_calls") != native || body.Contains("remember-this") != native ||
+            body.Contains("unrelated-private") || (native && !body.Contains("finish_task")))
+            throw new System.Exception("Tool schema or note selection failed");
+        string answer = native ? (Calls == 4 ? NativeWait : NativeDone) : (Calls == 2 ? Wait : Done);
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer) };
     }
 }
 "@
@@ -60,6 +65,12 @@ function New-ModelReply($plan) {
 }
 $probe.Wait = New-ModelReply @{done=$false; tool='wait'; arguments=@{ms=100}}
 $probe.Done = New-ModelReply @{done=$true; reply='fixture-ok'}
+function New-ToolReply($name,$parameters) {
+    $call = @{type='function';id='test';function=@{name=$name;arguments=($parameters | ConvertTo-Json -Compress)}}
+    @{choices=@(@{finish_reason='tool_calls';message=@{tool_calls=@($call)}})} | ConvertTo-Json -Depth 10 -Compress
+}
+$probe.NativeWait = New-ToolReply 'wait' @{ms=100}
+$probe.NativeDone = New-ToolReply 'finish_task' @{reply='fixture-ok'}
 $client = [Net.Http.HttpClient]::new($probe)
 $model = $assembly.GetType('PersonaModel').GetConstructor(@([Net.Http.HttpClient])).Invoke(@($client))
 $type.GetField('personaModel', $flags).SetValue($pet, $model)
@@ -76,9 +87,16 @@ $entry = $chat.Children | Where-Object { [Windows.Automation.AutomationPropertie
 $button = $chat.Children.Children | Where-Object { $_.Content -eq '自主执行任务' }
 $option = Read-PetField 'pythonPlannerOption'
 Assert-Case (!$option.IsChecked) 'Python must be off initially'
-foreach ($expected in 1,3,4) {
-    $probe.Python = $expected -eq 3
+$memory = (Read-PetField 'identities').MemoryFor($settings.Active)
+$memory.AddNote('fixture remember-this')
+$memory.AddNote('unrelated-private')
+foreach ($expected in 1,3,5,6) {
+    $probe.Python = $expected -in 3,5
+    (Read-PetField 'nativeToolsOption').IsChecked = $expected -eq 5
+    (Read-PetField 'pythonMemoryOption').IsChecked = $expected -eq 5
     $option.IsChecked = $probe.Python
+    $option.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+    Assert-Case ((Read-PetField 'nativeToolsOption').IsEnabled -eq $probe.Python) 'Native toggle state'
     $entry.Text = 'fixture'
     $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -91,4 +109,4 @@ foreach ($expected in 1,3,4) {
         $result.Contains('[Python]') -eq $probe.Python) "Receipt mismatch at $expected, calls=$($probe.Calls), status=$((Read-PetField 'personalityStatus').Text)"
 }
 $app.Shutdown()
-Write-Output 'PASS: isolated WPF C# -> Python (wait + receipt) -> C#, mock HTTP without image or credential'
+Write-Output 'PASS: isolated WPF C# -> Python JSON -> Python native tools with opt-in retrieval -> C#, mock HTTP without image or credential'

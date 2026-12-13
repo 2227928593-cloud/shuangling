@@ -20,7 +20,7 @@ internal sealed partial class ShuanglingDesktop
     private readonly AutonomousWatcher autonomousWatcher = new AutonomousWatcher();
     private AgentRunLog agentRunLog;
     private CheckBox autoControlOption, autonomousWatchOption;
-    private CheckBox pythonPlannerOption;
+    private CheckBox pythonPlannerOption, pythonMemoryOption, nativeToolsOption;
     private Button stopAgentButton;
     private Border autonomousBanner;
     private TextBlock autonomousBannerText;
@@ -206,6 +206,9 @@ internal sealed partial class ShuanglingDesktop
         AgentLoopResult result = null;
         bool includeShot = identities.Data.DesktopScreenshot;
         bool usePython = scheduleName == null && pythonPlannerOption != null && pythonPlannerOption.IsChecked == true;
+        bool native = usePython && nativeToolsOption.IsChecked == true;
+        var notes = usePython && pythonMemoryOption.IsChecked == true
+            ? identities.MemoryFor(profile.Id).Notes.ToArray() : new string[0];
         if (usePython) runName = "[Python] " + runName;
         var liveLines = new List<string>();
         liveLines.Add("任务目标：" + runName);
@@ -221,7 +224,7 @@ internal sealed partial class ShuanglingDesktop
         {
             var runner = new AgentLoopRunner(desktopPerception, desktopActions,
                 (ctx, ct) => usePython
-                    ? personaModel.PlanWithPythonAsync(identities, ctx, includeShot, ct)
+                    ? personaModel.PlanWithPythonAsync(identities, ctx, includeShot, ct, native, notes)
                     : personaModel.PlanAgentStepAsync(
                     identities,
                     ctx.Goal,

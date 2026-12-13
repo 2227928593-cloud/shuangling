@@ -1,4 +1,5 @@
-param([switch]$PythonPlanner)
+param([switch]$PythonPlanner, [switch]$Evaluate, [switch]$Live)
+if ($Live -and !$Evaluate) { throw 'Use -Evaluate -Live together.' }
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
@@ -47,5 +48,7 @@ $refs = @(
 ) | ForEach-Object { "/reference:$_" }
 & "$framework\csc.exe" /nologo /target:exe /codepage:65001 "/out:$output" @refs @modules $test
 if ($LASTEXITCODE -ne 0) { throw 'AgentLoop test compilation failed.' }
-if ($PythonPlanner) { & $output --python } else { & $output }
+if ($Evaluate) {
+    if ($Live) { & $output --live-eval } else { & $output --mock-eval }
+} elseif ($PythonPlanner) { & $output --python } else { & $output }
 if ($LASTEXITCODE -ne 0) { throw 'AgentLoop tests failed.' }

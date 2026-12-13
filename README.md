@@ -1,6 +1,6 @@
 # 大肥龙 · Windows 桌宠
 
-> Python 决策实验分支。默认使用 C#。从[第一课](docs/learning/M0.md)开始，或直接看[离线演示](docs/learning/M1.md)和[桌宠联调](docs/learning/M2.md)。
+> Python 决策实验分支。默认使用 C#。直接看[整合版说明与评测结果](docs/learning/overview.md)。从[第一课](docs/learning/M0.md)开始，或直接看[离线演示](docs/learning/M1.md)和[桌宠联调](docs/learning/M2.md)。
 
 一只会看鼠标、趴窗沿、自由走动、陪你专注的小龙。双击便携版即可运行。
 
