@@ -1,7 +1,14 @@
 """One planning step. The parent application owns model access and all tools."""
 import argparse
+import os
 import json
 import sys
+import asyncio
+from pathlib import Path
+from functools import lru_cache
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import semantic
+from task_state import decompose, journal
 from collections import Counter
 from math import sqrt
 from typing import TypedDict
@@ -51,13 +58,20 @@ def emit(message):
     print(json.dumps(message, ensure_ascii=True, allow_nan=False), flush=True)
 
 
-# Sparse local vectors keep notes off external embedding services.
+# Text overlap is the offline fallback when the local encoder cannot load.
 def vector(text):
     text = "".join(text.casefold().split())
     return Counter(zip(text, text[1:]))
 
 
 def retrieve(goal, notes):
+    try:
+        scores = semantic.rank(goal, notes)
+    except Exception:
+        scores = None
+    if scores is not None:
+        return [notes[i] for i in sorted(range(len(notes)), key=scores.__getitem__, reverse=True)[:2]
+                if scores[i] >= 0.56]
     query = vector(goal)
     ranked = []
     for index, note in enumerate(notes):
@@ -123,6 +137,7 @@ def prepare(state):
     public = state["context"].copy()
     notes = public.pop("notes", [])
     definitions = functions(public.pop("specs"))
+    public["subgoals"] = decompose(public["goal"])
     public["related_notes"] = retrieve(public["goal"], notes)
     if public["native"]:
         public.pop("catalog")
@@ -152,10 +167,15 @@ def parse(state):
     return {"decision": decision}
 
 
-def plan_step(context, ask):
+@lru_cache(maxsize=1)
+def compiled_worker_graph():
+    return build_graph(exchange)
+
+
+def build_graph(ask):
     def request(state):
         outgoing = {"prompt": state["prompt"]}
-        if context["native"]:
+        if state["context"]["native"]:
             outgoing["functions"] = state["definitions"]
         return {"answer": ask(outgoing)}
 
@@ -167,15 +187,50 @@ def plan_step(context, ask):
     graph.add_edge("prepare", "request")
     graph.add_edge("request", "parse")
     graph.add_edge("parse", END)
-    return graph.compile().invoke({"context": context})["decision"]
+    return graph.compile()
+
+
+def plan_step(context, ask):
+    return build_graph(ask).invoke({"context": context})["decision"]
+
+
+def exchange(message):
+    emit(message)
+    return json.loads(sys.stdin.buffer.readline())["answer"]
+
+
+async def clock():
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    server = StdioServerParameters(command=sys.executable, args=[
+        "-I", "-X", "utf8", str(Path(__file__).with_name("clock_server.py"))])
+    async with stdio_client(server) as streams, ClientSession(*streams) as session:
+        await session.initialize()
+        listed = (await session.list_tools()).tools
+        if len(listed) != 1 or listed[0].name != "local_time" or not listed[0].annotations.readOnlyHint:
+            raise ValueError("unexpected MCP tool")
+        result = await session.call_tool("local_time", {})
+        if result.isError:
+            raise ValueError("clock failed")
+        return result.content[0].text
+
+
+def handle(message):
+    if message.get("op") == "clock":
+        return asyncio.run(asyncio.wait_for(clock(), 12))
+    if message.get("op") == "journal":
+        return journal(message, os.environ["SHUANGLING_JOURNAL"])
+    return compiled_worker_graph().invoke({"context": message})["decision"]
 
 
 def serve():
-    def ask(message):
-        emit(message)
-        return json.loads(sys.stdin.buffer.readline())["answer"]
-
-    emit(plan_step(json.loads(sys.stdin.buffer.readline()), ask))
+    for line in sys.stdin.buffer:
+        try:
+            emit(handle(json.loads(line)))
+        except (ValueError, KeyError, TypeError, RecursionError):
+            emit({"error": "invalid_plan"})
+        except Exception:
+            emit({"error": "worker_failure"})
 
 
 def demo():
@@ -197,7 +252,4 @@ if __name__ == "__main__":
     if parser.parse_args().demo:
         demo()
     else:
-        try:
-            serve()
-        except (ValueError, KeyError, TypeError, RecursionError):
-            emit({"error": "invalid_plan"})
+        serve()

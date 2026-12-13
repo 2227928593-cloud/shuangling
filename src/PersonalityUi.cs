@@ -13,7 +13,9 @@ internal sealed partial class ShuanglingDesktop
     private TabControl personalityTabs;
     private TextBlock personalityStatus, activePersonaLabel, focusPreferenceStatus, taskQueryResult;
     private ComboBox profilePicker;
-    private TextBox personaName, personaDescription, personaPrompt, personaIdea, socialHistory, memoryHistory;
+    private TextBox personaName, personaDescription, personaPrompt, personaIdea, socialHistory, noteEditor;
+    private ListBox memoryHistory;
+    private string noteOwner;
     private Slider initiativeSlider, closenessSlider, humorSlider;
     private CheckBox proactiveOption;
     private int editorVersion;
@@ -42,7 +44,12 @@ internal sealed partial class ShuanglingDesktop
             editorVersion++;
             personalityWindow = null; personalityTabs = null;
             personalityStatus = null; activePersonaLabel = focusPreferenceStatus = null;
-            socialHistory = memoryHistory = null;
+            identities.AllowChatNotes = false;
+            OutboundPolicy.Invalidate();
+            if (runningSession != null && socialRequest != null) socialRequest.Cancel();
+            socialHistory = noteEditor = null;
+            memoryHistory = recoveryList = null;
+            noteOwner = null;
             taskQueryResult = null;
             proactiveOption = null;
             desktopScreenshotOption = null;
@@ -364,7 +371,11 @@ internal sealed partial class ShuanglingDesktop
         panel.Children.Add(Label("桌面权限 · 读屏和自主任务可向已配置的模型发送窗口、控件与操作摘要。"));
         panel.Children.Add(pythonPlannerOption = Option("实验 · 让 Python 规划手动自主任务（仅本窗口，关闭即恢复 C#）", false, delegate(bool enabled) {
             nativeToolsOption.IsEnabled = pythonMemoryOption.IsEnabled = enabled;
-            if (!enabled) pythonMemoryOption.IsChecked = false;
+            if (!enabled)
+            {
+                if (pythonMemoryOption.IsChecked == true && runningSession != null && socialRequest != null) socialRequest.Cancel();
+                pythonMemoryOption.IsChecked = false;
+            }
             SocialStatus(enabled ? "下一次手动自主任务使用 Python，仍由 C# 检查权限和执行。" : "下一次自主任务使用 C#。");
         }));
         panel.Children.Add(nativeToolsOption = Option("Python · 使用模型原生工具调用（需服务支持 tools）", false, delegate(bool v) { }));
@@ -412,23 +423,31 @@ internal sealed partial class ShuanglingDesktop
         taskQueryResult.Foreground = SystemColors.ControlTextBrush;
         System.Windows.Automation.AutomationProperties.SetName(taskQueryResult, "本地执行结果");
         taskQueryResult.Visibility = Visibility.Collapsed;
-        memoryPanel.Children.Add(Label("只保存你明确添加的内容，并且只归当前人格。"));
-        memoryPanel.Children.Add(memoryHistory = SocialBox(0, 95));
-        System.Windows.Automation.AutomationProperties.SetName(memoryHistory, "当前人格的本地记忆");
-        memoryHistory.IsReadOnly = true;
-        var note = SocialBox(350);
-        System.Windows.Automation.AutomationProperties.SetName(note, "输入要记住的内容");
-        memoryPanel.Children.Add(note);
-        memoryPanel.Children.Add(FormButton("添加记忆", delegate {
-            if (note.Text.Trim().Length == 0) return;
-            identities.MemoryFor(identities.Active.Id).AddNote(note.Text);
-            note.Clear(); SavePersonality(); RefreshSocialHistory();
+        memoryPanel.Children.Add(Label("选择笔记即可编辑。修改或删除不会撤回已发送的内容。"));
+        memoryPanel.Children.Add(Option("允许普通聊天发送当前人格最近 6 条笔记（仅本窗口）", false, delegate(bool enabled) {
+            identities.AllowChatNotes = enabled;
+            OutboundPolicy.Invalidate();
+            if (!enabled && socialRequest != null) socialRequest.Cancel();
         }));
+        memoryPanel.Children.Add(memoryHistory = new ListBox { Height = 95 });
+        System.Windows.Automation.AutomationProperties.SetName(memoryHistory, "当前人格的本地记忆");
+        memoryPanel.Children.Add(noteEditor = SocialBox(350));
+        System.Windows.Automation.AutomationProperties.SetName(noteEditor, "输入要记住的内容");
+        memoryHistory.SelectionChanged += delegate {
+            if (memoryHistory != null && memoryHistory.SelectedItem != null)
+                noteEditor.Text = (string)memoryHistory.SelectedItem;
+        };
+        var noteActions = new WrapPanel();
+        noteActions.Children.Add(FormButton("添加记忆", delegate { EditNote("add"); }));
+        noteActions.Children.Add(FormButton("保存修改", delegate { EditNote("edit"); }));
+        noteActions.Children.Add(FormButton("删除所选", delegate { EditNote("delete"); }));
+        memoryPanel.Children.Add(noteActions);
         var memoryExpander = new Expander { Header = "本地记忆与专注偏好", Content = memoryPanel,
             Margin = new Thickness(0, 10, 0, 0) };
         panel.Children.Add(memoryExpander);
         panel.Children.Add(BuildWorkflowExpander());
         panel.Children.Add(BuildSchedulerExpander());
+        panel.Children.Add(BuildTaskRecovery());
         panel.Children.Add(BuildRunHistory());
         editor.Children.Add(Scroll(panel));
         return editor;
@@ -462,6 +481,33 @@ internal sealed partial class ShuanglingDesktop
         RefreshSocialHistory();
     }
 
+    private void EditNote(string action)
+    {
+        if (socialRequest != null || noteOwner != identities.Active.Id) { SocialStatus("请等当前任务结束再编辑。"); return; }
+        var notes = identities.MemoryFor(noteOwner).Notes;
+        int index = memoryHistory.SelectedIndex;
+        string value = noteEditor.Text.Trim();
+        if (action != "add" && (index < 0 || index >= notes.Count || notes[index] != (string)memoryHistory.SelectedItem))
+        { SocialStatus("请先选择笔记。"); return; }
+        if (action != "delete" && (value.Length == 0 || notes.Contains(value)))
+        { SocialStatus("请填写新的笔记内容。"); return; }
+        if (action == "add" && notes.Count >= 24) { SocialStatus("最多 24 条，请先删除旧笔记。"); return; }
+        var old = notes.ToArray();
+        if (action == "delete")
+        {
+            if (MessageBox.Show(personalityWindow, "删除选中的笔记？", "本地记忆", MessageBoxButton.YesNo,
+                MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            notes.RemoveAt(index);
+        }
+        else if (action == "edit") notes[index] = value;
+        else notes.Add(value);
+        OutboundPolicy.Invalidate();
+        if (!SavePersonality()) { notes.Clear(); notes.AddRange(old); return; }
+        noteEditor.Clear();
+        RefreshSocialHistory();
+        SocialStatus("本地记忆已更新。");
+    }
+
     private void RefreshSocialHistory()
     {
         if (activePersonaLabel == null) return;
@@ -471,7 +517,14 @@ internal sealed partial class ShuanglingDesktop
         socialHistory.Text = memory.Turns.Count == 0 ? "还没有对话。试试「开始专注」，或用下方的快捷操作。" :
             String.Join("\n\n", memory.Turns.Select(t => (t.Role == "user" ? "你" : profile.Name) + "  " + t.Text));
         socialHistory.ScrollToEnd();
-        memoryHistory.Text = String.Join("\n", memory.Notes);
+        if (noteOwner != profile.Id)
+        {
+            noteEditor.Clear();
+            noteOwner = profile.Id;
+            if (recoveryList != null) recoveryList.ItemsSource = null;
+            if (pythonMemoryOption != null) pythonMemoryOption.IsChecked = false;
+        }
+        memoryHistory.ItemsSource = memory.Notes.ToArray();
         bool? ask = memory.AskToRecordNextStep;
         focusPreferenceStatus.Text = "专注结束后询问是否记录下一步（仅本地） · " +
             (ask.HasValue ? (ask.Value ? "询问" : "不询问") : "默认（不询问）");

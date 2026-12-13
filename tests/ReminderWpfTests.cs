@@ -627,7 +627,8 @@ internal sealed partial class ShuanglingDesktop
         var conversation = (StackPanel)((ScrollViewer)chat.Children[1]).Content;
         var memorySection = conversation.Children.OfType<Expander>().Single(e => (string)e.Header == "本地记忆与专注偏好");
         memorySection.IsExpanded = true;
-        var controls = ((StackPanel)memorySection.Content).Children.OfType<WrapPanel>().Single();
+        var controls = ((StackPanel)memorySection.Content).Children.OfType<WrapPanel>()
+            .Single(p => p.Children.OfType<Button>().Any(b => (string)b.Content == "删除偏好"));
         VerifyFocusPreference(f, controls, settings.Active);
         conversation.Children.OfType<TextBox>().Single(t =>
             System.Windows.Automation.AutomationProperties.GetName(t) == "输入消息或指令").Text = "开始专注";

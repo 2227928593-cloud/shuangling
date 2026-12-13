@@ -54,12 +54,14 @@ internal static class AgentLoopTests
     {
         public readonly List<string> Executed = new List<string>();
 
+        public int TransientFailures;
         public StubActions() : base(new FakeWindowSystem()) { }
 
         public override Task<DesktopActionOutcome> ExecuteAsync(string toolName, IDictionary<string, object> args, bool allowScreenshot, CancellationToken cancel)
         {
             cancel.ThrowIfCancellationRequested();
             Executed.Add(toolName);
+            if (TransientFailures-- > 0) return Task.FromResult(new DesktopActionOutcome(false, "temporary", reason: "transient"));
             return Task.FromResult(new DesktopActionOutcome(true, "已模拟执行 " + toolName));
         }
     }
@@ -125,6 +127,43 @@ internal static class AgentLoopTests
         }
         catch (PythonPlannerException error) { Assert(error.Message.Contains("超时"), "timeout not reported"); }
         Console.WriteLine("PASS: Python two-step feedback, denial, invalid plans, cancellation and timeout");
+        await TestRuntime();
+        PythonPlanner.Shutdown();
+    }
+
+    private static async Task TestRuntime()
+    {
+        Assert(AgentLoopRunner.Compact(new string('x', 3000) + "最后回执").EndsWith("最后回执"), "lost latest receipt");
+        var profile = Guid.NewGuid().ToString("N");
+        var perception = new DesktopPerception(new FakeWindowSystem());
+        var actions = new StubActions { TransientFailures = 5 };
+        var options = new AgentLoopOptions { Session = new AgentSession(profile, "processes") };
+        var runner = new AgentLoopRunner(perception, actions,
+            (ctx, token) => Task.FromResult(new AgentStepPlan { Tool = "list_processes" }));
+        var result = await runner.RunAsync("processes", options, null, null, CancellationToken.None);
+        Assert(!result.Completed && actions.Executed.Count == 3, "two replan limit");
+
+        actions = new StubActions();
+        var session = new AgentSession(profile, "等待");
+        options.Session = session;
+        runner = new AgentLoopRunner(perception, actions, (ctx, token) => Task.FromResult(
+            ctx.StepIndex == 1 ? new AgentStepPlan { Tool = "wait" } : new AgentStepPlan { Done = true, Reply = "ok" }));
+        result = await runner.RunAsync("等待", options, null, t => session.Pause = true, CancellationToken.None);
+        Assert(result.StoppedReason == "paused", "pause boundary");
+        await session.Update("close", reason: "paused");
+        PythonPlanner.Shutdown();
+        var pending = await PythonPlanner.Exchange<SavedTask[]>(new { op = "journal", @event = "list", profile },
+            null, false, CancellationToken.None);
+        Assert(pending.Length == 1 && pending[0].next == 2, "SQLite resume cursor");
+        options.Session = new AgentSession(profile, "等待", pending[0]);
+        result = await runner.RunAsync("等待", options, null, null, CancellationToken.None);
+        Assert(result.Completed && actions.Executed.Count == 1, "replayed submitted tool");
+        options.Session = new AgentSession(profile, "查看电量");
+        result = await runner.RunAsync("查看电量", options, null, null, CancellationToken.None);
+        Assert(result.StoppedReason == "unknown", "wrong tool cannot prove battery check");
+        var clock = await new DesktopActions().ExecuteAsync("mcp_local_time", null, false, CancellationToken.None);
+        Assert(clock.Success && clock.Summary.Contains(":"), "MCP clock missing");
+        Console.WriteLine("PASS: latest receipt, two retries, durable pause/resume, no replay, false completion, real stdio MCP");
     }
 
     // Evaluate the planner only. No desktop capture, saved profiles or tool execution.
@@ -144,9 +183,34 @@ internal static class AgentLoopTests
             new[] { "列出所有定时任务", "list_scheduled_tasks", "", "" },
             new[] { "查看个人工作流清单", "list_workflows", "", "" },
             new[] { "切换到标题含 fixture-editor 的窗口", "focus_window", "query", "fixture-editor" },
-            new[] { "等待 350 毫秒", "wait", "ms", "350" }
+            new[] { "等待 350 毫秒", "wait", "ms", "350" },
+            new[] { "用本地时钟查看当前星期", "mcp_local_time", "", "" },
+            new[] { "只列出进程名含 Code 的进程", "list_processes", "query", "Code" },
+            new[] { "读取剪贴板文本", "read_clipboard", "", "" },
+            new[] { "最大化 fixture-editor", "maximize_window", "query", "fixture-editor" },
+            new[] { "在前台控件中点击保存按钮", "ui_click", "name", "保存" },
+            new[] { "按下回车键", "press_keys", "keys", "{ENTER}" },
+            new[] { "启动 notepad", "open_app", "target", "notepad" },
+            new[] { "搜索关键词 Python", "web_search", "query", "Python" },
+            new[] { "打开 https://example.com/", "open_url", "url", "https://example.com/" },
+            new[] { "读取浏览器地址栏", "read_browser_url", "", "" },
+            new[] { "新建浏览器标签", "browser_action", "action", "new_tab" },
+            new[] { "复制 fixture 到剪贴板", "write_clipboard", "text", "fixture" },
+            new[] { "列出下载目录的文件", "list_desktop_files", "area", "downloads" },
+            new[] { "列出文档目录的文件", "list_desktop_files", "area", "documents" },
+            new[] { "保存截图到桌面", "save_screenshot", "area", "desktop" },
+            new[] { "运行工作流 电脑体检快照", "run_workflow", "name", "电脑体检快照" },
+            new[] { "暂停或继续播放", "media_control", "command", "play_pause" },
+            new[] { "降低音量", "media_control", "command", "volume_down" },
+            new[] { "把页面向下滚动三行", "mouse_scroll", "lines", "-3" },
+            new[] { "输入 fixture", "ui_type", "text", "fixture" },
+            new[] { "检查当前桌面可见窗口", "observe_desktop", "", "" },
+            new[] { "查开机时长", "system_resources", "", "" },
+            new[] { "前往浏览器上一页", "browser_action", "action", "back" },
+            new[] { "列出最耗内存的前八个进程", "list_processes", "limit", "8" }
         };
-        int passed = 0;
+        int passed = 0, knownUsage = 0, tokens = 0;
+        var report = new List<object>();
         var json = new System.Web.Script.Serialization.JavaScriptSerializer();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var mock = new MockPlannerHttp();
@@ -156,7 +220,7 @@ internal static class AgentLoopTests
             foreach (var item in cases)
             {
                 var parameters = new Dictionary<string, object>();
-                if (item[2].Length != 0) parameters[item[2]] = item[2] == "ms" ? (object)350 : item[3];
+                if (item[2].Length != 0) parameters[item[2]] = (item[2] == "ms" || item[2] == "lines" || item[2] == "limit") ? (object)Int32.Parse(item[3]) : item[3];
                 var call = new { type = "function", function = new { name = item[1], arguments = json.Serialize(parameters) } };
                 mock.ResponseJson = json.Serialize(new { choices = new[] {
                     new { finish_reason = "tool_calls", message = new { tool_calls = new[] { call } } }
@@ -168,16 +232,24 @@ internal static class AgentLoopTests
                 {
                     var plan = await model.PlanWithPythonAsync(store, ctx, false, CancellationToken.None, true);
                     object value;
+                    if (ctx.Tokens.HasValue) { knownUsage++; tokens += ctx.Tokens.Value; }
                     ok = !plan.Done && plan.Tool == item[1] && (item[2].Length == 0 ||
                         (plan.Arguments.TryGetValue(item[2], out value) && Convert.ToString(value) == item[3]));
                 }
                 catch (Exception error) { Console.Error.WriteLine(error.GetType().Name); }
+                report.Add(new { goal = item[0], expected = item[1], ok, step = ctx.StepIndex,
+                    ms = clock.ElapsedMilliseconds - start, tokens = ctx.Tokens });
                 if (ok) passed++;
                 Console.WriteLine("{0} {1} {2}ms", ok ? "PASS" : "FAIL", item[1], clock.ElapsedMilliseconds - start);
             }
         }
         Console.WriteLine("{0} planner selection + arguments: {1}/{2}, mean {3}ms (includes Python startup)",
             live ? "LIVE" : "MOCK protocol", passed, cases.Length, clock.ElapsedMilliseconds / cases.Length);
+        var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, live ? "live-eval.json" : "mock-eval.json");
+        File.WriteAllText(path, json.Serialize(new { live, passed, starts = PythonPlanner.Starts,
+            reportedTokens = knownUsage == 0 ? (int?)null : tokens, knownUsage, report }));
+        Console.WriteLine("Python starts: " + PythonPlanner.Starts);
+        PythonPlanner.Shutdown();
         return passed == cases.Length ? 0 : 1;
     }
 
@@ -205,7 +277,7 @@ internal static class AgentLoopTests
         TestProcessAndResourceMonitoring();
         TestBrowserAndWebWorkflows();
         TestWorkflowsAndScreenshotSave();
-        Console.WriteLine("PASS: all 31 desktop actions, autonomous AgentLoop, watcher, scheduler, process/resource monitoring, browser/web workflows, personal workflow playbooks, and screenshot archive");
+        Console.WriteLine("PASS: desktop actions, autonomous AgentLoop, watcher, scheduler, process/resource monitoring, browser/web workflows, personal workflow playbooks, and screenshot archive");
         return 0;
     }
 

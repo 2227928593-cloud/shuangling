@@ -9,6 +9,7 @@ using System.Web.Script.Serialization;
 
 internal sealed class AgentLoopOptions
 {
+    public AgentSession Session;
     public int MaxSteps = 6;
     public bool AutoApproveStandard = false;
     public bool IncludeScreenshot = false;
@@ -20,6 +21,7 @@ internal sealed class AgentPlanContext
     public readonly string ToolCatalogText;
     public readonly string HistoryText;
     public readonly DesktopSnapshot Snapshot;
+    public int? Tokens;
     public readonly int StepIndex;
     public readonly int MaxSteps;
 
@@ -37,6 +39,8 @@ internal sealed class AgentPlanContext
 
 internal sealed class AgentStepTrace
 {
+    public long ElapsedMs;
+    public int? Tokens;
     public readonly int StepNumber;
     public readonly string Thought;
     public readonly string ToolName;
@@ -130,6 +134,17 @@ internal sealed class AgentLoopRunner
         this.planner = planner;
     }
 
+    internal static string Compact(string text)
+    {
+        if (String.IsNullOrEmpty(text)) return "";
+        if (text.Length <= 2400) return text;
+        int start = text.Length - 2048;
+        if (Char.IsLowSurrogate(text[start])) start++;
+        string summary = String.Join(" → ", text.Substring(0, start).Split('\n')
+            .Where(line => line.StartsWith("[步骤 ")).Select(line => PersonalityStore.Limit(line, 42)));
+        return "早期步骤摘要：" + PersonalityStore.Limit(summary, 320) + "\n最近回执：" + text.Substring(start);
+    }
+
     public static string BuildToolCatalogText()
     {
         var sb = new StringBuilder();
@@ -159,20 +174,30 @@ internal sealed class AgentLoopRunner
         var traces = new List<AgentStepTrace>();
         var serializer = new JavaScriptSerializer();
 
+        var session = opts.Session;
+        string expectedWindow = "";
+        bool requireMaximized = false;
+        if (session != null)
+            await session.Update(session.State.revision == 0 ? "start" : "resume").ConfigureAwait(false);
         DesktopSnapshot currentSnapshot = await perception.CaptureAsync(opts.IncludeScreenshot, true, 1280, cancel).ConfigureAwait(false);
         bool needRefreshBeforePlan = false;
 
-        for (int step = 1; step <= maxSteps; step++)
+        for (int step = session == null ? 1 : session.State.next; step <= maxSteps; step++)
         {
             cancel.ThrowIfCancellationRequested();
 
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            if (session != null && session.Pause)
+                return new AgentLoopResult(false, "paused", "已暂停，恢复时会重新检查桌面。", "calm", "idle", traces.ToArray(), currentSnapshot);
             if (needRefreshBeforePlan)
             {
                 currentSnapshot = await perception.CaptureAsync(opts.IncludeScreenshot, true, 1280, cancel).ConfigureAwait(false);
                 needRefreshBeforePlan = false;
             }
 
-            string historyText = String.Join("\n", traces.Select(t => t.FormatLine()));
+            string historyText = Compact(String.Join("\n", traces.Select(t => t.FormatLine())));
+            if (session != null)
+                historyText = session.Prior + (session.State.phase == "replan" ? session.State.hint + "\n" : "") + historyText;
             var planCtx = new AgentPlanContext(goal, catalogText, historyText, currentSnapshot, step, maxSteps);
             cancel.ThrowIfCancellationRequested();
             AgentStepPlan plan = await planner(planCtx, cancel).ConfigureAwait(false);
@@ -188,10 +213,31 @@ internal sealed class AgentLoopRunner
                 return new AgentLoopResult(false, "invalid_plan", "模型未返回有效操作或完成回执，已停止。",
                     "calm", "idle", traces.ToArray(), currentSnapshot);
 
+            if (session != null && session.Pause)
+                return new AgentLoopResult(false, "paused", "已暂停，没有提交新的操作。", "calm", "idle", traces.ToArray(), currentSnapshot);
             if (plan.Done)
             {
+                if (session != null)
+                {
+                    bool verified = true;
+                    if (expectedWindow.Length > 0)
+                    {
+                        var fresh = await perception.CaptureAsync(false, false, 640, cancel).ConfigureAwait(false);
+                        var fg = fresh.Foreground;
+                        verified = goal.IndexOf(expectedWindow, StringComparison.OrdinalIgnoreCase) >= 0 && fg != null && !fg.IsSelf && (!requireMaximized || fg.IsMaximized) &&
+                            (fg.Title.IndexOf(expectedWindow, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             fg.ProcessName.IndexOf(expectedWindow, StringComparison.OrdinalIgnoreCase) >= 0);
+                    }
+                    else if (session.State.resumed && session.State.steps.Any(s => s.tool == "focus_window" || s.tool == "maximize_window"))
+                        verified = false;
+                    await session.Update("finish", verified: verified, ms: watch.ElapsedMilliseconds, tokens: planCtx.Tokens).ConfigureAwait(false);
+                    if (session.State.phase != "completed")
+                        return new AgentLoopResult(false, "unknown", "缺少目标达成的证据，请检查实际结果。", "calm", "inspect", traces.ToArray(), currentSnapshot);
+                }
                 var doneTrace = new AgentStepTrace(step, plan.Thought, "", "", ActionRiskLevel.ReadOnly, true, true,
                     plan.Reply);
+                doneTrace.ElapsedMs = watch.ElapsedMilliseconds;
+                doneTrace.Tokens = planCtx.Tokens;
                 traces.Add(doneTrace);
                 if (onProgress != null) onProgress(doneTrace);
                 return new AgentLoopResult(true, "completed",
@@ -207,6 +253,19 @@ internal sealed class AgentLoopRunner
             bool needsConfirm = risk == ActionRiskLevel.HighRisk ||
                 (risk == ActionRiskLevel.Standard && !opts.AutoApproveStandard);
 
+            if (session != null)
+            {
+                if (risk != ActionRiskLevel.ReadOnly && (session.State.phase == "replan" || (session.State.resumed && session.State.wrote)))
+                    return new AgentLoopResult(false, "unknown", "为避免重复或扩大操作，本次只允许只读检查。", "calm", "inspect", traces.ToArray(), currentSnapshot);
+                if (plan.Tool == "wait")
+                {
+                    var duration = System.Text.RegularExpressions.Regex.Match(goal, @"等待\s*(\d+)\s*毫秒");
+                    if (duration.Success && duration.Groups[1].Value != DesktopActions.ReadInt(plan.Arguments, "ms", 1000).ToString())
+                        return new AgentLoopResult(false, "unknown", "等待时长与目标不一致。", "calm", "idle", traces.ToArray(), currentSnapshot);
+                }
+                await session.Update("approval", plan.Tool).ConfigureAwait(false);
+                cancel.ThrowIfCancellationRequested();
+            }
             bool approved = true;
             if (needsConfirm)
             {
@@ -218,20 +277,46 @@ internal sealed class AgentLoopRunner
             {
                 var deniedTrace = new AgentStepTrace(step, plan.Thought, plan.Tool, argsSummary, risk, false, false,
                     risk == ActionRiskLevel.HighRisk ? "高风险操作未获确认，已中止任务。" : "用户取消了该步操作，已中止任务。");
+                deniedTrace.ElapsedMs = watch.ElapsedMilliseconds;
+                deniedTrace.Tokens = planCtx.Tokens;
                 traces.Add(deniedTrace);
                 if (onProgress != null) onProgress(deniedTrace);
                 return new AgentLoopResult(false, "user_denied", deniedTrace.OutcomeSummary,
                     "calm", "idle", traces.ToArray(), currentSnapshot);
             }
 
+            if (session != null)
+            {
+                if (session.Pause)
+                    return new AgentLoopResult(false, "paused", "已暂停，原授权不会保留。", "calm", "idle", traces.ToArray(), currentSnapshot);
+                await session.Update("submit", plan.Tool, risk == ActionRiskLevel.ReadOnly).ConfigureAwait(false);
+                if (session.State.phase != "submitted") throw new PythonPlannerException("任务状态不允许提交。");
+                cancel.ThrowIfCancellationRequested();
+            }
             DesktopActionOutcome outcome = String.Equals(plan.Tool, "run_workflow", StringComparison.OrdinalIgnoreCase)
                 ? await actions.ExecuteRunWorkflowAsync(DesktopActions.ReadString(plan.Arguments, "name"), cancel,
                     opts.AutoApproveStandard, confirmAsync).ConfigureAwait(false)
                 : await actions.ExecuteAsync(plan.Tool, plan.Arguments, opts.IncludeScreenshot, cancel).ConfigureAwait(false);
             var stepTrace = new AgentStepTrace(step, plan.Thought, plan.Tool, argsSummary, risk, true, outcome.Success, outcome.Summary, outcome.Reason);
+            stepTrace.ElapsedMs = watch.ElapsedMilliseconds;
+            stepTrace.Tokens = planCtx.Tokens;
+            if (session != null)
+            {
+                if (plan.Tool == "focus_window" || plan.Tool == "maximize_window")
+                {
+                    expectedWindow = DesktopActions.ReadString(plan.Arguments, "query");
+                    requireMaximized = plan.Tool == "maximize_window";
+                }
+                await session.Update("receipt", reason: outcome.Reason, ms: stepTrace.ElapsedMs, tokens: planCtx.Tokens).ConfigureAwait(false);
+            }
             traces.Add(stepTrace);
             if (onProgress != null) onProgress(stepTrace);
 
+            if (!outcome.Success && session != null && session.State.phase == "replan")
+            {
+                needRefreshBeforePlan = true;
+                continue;
+            }
             if (!outcome.Success)
                 return new AgentLoopResult(false, outcome.Reason, outcome.Summary, "calm", "inspect", traces.ToArray(), currentSnapshot);
             cancel.ThrowIfCancellationRequested();
@@ -269,6 +354,7 @@ internal sealed class AgentRunLog
     {
         switch (reason)
         {
+            case "paused": return "已暂停";
             case "completed": return "成功";
             case "cancelled": return "已取消或超时";
             case "user_denied": return "已拒绝";
@@ -323,7 +409,7 @@ internal sealed class AgentRunLog
                 stoppedReason = result.StoppedReason,
                 stepCount = result.Steps.Length,
                 steps = result.Steps.Select(s => new {
-                    step = s.StepNumber,
+                    step = s.StepNumber, elapsedMs = s.ElapsedMs, tokens = s.Tokens,
                     tool = s.ToolName,
                     risk = s.Risk.ToString(),
                     approved = s.Approved,

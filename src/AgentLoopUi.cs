@@ -174,7 +174,50 @@ internal sealed partial class ShuanglingDesktop
         if (runHistory != null && runHistory.IsVisible) runHistory.Text = agentRunLog.Recent();
     }
 
-    private async void RequestAgentTask(string goal, string scheduleName = null)
+    private AgentSession runningSession;
+    private ListBox recoveryList;
+
+    private FrameworkElement BuildTaskRecovery()
+    {
+        var panel = new StackPanel();
+        var tasks = recoveryList = new ListBox { Height = 86 };
+        panel.Children.Add(Label("仅限 Python 手动任务。已提交但没收到回执的任务不会自动重放。"));
+        panel.Children.Add(tasks);
+        var buttons = new WrapPanel();
+        buttons.Children.Add(FormButton("暂停当前任务", delegate {
+            if (runningSession == null) { SocialStatus("没有运行中的 Python 任务。"); return; }
+            runningSession.Pause = true;
+            SocialStatus("将在下一次操作前暂停，已提交的动作会继续完成。");
+        }));
+        buttons.Children.Add(FormButton("刷新可恢复任务", async delegate {
+            if (socialRequest != null) { SocialStatus("请先结束当前任务。"); return; }
+            string owner = identities.Active.Id;
+            try
+            {
+                var saved = await PythonPlanner.Exchange<SavedTask[]>(new { op = "journal", @event = "list", profile = owner },
+                    null, false, CancellationToken.None, 12000);
+                if (identities.Active.Id != owner) return;
+                tasks.ItemsSource = saved;
+                SocialStatus(saved.Length == 0 ? "没有可恢复任务。" : "请选择任务，再点确认恢复。");
+            }
+            catch (PythonPlannerException ex) { SocialStatus(ex.Message); }
+        }));
+        buttons.Children.Add(FormButton("确认恢复", delegate {
+            var saved = tasks.SelectedItem as SavedTask;
+            if (saved == null || saved.profile != identities.Active.Id || pythonPlannerOption.IsChecked != true)
+            { SocialStatus("请开启 Python，并刷新选择当前人格的任务。"); return; }
+            if (MessageBox.Show(personalityWindow, "重新观察桌面并继续：" + saved.goal +
+                (saved.wrote ? "\n之前有已提交操作，恢复后只允许只读检查。" : "\n需要操作时会重新请求授权。"),
+                "确认恢复", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (saved.profile != identities.Active.Id || pythonPlannerOption == null || pythonPlannerOption.IsChecked != true) return;
+            tasks.ItemsSource = null;
+            RequestAgentTask(saved.goal, null, saved);
+        }));
+        panel.Children.Add(buttons);
+        return new Expander { Header = "Python 任务暂停与恢复", Content = panel };
+    }
+
+    private async void RequestAgentTask(string goal, string scheduleName = null, SavedTask saved = null)
     {
         string trimmed = (goal ?? "").Trim();
         if (trimmed.Length == 0)
@@ -206,6 +249,7 @@ internal sealed partial class ShuanglingDesktop
         AgentLoopResult result = null;
         bool includeShot = identities.Data.DesktopScreenshot;
         bool usePython = scheduleName == null && pythonPlannerOption != null && pythonPlannerOption.IsChecked == true;
+        var session = runningSession = usePython ? new AgentSession(profile.Id, trimmed, saved) : null;
         bool native = usePython && nativeToolsOption.IsChecked == true;
         var notes = usePython && pythonMemoryOption.IsChecked == true
             ? identities.MemoryFor(profile.Id).Notes.ToArray() : new string[0];
@@ -239,7 +283,8 @@ internal sealed partial class ShuanglingDesktop
             var options = new AgentLoopOptions
             {
                 MaxSteps = 6,
-                AutoApproveStandard = identities.Data.AutoControl,
+                Session = session,
+                AutoApproveStandard = saved == null && identities.Data.AutoControl,
                 IncludeScreenshot = includeShot
             };
 
@@ -319,11 +364,23 @@ internal sealed partial class ShuanglingDesktop
         }
         finally
         {
-            RecordRun(runName, reason, result);
-            if (socialRequest == request) socialRequest = null;
-            if (stopAgentButton != null) stopAgentButton.IsEnabled = socialRequest != null;
-            request.Dispose();
+            FinishAgentRun(session, request, runName, reason, result);
         }
+    }
+
+    private async void FinishAgentRun(AgentSession session, CancellationTokenSource request, string runName,
+        string reason, AgentLoopResult result)
+    {
+        runningSession = null;
+        if (session != null && session.State.revision > 0 && !Dispatcher.HasShutdownStarted)
+        {
+            try { await session.Update("close", reason: reason); }
+            catch (PythonPlannerException) { SocialStatus("任务记录未能关闭，请检查本地存储。"); }
+        }
+        RecordRun(runName, reason, result);
+        if (socialRequest == request) socialRequest = null;
+        if (stopAgentButton != null) stopAgentButton.IsEnabled = socialRequest != null;
+        request.Dispose();
     }
 
     private async void AutonomousWatchTick(long clockNow)

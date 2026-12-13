@@ -88,6 +88,7 @@ internal partial class DesktopActions
         new DesktopActionSpec("stop_process", "温和关闭或结束指定 PID 的外部进程（高风险，系统关键进程受保护且始终需确认）。", "{\"pid\": 1234, \"force\": false}", ActionRiskLevel.HighRisk),
         new DesktopActionSpec("list_scheduled_tasks", "查看当前已配置的每日定时自主任务列表。", "{}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("schedule_task", "创建一条每日定时自主任务（mode: notify/observe/agent，time: HH:mm）。", "{\"name\": \"晚间整理\", \"time\": \"21:00\", \"mode\": \"notify\", \"goal\": \"提醒整理桌面\"}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("mcp_local_time", "通过本地只读 MCP 查询当前时间、星期和时区。", "{}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("wait", "等待指定毫秒数（最多 5000ms），用于等待界面加载。", "{\"ms\": 1000}", ActionRiskLevel.ReadOnly)
     };
 
@@ -172,6 +173,13 @@ internal partial class DesktopActions
                 var snap = await perception.CaptureAsync(wantShot, true, 1280, cancel).ConfigureAwait(false);
                 return new DesktopActionOutcome(true, "已重新采集桌面：" + (snap.Foreground != null ? snap.Foreground.ProcessName + " — " + snap.Foreground.Title : "无外部前台窗口"), snap);
             }
+            case "mcp_local_time":
+                try
+                {
+                    string time = await PythonPlanner.Exchange<string>(new { op = "clock" }, null, false, cancel, 15000).ConfigureAwait(false);
+                    return new DesktopActionOutcome(true, time);
+                }
+                catch (PythonPlannerException) { return new DesktopActionOutcome(false, "本地时钟暂不可用。", reason: "transient"); }
             case "wait":
             {
                 int ms = Math.Max(100, Math.Min(5000, ReadInt(safeArgs, "ms", 1000)));

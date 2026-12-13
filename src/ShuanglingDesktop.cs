@@ -218,6 +218,7 @@ internal sealed partial class ShuanglingDesktop : Window
         timer.Tick += delegate { Animate(); };
         ConnectRecycleDrop(overlay);
         Closed += delegate {
+            PythonPlanner.Shutdown();
             UnregisterEmergencyStopHotkey();
             InvalidateReminder();
             timer.Stop();

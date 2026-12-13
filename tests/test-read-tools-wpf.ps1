@@ -582,6 +582,11 @@ public sealed class FocusProposalProbe : HttpMessageHandler
                 $script:probe.ImmediateResponse = @{ choices = @(@{ message = @{ content = $reply } }) } | ConvertTo-Json -Depth 5 -Compress
                 $identity = Read-PetField 'identities'
                 $identity.MemoryFor($identity.Active.Id).AddNote('SENTINEL_NOTE')
+                $memoryPanel = ($script:chat.Children | Where-Object { $_.Header -eq '本地记忆与专注偏好' }).Content
+                $consent = $memoryPanel.Children | Where-Object { $_.Content -like '允许普通聊天发送*' }
+                Assert-Case ($consent.IsChecked -eq $false) 'Chat note consent must default off.'
+                $consent.IsChecked = $true
+                Click-Button $consent
                 Send-Question 'SENTINEL_CHAT'
                 Assert-Case ($script:probe.LastBody.Contains('SENTINEL_CHAT') -and $script:probe.LastBody.Contains('SENTINEL_NOTE') -and
                     !$script:probe.LastBody.Contains($title) -and !$script:probe.LastBody.Contains('修改后标题')) 'Chat must use active memory and exclude displayed tool results.'

@@ -50,5 +50,15 @@ $refs = @(
 if ($LASTEXITCODE -ne 0) { throw 'AgentLoop test compilation failed.' }
 if ($Evaluate) {
     if ($Live) { & $output --live-eval } else { & $output --mock-eval }
-} elseif ($PythonPlanner) { & $output --python } else { & $output }
+} elseif ($PythonPlanner) {
+    $fixture = Join-Path $root ('runtime-test-' + [Guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($fixture)
+    try {
+        Copy-Item -LiteralPath $output -Destination $fixture
+        & (Join-Path $fixture 'AgentLoopTests.exe') --python
+    } finally {
+        Get-ChildItem -LiteralPath $fixture -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
+        Remove-Item -LiteralPath $fixture
+    }
+} else { & $output }
 if ($LASTEXITCODE -ne 0) { throw 'AgentLoop tests failed.' }

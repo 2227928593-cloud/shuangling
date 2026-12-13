@@ -252,6 +252,9 @@ internal static class PersonalityTests
         Check(handler.Body == originalBody, "local preference does not change proactive HTTP payload");
         memory.AskToRecordNextStep = false;
         await model.ReplyAsync(store, null, false, CancellationToken.None);
+        Check(!handler.Body.Contains("SENTINEL_NOTE"), "no notes without chat consent");
+        store.AllowChatNotes = true;
+        await model.ReplyAsync(store, null, false, CancellationToken.None);
         Check(handler.Body.Contains("pinned context") && handler.Body.Contains("be gentle") && handler.Body.Contains("hello"), "chat source allowlist");
         Check(handler.Body.Contains("SENTINEL_NOTE") && handler.Body.Contains("SENTINEL_HISTORY") && !handler.Body.Contains("SENTINEL_OTHER") && !handler.Body.Contains("SENTINEL_TOPIC"), "chat source isolation");
         var chat = new JavaScriptSerializer().Deserialize<ToolModelRequest>(handler.Body);

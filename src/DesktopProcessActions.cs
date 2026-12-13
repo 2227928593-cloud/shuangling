@@ -95,7 +95,7 @@ internal partial class DesktopActions
 
         Process[] all;
         try { all = Process.GetProcesses(); }
-        catch (Exception error) { return new DesktopActionOutcome(false, "无法枚举进程：" + error.Message); }
+        catch (Exception error) { return new DesktopActionOutcome(false, "无法枚举进程：" + error.Message, reason: "transient"); }
 
         foreach (var p in all)
         {

@@ -156,7 +156,7 @@ internal static partial class OutboundPolicy
                 settings.Memory.Any(pair => pair.Key != profile.Id && Object.ReferenceEquals(pair.Value, memory)))
                 throw Reject(OutboundUse.Chat);
             messages.Add(new Message("system", ReplyProtocol + Character(profile)));
-            messages.Add(new Message("system", "用户显式记忆资料：" + String.Join(" | ", memory.Notes.Skip(Math.Max(0, memory.Notes.Count - 6)))));
+            if (store.AllowChatNotes) messages.Add(new Message("system", "用户显式记忆资料：" + String.Join(" | ", memory.Notes.Skip(Math.Max(0, memory.Notes.Count - 6)))));
             foreach (var turn in memory.Turns.Skip(Math.Max(0, memory.Turns.Count - 8)))
             {
                 if (turn == null || (turn.Role != "user" && turn.Role != "assistant")) throw OutboundPolicy.Reject(OutboundUse.Chat);
@@ -318,7 +318,7 @@ internal static partial class OutboundPolicy
     }
 
     private static async Task<string> CompleteRawAsync(HttpClient client, PersonalityData settings, OutboundUse use, long version, object[] messages, CancellationToken cancellation,
-        Func<bool> permission, object[] tools = null)
+        Func<bool> permission, object[] tools = null, Action<int> usage = null)
     {
         string active = settings.Active, endpoint = settings.Endpoint, configuredModel = settings.Model;
         Uri target;
@@ -338,6 +338,12 @@ internal static partial class OutboundPolicy
         var raw = await OutboundPolicy.Send(client, use, version, target, payload,
             String.IsNullOrWhiteSpace(key) ? null : key.Trim(), () => settings.Active == active &&
             settings.Endpoint == endpoint && settings.Model == configuredModel && (permission == null || permission()) && (use != OutboundUse.Proactive || settings.Proactive), cancellation);
+        if (usage != null)
+        {
+            var envelope = json.Deserialize<UsageEnvelope>(raw);
+            if (envelope != null && envelope.usage != null && envelope.usage.total_tokens.HasValue)
+                usage(envelope.usage.total_tokens.Value);
+        }
         if (tools != null)
         {
             var native = json.Deserialize<NativeCompletion>(raw);
@@ -363,6 +369,8 @@ internal static partial class OutboundPolicy
         public Message() { }
         public Message(string role, string content) { this.role = role; this.content = content; }
     }
+    public sealed class UsageEnvelope { public TokenCount usage { get; set; } }
+    public sealed class TokenCount { public int? total_tokens { get; set; } }
     public sealed class NativeCompletion { public NativeChoice[] choices { get; set; } }
     public sealed class NativeChoice { public NativeMessage message { get; set; } public string finish_reason { get; set; } }
     public sealed class NativeMessage { public NativeCall[] tool_calls { get; set; } }
