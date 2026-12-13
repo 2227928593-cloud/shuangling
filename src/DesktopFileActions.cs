@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 internal partial class DesktopActions
@@ -203,10 +204,20 @@ internal partial class DesktopActions
                 Directory.CreateDirectory(parent);
 
             var utf8 = new UTF8Encoding(false);
-            if (append && File.Exists(fullPath))
-                File.AppendAllText(fullPath, Environment.NewLine + body, utf8);
-            else
-                File.WriteAllText(fullPath, body, utf8);
+            bool extending = append && File.Exists(fullPath);
+            long offset = extending ? new FileInfo(fullPath).Length : 0;
+            byte[] expected = utf8.GetBytes(extending ? Environment.NewLine + body : body);
+            using (var file = new FileStream(fullPath, extending ? FileMode.Open : FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            {
+                if (file.Length != offset) return new DesktopActionOutcome(false, "笔记已变化，未追加。");
+                file.Position = offset;
+                file.Write(expected, 0, expected.Length);
+                file.Flush();
+                file.Position = offset;
+                using (var reader = new BinaryReader(file))
+                    if (file.Length != offset + expected.Length || !reader.ReadBytes(expected.Length).SequenceEqual(expected))
+                        return new DesktopActionOutcome(false, "笔记写入后校验不一致。", reason: "unknown");
+            }
 
             return new DesktopActionOutcome(true, (append ? "已追加到笔记：" : "已保存笔记：") + Path.GetFileName(fullPath) + "（" + body.Length + " 字符）。");
         }
@@ -216,7 +227,7 @@ internal partial class DesktopActions
         }
     }
 
-    protected virtual DesktopActionOutcome ExecuteOrganizeFiles(string area, bool dryRun)
+    protected virtual DesktopActionOutcome ExecuteOrganizeFiles(string area, bool dryRun, CancellationToken cancel)
     {
         string err;
         string dir = ResolveSafePath(area, "", out err);
@@ -254,12 +265,16 @@ internal partial class DesktopActions
                 counts.TryGetValue(category, out c);
                 counts[category] = c + 1;
 
+                cancel.ThrowIfCancellationRequested();
                 if (dryRun) continue;
 
                 string targetDir = Path.Combine(dir, category);
                 if (!Directory.Exists(targetDir)) Directory.CreateDirectory(targetDir);
                 string targetPath = UniqueDestination(targetDir, item.Item1.Name);
+                cancel.ThrowIfCancellationRequested();
                 File.Move(item.Item1.FullName, targetPath);
+                if (!File.Exists(targetPath) || File.Exists(item.Item1.FullName))
+                    return new DesktopActionOutcome(false, "无法核实文件移动结果，请检查目录。", reason: "unknown");
                 moved++;
             }
 
@@ -268,6 +283,7 @@ internal partial class DesktopActions
                 ? "整理预览（未实际移动）：共 " + plan.Count + " 个文件可归类（" + breakdown + "），快捷方式已保留。"
                 : "已完成文件归类整理：共移动 " + moved + " 个文件（" + breakdown + "），快捷方式均已保留。");
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception error)
         {
             return new DesktopActionOutcome(false, "整理文件失败：" + error.Message);
@@ -322,6 +338,9 @@ internal partial class DesktopActions
                 }
                 bmp.Save(filePath, ImageFormat.Png);
             }
+            using (var saved = Image.FromFile(filePath))
+                if (saved.Width != bounds.Width || saved.Height != bounds.Height || saved.RawFormat.Guid != ImageFormat.Png.Guid)
+                    return new DesktopActionOutcome(false, "截图保存后无法核实图像。", reason: "unknown");
             return new DesktopActionOutcome(true, "已保存高清截图（" + bounds.Width + "x" + bounds.Height + "）：" + filePath);
         }
         catch (Exception error)

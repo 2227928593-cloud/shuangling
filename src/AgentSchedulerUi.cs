@@ -26,9 +26,9 @@ internal sealed partial class ShuanglingDesktop
         rowActions.Children.Add(FormButton("开关启用", delegate {
             var selected = scheduledTaskList.SelectedItem as ScheduledAgentTask;
             if (selected == null || agentScheduler == null) { SocialStatus("请先选择一条定时任务。"); return; }
-            agentScheduler.SetEnabled(selected.Id, !selected.Enabled);
+            if (!agentScheduler.SetEnabled(selected.Id, !selected.Enabled)) { SocialStatus("定时任务状态保存失败。"); return; }
             RefreshScheduledTaskList();
-            SocialStatus(selected.Enabled ? "已停用定时任务。" : "已启用定时任务。");
+            SocialStatus(selected.Enabled ? "已启用定时任务。" : "已停用定时任务。");
         }));
         rowActions.Children.Add(FormButton("立即试跑", delegate {
             var selected = scheduledTaskList.SelectedItem as ScheduledAgentTask;
@@ -38,7 +38,7 @@ internal sealed partial class ShuanglingDesktop
         rowActions.Children.Add(FormButton("删除", delegate {
             var selected = scheduledTaskList.SelectedItem as ScheduledAgentTask;
             if (selected == null || agentScheduler == null) { SocialStatus("请先选择一条定时任务。"); return; }
-            agentScheduler.Remove(selected.Id);
+            if (!agentScheduler.Remove(selected.Id)) { SocialStatus("定时任务删除失败。"); return; }
             RefreshScheduledTaskList();
             SocialStatus("已删除定时任务。");
         }));
@@ -115,19 +115,27 @@ internal sealed partial class ShuanglingDesktop
     {
         if (agentScheduler == null || clockNow < nextSchedulePollTick) return;
         nextSchedulePollTick = clockNow + 15000;
-        if (identities == null || identities.Data.Quiet || CompanionQuiet || lifeSleeping) return;
+        if (identities == null || identities.Data.Quiet || CompanionQuiet || lifeSleeping)
+        {
+            agentScheduler.ClearWaiting();
+            return;
+        }
 
-        var due = agentScheduler.PollDueTasks(DateTime.Now);
-        if (due.Length == 0) return;
+        ScheduledAgentTask due;
+        try { due = agentScheduler.TakeDue(DateTime.Now, socialRequest != null); }
+        catch (InvalidOperationException error) { SocialStatus(error.Message); return; }
+        if (due == null) return;
         RefreshScheduledTaskList();
-        ExecuteScheduledTask(due[0]);
+        ExecuteScheduledTask(due);
     }
 
     private void ExecuteScheduledTask(ScheduledAgentTask task)
     {
         if (task == null) return;
-        if (task.Mode == "notify" || socialRequest != null)
+        if (socialRequest != null) { SocialStatus("当前任务尚未结束，请稍后试跑。"); return; }
+        if (task.Mode == "notify")
         {
+            RecordRun("提醒 · " + task.Name, "notified");
             string msg = String.IsNullOrEmpty(task.Goal) ? ("到点啦：" + task.Name) : task.Goal;
             SocialRender(new PersonaReply { Text = msg, Emotion = "happy", Action = "wave", Initiate = true }, true);
             return;
@@ -136,13 +144,14 @@ internal sealed partial class ShuanglingDesktop
         {
             OpenPersonality();
             if (personalityTabs != null) personalityTabs.SelectedIndex = 1;
-            RequestDesktopPerception(task.Goal);
+            RequestDesktopPerception(task.Goal, task.Name);
             return;
         }
         if (task.Mode == "agent")
         {
             if (!PersonaModel.Configured(identities.Data))
             {
+                RecordRun("定时执行 · " + task.Name + "（未配置模型）", "notified");
                 SocialRender(new PersonaReply
                 {
                     Text = "定时任务「" + task.Name + "」到点啦，但还没配置模型 API，先提醒你一下：" + task.Goal,
@@ -154,7 +163,7 @@ internal sealed partial class ShuanglingDesktop
             }
             OpenPersonality();
             if (personalityTabs != null) personalityTabs.SelectedIndex = 1;
-            RequestAgentTask(task.Goal);
+            RequestAgentTask(task.Goal, task.Name);
         }
     }
 }

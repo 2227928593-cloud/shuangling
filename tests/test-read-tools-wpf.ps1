@@ -83,8 +83,10 @@ function Open-Chat {
     $script:chat = $tabs.Items[1].Content.Children[1].Content
 }
 function Send-Question($text) {
-    $script:chat.Children[1].Text = $text
-    $script:chat.Children[2].Children[0].RaiseEvent(
+    $entry = $script:chat.Children | Where-Object { [Windows.Automation.AutomationProperties]::GetName($_) -eq '输入消息或指令' }
+    $entry.Text = $text
+    $send = $script:chat.Children.Children | Where-Object { $_.Content -eq '发送' }
+    $send.RaiseEvent(
         [Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
 }
 function Click-Button($button) {
@@ -141,6 +143,20 @@ function Hold-DisplayUntilRead($expectedCount) {
 $pet.Show()
 (Read-PetField 'timer').Stop()
 Open-Chat
+Assert-Case (!(Read-PetField 'desktopScreenshotOption').IsChecked) 'Fresh profile must disable screenshot upload.'
+$scheduler = Read-PetField 'agentScheduler'
+$now = [DateTime]::Now
+foreach ($name in 'fixture-A','fixture-B') {
+    [void]$scheduler.Add($name, $now.Hour, $now.Minute, 'notify', 'fixture')
+}
+$poll = $type.GetMethod('PollScheduledTasksTick', $flags)
+$poll.Invoke($pet, @([long]15000))
+$poll.Invoke($pet, @([long]30000))
+$historyPanel = $script:chat.Children | Where-Object { $_.Header -like '*20*' }
+$historyPanel.IsExpanded = $true
+$historyText = (Read-PetField 'runHistory').Text
+Assert-Case ($historyText.Contains('fixture-A') -and $historyText.Contains('fixture-B')) 'Both scheduled notifications must appear in WPF history.'
+$historyPanel.IsExpanded = $false
 $tools = Read-PetField 'agentTools'
 $store = Read-PetField 'todos'
 $storeGate = $store.GetType().GetField('gate', $flags).GetValue($store)
@@ -596,7 +612,7 @@ public sealed class FocusProposalProbe : HttpMessageHandler
             }
         }
     } catch {
-        [Console]::Error.WriteLine($_.ToString())
+        [Console]::Error.WriteLine($_.Exception.Message + $_.ScriptStackTrace)
         $script:exitCode = 1
         $timer.Stop()
         $app.Shutdown()

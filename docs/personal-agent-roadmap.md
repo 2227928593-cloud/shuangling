@@ -1,6 +1,6 @@
 # 霜铃 Shuangling：项目说明与路线图
 
-> 状态快照：2026-12-11。`feat/personal-agent-mvp` 是 Windows 源码试用分支，不替代 `main` 或现有的便携版下载。
+> 本文为 2026-12-11 的历史快照。当前版本另有桌面读屏、键鼠操作、工作流和定时执行，使用前请查看[当前安全契约补充](agent-safety-contract.md)。`feat/personal-agent-mvp` 是 Windows 源码试用分支，不替代 `main` 或现有的便携版下载。
 
 ## 1. 项目目标
 

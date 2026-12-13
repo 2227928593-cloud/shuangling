@@ -53,6 +53,7 @@ internal sealed partial class ShuanglingDesktop
             autonomousBannerText = null;
             scheduledTaskList = null;
             workflowList = null;
+            runHistory = null;
         };
         personalityWindow.Show();
         RefreshSocialHistory();
@@ -359,20 +360,39 @@ internal sealed partial class ShuanglingDesktop
             send.Foreground = new SolidColorBrush(Color.FromRgb(65, 39, 91));
         }
         panel.Children.Add(controls);
+        panel.Children.Add(Label("桌面权限 · 读屏和自主任务可向已配置的模型发送窗口、控件与操作摘要。"));
         panel.Children.Add(desktopScreenshotOption = Option("读取桌面/执行任务时附带屏幕截图（供视觉模型分析）", identities.Data.DesktopScreenshot, delegate(bool v) {
+            if (v && MessageBox.Show(personalityWindow,
+                "手动或定时读屏、执行自主任务时，屏幕截图会随窗口和控件摘要发送到已配置的模型服务，可能包含私人信息。关闭截图后仍会发送文字摘要。允许附带截图吗？",
+                "截图出网授权", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            {
+                desktopScreenshotOption.IsChecked = false;
+                return;
+            }
             identities.Data.DesktopScreenshot = v;
-            SavePersonality();
+            OutboundPolicy.Invalidate();
+            if (!v && socialRequest != null) socialRequest.Cancel();
+            if (!SavePersonality() && v) desktopScreenshotOption.IsChecked = identities.Data.DesktopScreenshot = false;
         }));
-        panel.Children.Add(autoControlOption = Option("允许自主控电脑（常规操作免逐次确认，高风险仍弹窗，Ctrl+Shift+F12 急停）", identities.Data.AutoControl, delegate(bool v) {
+        panel.Children.Add(autoControlOption = Option("允许自主控电脑（常规操作免逐次确认，高风险仍弹窗，" + StopHint + "）", identities.Data.AutoControl, delegate(bool v) {
             identities.Data.AutoControl = v;
-            SavePersonality();
-            SocialStatus(v ? "已开启自主控电脑模式（高风险操作仍需确认，按 Ctrl+Shift+F12 可随时急停）。" : "已切回逐次确认模式。");
+            if (!v && socialRequest != null) socialRequest.Cancel();
+            if (!SavePersonality())
+            {
+                if (v) autoControlOption.IsChecked = identities.Data.AutoControl = false;
+                return;
+            }
+            SocialStatus(v ? "已开启自主控电脑模式（高风险操作仍需确认，" + StopHint + "）。" : "已切回逐次确认模式。");
         }));
         panel.Children.Add(autonomousWatchOption = Option("开启桌面自主巡检（发现报错窗口或久坐时主动提醒）", identities.Data.AutonomousWatch, delegate(bool v) {
             identities.Data.AutonomousWatch = v;
             autonomousWatcher.Reset();
             nextAutonomousWatchTick = 0;
-            SavePersonality();
+            if (!SavePersonality())
+            {
+                if (v) autonomousWatchOption.IsChecked = identities.Data.AutonomousWatch = false;
+                return;
+            }
             SocialStatus(v ? "已开启桌面自主巡检（每 30 秒轻量检查窗口状态）。" : "已关闭桌面自主巡检。");
         }));
         panel.Children.Add(taskQueryResult = Label(""));
@@ -398,6 +418,7 @@ internal sealed partial class ShuanglingDesktop
         panel.Children.Add(memoryExpander);
         panel.Children.Add(BuildWorkflowExpander());
         panel.Children.Add(BuildSchedulerExpander());
+        panel.Children.Add(BuildRunHistory());
         editor.Children.Add(Scroll(panel));
         return editor;
     }

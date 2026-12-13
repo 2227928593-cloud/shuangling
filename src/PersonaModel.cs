@@ -231,7 +231,8 @@ internal static partial class OutboundPolicy
         string textBlock = "用户问题：" + userPrompt + "\n\n【当前桌面观察】\n" + PersonalityStore.Limit(desktopContext, 3500);
 
         object userContent;
-        if (!String.IsNullOrEmpty(screenshotJpegBase64))
+        bool sendImage = settings.DesktopScreenshot && !String.IsNullOrEmpty(screenshotJpegBase64);
+        if (sendImage)
         {
             userContent = new object[] {
                 new { type = "text", text = textBlock },
@@ -248,7 +249,7 @@ internal static partial class OutboundPolicy
             new { role = "user", content = userContent }
         };
 
-        string raw = await CompleteRawAsync(client, settings, OutboundUse.DesktopVision, version, wireMessages, cancel, null);
+        string raw = await CompleteRawAsync(client, settings, OutboundUse.DesktopVision, version, wireMessages, cancel, () => !sendImage || settings.DesktopScreenshot);
         var reply = PersonaModel.Parse<PersonaReply>(raw);
         if (reply == null) throw new InvalidOperationException("empty_reply");
         reply.Normalize();
@@ -284,7 +285,8 @@ internal static partial class OutboundPolicy
         sb.AppendLine(PersonalityStore.Limit(desktopContext ?? "", 3200));
 
         object userContent;
-        if (!String.IsNullOrEmpty(screenshotJpegBase64))
+        bool sendImage = settings.DesktopScreenshot && !String.IsNullOrEmpty(screenshotJpegBase64);
+        if (sendImage)
         {
             userContent = new object[] {
                 new { type = "text", text = sb.ToString() },
@@ -302,7 +304,7 @@ internal static partial class OutboundPolicy
             new { role = "user", content = userContent }
         };
 
-        string raw = await CompleteRawAsync(client, settings, OutboundUse.AgentLoop, version, wireMessages, cancel, null);
+        string raw = await CompleteRawAsync(client, settings, OutboundUse.AgentLoop, version, wireMessages, cancel, () => !sendImage || settings.DesktopScreenshot);
         var plan = PersonaModel.Parse<AgentStepPlan>(raw);
         if (plan == null) throw new InvalidOperationException("empty_plan");
         plan.Normalize();

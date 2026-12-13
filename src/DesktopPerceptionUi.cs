@@ -29,12 +29,14 @@ internal sealed partial class ShuanglingDesktop
         return true;
     }
 
-    private async void RequestDesktopPerception(string question = null)
+    private async void RequestDesktopPerception(string question = null, string scheduleName = null)
     {
         if (socialRequest != null) { SocialStatus("她还在处理上一条消息。"); return; }
-        bool includeScreenshot = identities != null ? identities.Data.DesktopScreenshot : (desktopScreenshotOption == null || desktopScreenshotOption.IsChecked == true);
+        string reason = "failed";
+        bool includeScreenshot = identities.Data.DesktopScreenshot;
         var request = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         socialRequest = request;
+        if (stopAgentButton != null) stopAgentButton.IsEnabled = true;
         var window = personalityWindow;
         int revision = personalityVersion;
         var profile = identities.Active;
@@ -46,6 +48,7 @@ internal sealed partial class ShuanglingDesktop
         try
         {
             DesktopSnapshot snapshot = await desktopPerception.CaptureAsync(includeScreenshot, true, 1280, request.Token);
+            request.Token.ThrowIfCancellationRequested();
             if (revision != personalityVersion || window != personalityWindow) return;
 
             lastDesktopSnapshot = snapshot;
@@ -57,6 +60,7 @@ internal sealed partial class ShuanglingDesktop
                     ? "看到啦，你现在开着 " + snapshot.Foreground.ProcessName + "，桌面上共有 " + snapshot.VisibleWindows.Length + " 个可见窗口。"
                     : "刚扫了一眼桌面，暂时没有检测到外部可见窗口。";
                 SocialRender(new PersonaReply { Text = brief, Emotion = "calm", Action = "inspect", Initiate = true }, false);
+                reason = "completed";
                 SocialStatus("已完成本地桌面读取。配置支持视觉的模型后，可结合截图直接分析画面。");
                 return;
             }
@@ -68,6 +72,7 @@ internal sealed partial class ShuanglingDesktop
             RefreshSocialHistory();
 
             PersonaReply reply = await personaModel.AnalyzeDesktopAsync(identities, snapshot.ToModelContextText(), snapshot.ScreenshotJpegBase64, question, request.Token);
+            request.Token.ThrowIfCancellationRequested();
             if (revision != personalityVersion || window != personalityWindow) return;
 
             if (String.IsNullOrWhiteSpace(reply.Text))
@@ -80,10 +85,12 @@ internal sealed partial class ShuanglingDesktop
             SavePersonality();
             RefreshSocialHistory();
             SocialRender(reply, false);
+            reason = "completed";
             SocialStatus("桌面分析完成。");
         }
         catch (OperationCanceledException)
         {
+            reason = "cancelled";
             if (revision == personalityVersion && window == personalityWindow)
                 SocialStatus("桌面读取已取消或超时。");
         }
@@ -100,7 +107,9 @@ internal sealed partial class ShuanglingDesktop
         }
         finally
         {
+            RecordRun(scheduleName == null ? "读取桌面" : "定时读屏 · " + scheduleName, reason);
             if (socialRequest == request) socialRequest = null;
+            if (stopAgentButton != null) stopAgentButton.IsEnabled = false;
             request.Dispose();
         }
     }

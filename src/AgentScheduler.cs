@@ -67,6 +67,8 @@ internal sealed class AgentTaskScheduler
     private readonly string path;
     private readonly object gate = new object();
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
+    private readonly HashSet<string> waiting = new HashSet<string>();
+    private DateTime lastPoll;
     private List<ScheduledAgentTask> tasks = new List<ScheduledAgentTask>();
 
     public AgentTaskScheduler(string directory)
@@ -98,7 +100,7 @@ internal sealed class AgentTaskScheduler
         }
     }
 
-    private void SaveLocked()
+    private bool SaveLocked()
     {
         try
         {
@@ -106,9 +108,10 @@ internal sealed class AgentTaskScheduler
             File.WriteAllText(stage, json.Serialize(tasks), new UTF8Encoding(false));
             if (File.Exists(path)) File.Replace(stage, path, null);
             else File.Move(stage, path);
+            return true;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     public ScheduledAgentTask[] List()
@@ -136,7 +139,11 @@ internal sealed class AgentTaskScheduler
             };
             task.Normalize();
             tasks.Add(task);
-            SaveLocked();
+            if (!SaveLocked())
+            {
+                tasks.Remove(task);
+                throw new InvalidOperationException("定时任务保存失败，请检查目录写入权限和磁盘空间。");
+            }
             return task;
         }
     }
@@ -147,8 +154,10 @@ internal sealed class AgentTaskScheduler
         {
             var item = tasks.FirstOrDefault(t => t.Id == id);
             if (item == null) return false;
+            bool previous = item.Enabled;
             item.Enabled = enabled;
-            SaveLocked();
+            if (!SaveLocked()) { item.Enabled = previous; return false; }
+            if (!enabled) waiting.Remove(id);
             return true;
         }
     }
@@ -157,19 +166,29 @@ internal sealed class AgentTaskScheduler
     {
         lock (gate)
         {
-            int removed = tasks.RemoveAll(t => t.Id == id);
-            if (removed > 0) SaveLocked();
-            return removed > 0;
+            int index = tasks.FindIndex(t => t.Id == id);
+            if (index < 0) return false;
+            var item = tasks[index];
+            tasks.RemoveAt(index);
+            if (!SaveLocked()) { tasks.Insert(index, item); return false; }
+            waiting.Remove(id);
+            return true;
         }
     }
 
-    public ScheduledAgentTask[] PollDueTasks(DateTime localNow)
+    public void ClearWaiting()
+    {
+        lock (gate) waiting.Clear();
+    }
+
+    public ScheduledAgentTask TakeDue(DateTime localNow, bool busy = false)
     {
         string today = localNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var due = new List<ScheduledAgentTask>();
         lock (gate)
         {
-            bool changed = false;
+            if (lastPoll.Date != localNow.Date || localNow < lastPoll || (localNow - lastPoll).TotalMinutes >= TriggerWindowMinutes)
+                waiting.Clear();
+            lastPoll = localNow;
             foreach (var task in tasks)
             {
                 if (!task.Enabled) continue;
@@ -178,15 +197,22 @@ internal sealed class AgentTaskScheduler
                 var scheduled = new DateTime(localNow.Year, localNow.Month, localNow.Day, task.Hour, task.Minute, 0, localNow.Kind);
                 TimeSpan diff = localNow - scheduled;
                 if (diff.TotalSeconds >= 0 && diff.TotalMinutes < TriggerWindowMinutes)
-                {
-                    task.LastRunDate = today;
-                    due.Add(task);
-                    changed = true;
-                }
+                    waiting.Add(task.Id);
             }
-            if (changed) SaveLocked();
+            if (busy) return null;
+            var next = tasks.Where(t => t.Enabled && waiting.Contains(t.Id))
+                .OrderBy(t => t.Hour * 60 + t.Minute).FirstOrDefault();
+            if (next == null) return null;
+            string previous = next.LastRunDate;
+            next.LastRunDate = today;
+            if (!SaveLocked())
+            {
+                next.LastRunDate = previous;
+                throw new InvalidOperationException("无法保存定时任务领取记录，本次未执行。");
+            }
+            waiting.Remove(next.Id);
+            return next;
         }
-        return due.ToArray();
     }
 
     public string FormatSummary()

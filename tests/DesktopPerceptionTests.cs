@@ -156,6 +156,7 @@ internal static class DesktopPerceptionTests
             {
                 var model = new PersonaModel(client);
                 string fakeB64 = Convert.ToBase64String(new byte[] { 1, 2, 3, 4 });
+                store.Data.DesktopScreenshot = true;
                 var reply = await model.AnalyzeDesktopAsync(store, "前台窗口：Code — DesktopPerception.cs", fakeB64, "我在干嘛？", CancellationToken.None);
 
                 Assert(reply.Text == "看到你在写代码啦！", "reply text mismatch");
@@ -164,7 +165,8 @@ internal static class DesktopPerceptionTests
                 Assert(handler.LastBody.Contains("data:image/jpeg;base64," + fakeB64), "payload should include base64 JPEG data URL");
 
                 // 测试不带截图时发纯文本
-                await model.AnalyzeDesktopAsync(store, "前台窗口：Code — DesktopPerception.cs", null, "看看窗口", CancellationToken.None);
+                store.Data.DesktopScreenshot = false;
+                await model.AnalyzeDesktopAsync(store, "前台窗口：Code — DesktopPerception.cs", fakeB64, "看看窗口", CancellationToken.None);
                 Assert(!handler.LastBody.Contains("\"type\":\"image_url\""), "text-only desktop call should not include image_url");
 
                 // 测试空上下文被策略拒绝

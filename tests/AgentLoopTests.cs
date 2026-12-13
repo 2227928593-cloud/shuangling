@@ -45,7 +45,9 @@ internal static class AgentLoopTests
         internal override bool IsExternal(AppWindow window) { return true; }
         internal override bool Maximized(IntPtr window) { return false; }
         internal override string Caption(AppWindow window) { return "TestApp"; }
-        internal override IntPtr Foreground() { return new IntPtr(100); }
+        public IntPtr ActiveHandle = new IntPtr(100);
+        internal override IntPtr Foreground() { return ActiveHandle; }
+        internal override bool RequestForeground(IntPtr window) { return true; }
     }
 
     private sealed class StubActions : DesktopActions
@@ -85,6 +87,7 @@ internal static class AgentLoopTests
     public static int Main()
     {
         TestRiskClassification();
+        TestInvalidPlanAndStop().GetAwaiter().GetResult();
         TestMultiStepAutonomousLoop().GetAwaiter().GetResult();
         TestHighRiskAlwaysRequiresConfirm().GetAwaiter().GetResult();
         TestStandardDeniedWhenNotAuto().GetAwaiter().GetResult();
@@ -100,6 +103,37 @@ internal static class AgentLoopTests
         TestWorkflowsAndScreenshotSave();
         Console.WriteLine("PASS: all 31 desktop actions, autonomous AgentLoop, watcher, scheduler, process/resource monitoring, browser/web workflows, personal workflow playbooks, and screenshot archive");
         return 0;
+    }
+
+    private static async Task TestInvalidPlanAndStop()
+    {
+        var actions = new StubActions();
+        var perception = new DesktopPerception(new FakeWindowSystem());
+        var runner = new AgentLoopRunner(perception, actions, (ctx, ct) => Task.FromResult(new AgentStepPlan()));
+        var result = await runner.RunAsync("test", new AgentLoopOptions { IncludeScreenshot = false }, null, null, CancellationToken.None);
+        Assert(!result.Completed && result.StoppedReason == "invalid_plan", "empty tool must not complete");
+        runner = new AgentLoopRunner(perception, actions, (ctx, ct) => Task.FromResult(new AgentStepPlan { Done = true }));
+        result = await runner.RunAsync("test", new AgentLoopOptions(), null, null, CancellationToken.None);
+        Assert(!result.Completed && result.StoppedReason == "invalid_plan", "missing completion reply must fail");
+        var ws = new FakeWindowSystem { ActiveHandle = IntPtr.Zero };
+        ws.List.Add(new AppWindow(new IntPtr(100), 123, 1, 1, 1, @"C:\app\Code.exe"));
+        runner = new AgentLoopRunner(perception, new DesktopActions(ws), (ctx, ct) =>
+            Task.FromResult(new AgentStepPlan { Tool = "focus_window", Arguments = new Dictionary<string, object> { { "query", "Code" } } }));
+        result = await runner.RunAsync("test", new AgentLoopOptions { AutoApproveStandard = true }, null, null, CancellationToken.None);
+        Assert(result.StoppedReason == "unknown" && result.Steps.Length == 1 && result.FormatTranscript().Contains("结果未知"),
+            "unverified foreground switch must stop without retry");
+        using (var stop = new CancellationTokenSource())
+        {
+            runner = new AgentLoopRunner(perception, actions, (ctx, ct) => Task.FromResult(new AgentStepPlan { Tool = "focus_window" }));
+            try
+            {
+                await runner.RunAsync("test", new AgentLoopOptions { AutoApproveStandard = false, IncludeScreenshot = false },
+                    (i, risk, tool, args) => { stop.Cancel(); return Task.FromResult(true); }, null, stop.Token);
+                Assert(false, "stop must win over approval");
+            }
+            catch (OperationCanceledException) { }
+            Assert(actions.Executed.Count == 0, "no action after stop");
+        }
     }
 
     private static void TestRiskClassification()
@@ -271,6 +305,9 @@ internal static class AgentLoopTests
             {
                 var model = new PersonaModel(client);
                 string b64 = Convert.ToBase64String(new byte[] { 10, 20, 30 });
+                await model.PlanAgentStepAsync(store, "test", "tools", "", "desktop", b64, 1, 6, CancellationToken.None);
+                Assert(!handler.LastBody.Contains("image_url"), "disabled screenshot must be stripped");
+                store.Data.DesktopScreenshot = true;
                 var plan = await model.PlanAgentStepAsync(store, "在记事本写一句话", AgentLoopRunner.BuildToolCatalogText(),
                     "", "前台窗口：Code", b64, 1, 6, CancellationToken.None);
 
@@ -317,14 +354,14 @@ internal static class AgentLoopTests
         try
         {
             var store1 = new PersonalityStore(tempDir);
-            Assert(store1.Data.DesktopScreenshot && !store1.Data.AutoControl && !store1.Data.AutonomousWatch, "default autonomous flags mismatch");
-            store1.Data.DesktopScreenshot = false;
+            Assert(!store1.Data.DesktopScreenshot && !store1.Data.AutoControl && !store1.Data.AutonomousWatch, "default autonomous flags mismatch");
+            store1.Data.DesktopScreenshot = true;
             store1.Data.AutoControl = true;
             store1.Data.AutonomousWatch = true;
             store1.Save();
 
             var store2 = new PersonalityStore(tempDir);
-            Assert(!store2.Data.DesktopScreenshot && store2.Data.AutoControl && store2.Data.AutonomousWatch, "persisted autonomous flags should reload");
+            Assert(store2.Data.DesktopScreenshot && store2.Data.AutoControl && store2.Data.AutonomousWatch, "persisted autonomous flags should reload");
         }
         finally
         {
@@ -342,6 +379,7 @@ internal static class AgentLoopTests
             var trace = new AgentStepTrace(1, "切窗", "focus_window", "{\"query\":\"Code\"}", ActionRiskLevel.Standard, true, true, "已切换");
             var result = new AgentLoopResult(true, "completed", "完成", "happy", "jump", new[] { trace }, null);
             log.Append("测试目标", result);
+            Assert(log.Recent().Contains("成功 · 测试目标"), "history must show result and goal");
 
             Assert(File.Exists(log.FilePath), "agent-runs.jsonl should be created");
             string content = File.ReadAllText(log.FilePath, Encoding.UTF8);
@@ -474,20 +512,33 @@ internal static class AgentLoopTests
             var reloaded = new AgentTaskScheduler(tempDir);
             Assert(reloaded.List().Length == 1, "scheduled task should persist across reloads");
 
-            var early = reloaded.PollDueTasks(new DateTime(2026, 12, 11, 21, 29, 0));
-            Assert(early.Length == 0, "task should not fire before scheduled time");
+            var early = reloaded.TakeDue(new DateTime(2026, 12, 11, 21, 29, 0));
+            Assert(early == null, "task should not fire before scheduled time");
 
-            var missed = reloaded.PollDueTasks(new DateTime(2026, 12, 11, 21, 36, 0));
-            Assert(missed.Length == 0, "missed task outside 5-minute window should not fire");
+            var missed = reloaded.TakeDue(new DateTime(2026, 12, 11, 21, 36, 0));
+            Assert(missed == null, "missed task outside 5-minute window should not fire");
 
-            var onTime = reloaded.PollDueTasks(new DateTime(2026, 12, 11, 21, 32, 0));
-            Assert(onTime.Length == 1 && onTime[0].Name == "晚间整理", "task within 5-minute window should fire once");
+            var onTime = reloaded.TakeDue(new DateTime(2026, 12, 11, 21, 32, 0));
+            Assert(onTime != null && onTime.Name == "晚间整理", "task within 5-minute window should fire once");
 
-            var duplicate = reloaded.PollDueTasks(new DateTime(2026, 12, 11, 21, 33, 0));
-            Assert(duplicate.Length == 0, "task must not fire twice on the same day");
+            var duplicate = reloaded.TakeDue(new DateTime(2026, 12, 11, 21, 33, 0));
+            Assert(duplicate == null, "task must not fire twice on the same day");
 
-            var nextDay = reloaded.PollDueTasks(new DateTime(2026, 12, 12, 21, 30, 30));
-            Assert(nextDay.Length == 1, "task should fire again the next day");
+            var second = reloaded.Add("第二条", 21, 30, "notify", "b");
+            var third = reloaded.Add("第三条", 21, 30, "agent", "c");
+            DateTime busy = new DateTime(2026, 12, 11, 21, 34, 0);
+            Assert(reloaded.TakeDue(busy, true) == null && second.LastRunDate == "", "busy must not claim");
+            Assert(reloaded.TakeDue(busy.AddMinutes(2)) == second && third.LastRunDate == "", "claim one at a time");
+            Assert(reloaded.TakeDue(busy.AddMinutes(3)) == third, "drain queued tasks beyond trigger window");
+            Assert(reloaded.TakeDue(busy.AddMinutes(4)) == null, "queue must drain once");
+            var nextDay = reloaded.TakeDue(new DateTime(2026, 12, 12, 21, 30, 30));
+            Assert(nextDay != null, "task should fire again the next day");
+            Directory.CreateDirectory(Path.Combine(tempDir, "agent-schedules.json.pending"));
+            Assert(!reloaded.SetEnabled(second.Id, false) && second.Enabled, "failed update must roll back");
+            Assert(!reloaded.Remove(second.Id) && reloaded.List().Length == 3, "failed delete must roll back");
+            try { reloaded.TakeDue(new DateTime(2026, 12, 12, 21, 31, 0)); Assert(false, "claim must fail"); }
+            catch (InvalidOperationException) { }
+            Assert(second.LastRunDate == "2026-12-11", "failed claim must roll back");
         }
         finally
         {
@@ -609,6 +660,23 @@ internal static class AgentLoopTests
 
             var runBuiltIn = actions.ExecuteAsync("run_workflow", new Dictionary<string, object> { { "name", "电脑体检快照" } }, false, CancellationToken.None).GetAwaiter().GetResult();
             Assert(runBuiltIn.Success && runBuiltIn.Summary.Contains("物理内存") && runBuiltIn.Summary.Contains("PID"), "built-in health workflow should run all 3 steps offline");
+
+            var stub = new StubActions();
+            stub.SetWorkflows(store);
+            var nested = store.SaveCustom("确认测试", "", new List<WorkflowStep> {
+                new WorkflowStep("focus_window"), new WorkflowStep("press_keys", new Dictionary<string, object> { { "keys", "%{F4}" } })
+            });
+            int prompts = 0;
+            var runner = new AgentLoopRunner(new DesktopPerception(new FakeWindowSystem()), stub,
+                (ctx, ct) => Task.FromResult(new AgentStepPlan { Tool = "run_workflow",
+                    Arguments = new Dictionary<string, object> { { "name", nested.Id } } }));
+            var denied = runner.RunAsync("test", new AgentLoopOptions(), (i, risk, tool, args) => {
+                prompts++;
+                return Task.FromResult(risk != ActionRiskLevel.HighRisk);
+            }, null, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(prompts == 3 && denied.StoppedReason == "user_denied" && stub.Executed.Count == 1, "nested denial must stop loop");
+            var coding = store.FindByNameOrId("builtin-code");
+            Assert(coding != null && coding.Steps.Count == 3, "coding workflow must be available");
 
             // 自定义工作流保存、持久化重载与防递归拦截
             var saved = store.SaveCustom("递归测试", "拦截测试", new List<WorkflowStep> {

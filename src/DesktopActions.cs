@@ -37,10 +37,12 @@ internal sealed class DesktopActionOutcome
 {
     public readonly bool Success;
     public readonly string Summary;
+    public readonly string Reason;
     public readonly DesktopSnapshot UpdatedSnapshot;
 
-    public DesktopActionOutcome(bool success, string summary, DesktopSnapshot updatedSnapshot = null)
+    public DesktopActionOutcome(bool success, string summary, DesktopSnapshot updatedSnapshot = null, string reason = "failed")
     {
+        Reason = success ? "completed" : reason;
         Success = success;
         Summary = summary ?? "";
         UpdatedSnapshot = updatedSnapshot;
@@ -156,6 +158,7 @@ internal partial class DesktopActions
     public virtual async Task<DesktopActionOutcome> ExecuteAsync(string toolName, IDictionary<string, object> args,
         bool allowScreenshot, CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
         var spec = FindSpec(toolName);
         if (spec == null)
             return new DesktopActionOutcome(false, "未知动作：" + (toolName ?? "(空)"));
@@ -199,7 +202,7 @@ internal partial class DesktopActions
             {
                 object urlsVal;
                 safeArgs.TryGetValue("urls", out urlsVal);
-                return await RunOnMtaAsync(() => ExecuteOpenUrl(ReadString(safeArgs, "url"), urlsVal), cancel).ConfigureAwait(false);
+                return await RunOnMtaAsync(() => ExecuteOpenUrl(ReadString(safeArgs, "url"), urlsVal, cancel), cancel).ConfigureAwait(false);
             }
             case "read_browser_url":
                 return await RunOnMtaAsync(() => ExecuteReadBrowserUrl(ReadString(safeArgs, "browser")), cancel).ConfigureAwait(false);
@@ -216,7 +219,7 @@ internal partial class DesktopActions
             case "write_text_note":
                 return await RunOnMtaAsync(() => ExecuteWriteTextNote(ReadString(safeArgs, "area"), ReadString(safeArgs, "path"), ReadString(safeArgs, "content"), ReadBool(safeArgs, "append", false)), cancel).ConfigureAwait(false);
             case "organize_files":
-                return await RunOnMtaAsync(() => ExecuteOrganizeFiles(ReadString(safeArgs, "area"), ReadBool(safeArgs, "dryRun", false)), cancel).ConfigureAwait(false);
+                return await RunOnMtaAsync(() => ExecuteOrganizeFiles(ReadString(safeArgs, "area"), ReadBool(safeArgs, "dryRun", false), cancel), cancel).ConfigureAwait(false);
             case "save_screenshot":
                 return await RunOnMtaAsync(() => ExecuteSaveScreenshot(ReadString(safeArgs, "area"), ReadString(safeArgs, "label")), cancel).ConfigureAwait(false);
             case "list_workflows":
@@ -248,14 +251,14 @@ internal partial class DesktopActions
         return new DesktopActionOutcome(true, workflows.FormatSummary());
     }
 
-    private async Task<DesktopActionOutcome> ExecuteRunWorkflowAsync(string name, CancellationToken cancel)
+    internal async Task<DesktopActionOutcome> ExecuteRunWorkflowAsync(string name, CancellationToken cancel,
+        bool autoApproveStandard = false, Func<int, ActionRiskLevel, string, string, Task<bool>> confirmAsync = null)
     {
         if (workflows == null) return new DesktopActionOutcome(false, "工作流存储未初始化。");
         var wf = workflows.FindByNameOrId(name);
         if (wf == null) return new DesktopActionOutcome(false, "未找到名为「" + name + "」的工作流。");
-        // 当从 AgentLoop 内部调用时，仅自动放行工作流中的 ReadOnly 步骤；含写入/高风险步骤需显式确认
-        var run = await AgentWorkflowStore.RunAsync(wf, this, false, null, null, cancel).ConfigureAwait(false);
-        return new DesktopActionOutcome(run.Completed, run.Summary);
+        var run = await AgentWorkflowStore.RunAsync(wf, this, autoApproveStandard, confirmAsync, null, cancel).ConfigureAwait(false);
+        return new DesktopActionOutcome(run.Completed, run.Summary, reason: run.Reason);
     }
 
     private DesktopActionOutcome ExecuteListScheduledTasks()
@@ -295,11 +298,11 @@ internal partial class DesktopActions
             return new DesktopActionOutcome(false, "Windows 拒绝将目标窗口前置。");
 
         Thread.Sleep(120);
-        bool isFg = windows.Foreground() == matched.Handle;
+        bool isFg = windows.Foreground() == matched.Handle && matched.Matches(windows.Read(matched.Handle));
         string caption = DesktopPerception.CleanText(windows.Caption(matched), 80);
         return new DesktopActionOutcome(isFg, isFg
             ? "已切换到窗口：" + caption
-            : "已请求切换到窗口「" + caption + "」，但未能确认处于最前台。");
+            : "已请求切换到窗口「" + caption + "」，但未能确认处于最前台。", reason: "unknown");
     }
 
     private DesktopActionOutcome ExecuteMaximizeWindow(string query)
@@ -311,7 +314,7 @@ internal partial class DesktopActions
         var max = new AppWindowMaximize(windows, automation);
         var result = max.Execute(matched, windows.CurrentDesktop(), _ => new ToolResult(ToolStatus.Success, "ok"));
         bool ok = result.Status == ToolStatus.Success || result.Status == ToolStatus.NoChange;
-        return new DesktopActionOutcome(ok, result.Text);
+        return new DesktopActionOutcome(ok, result.Text, reason: result.Status == ToolStatus.ResultUnknown ? "unknown" : "failed");
     }
 
     private DesktopActionOutcome ExecuteUiClick(string name, string controlType)
@@ -439,8 +442,27 @@ internal partial class DesktopActions
         try
         {
             var psi = new ProcessStartInfo(clean) { UseShellExecute = true };
-            Process.Start(psi);
-            return new DesktopActionOutcome(true, "已请求打开：" + clean);
+            using (var process = Process.Start(psi))
+            {
+                if (process != null)
+                {
+                    try
+                    {
+                        for (int i = 0; i < 10 && !process.HasExited; i++)
+                        {
+                            process.Refresh();
+                            var handle = process.MainWindowHandle;
+                            var window = handle == IntPtr.Zero ? null : windows.Read(handle);
+                            if (window != null && window.ProcessId == process.Id && windows.IsExternal(window))
+                                return new DesktopActionOutcome(true, "已核实新应用窗口：" + clean);
+                            Thread.Sleep(100);
+                        }
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                }
+            }
+            return new DesktopActionOutcome(false, "已请求打开，无法核实目标窗口，请手动检查：" + clean, reason: "unknown");
         }
         catch (Exception error)
         {

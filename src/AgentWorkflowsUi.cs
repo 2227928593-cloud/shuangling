@@ -21,6 +21,7 @@ internal sealed partial class ShuanglingDesktop
         var panel = new StackPanel { Margin = new Thickness(8, 5, 8, 8) };
         panel.Children.Add(Label("无需配置大模型 API，一键连跑多步本地桌面操作（遵循相同权限分级与急停保护）。"));
 
+        panel.Children.Add(FormButton("学习 · 查看今日首项并专注 25 分钟", StartStudyWorkflow));
         workflowList = new ListBox { Height = 96, Margin = new Thickness(0, 4, 0, 6) };
         var detailLabel = Label("选择一条工作流查看说明。");
         workflowList.SelectionChanged += delegate {
@@ -41,7 +42,7 @@ internal sealed partial class ShuanglingDesktop
             var wf = workflowList.SelectedItem as AgentWorkflow;
             if (wf == null || agentWorkflows == null) { SocialStatus("请先选择一条工作流。"); return; }
             if (wf.BuiltIn) { SocialStatus("内置工作流不可删除。"); return; }
-            agentWorkflows.RemoveCustom(wf.Id);
+            if (!agentWorkflows.RemoveCustom(wf.Id)) { SocialStatus("工作流删除失败，请检查目录写入权限。"); return; }
             RefreshWorkflowList();
             SocialStatus("已删除自定义工作流。");
         }));
@@ -105,13 +106,40 @@ internal sealed partial class ShuanglingDesktop
             workflowList.SelectedIndex = 0;
     }
 
+    private void StartStudyWorkflow()
+    {
+        if (socialRequest != null || FocusSnapshot().State != FocusState.Idle)
+        {
+            SocialStatus("请先结束当前任务或专注计时。");
+            return;
+        }
+        var item = companion.Day == DateTime.Today.ToString("yyyy-MM-dd") && companion.Tasks != null
+            ? companion.Tasks.FirstOrDefault(t => t != null && !t.Done) : null;
+        string title = item == null ? "今日没有待完成的学习任务，可自由专注。" : "今日第一项 · " + item.Text;
+        if (MessageBox.Show(personalityWindow, title + "\n开始 25 分钟专注？", "学习工作流",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            RecordRun("学习 · 启动专注", "user_denied");
+            return;
+        }
+        if (socialRequest != null || FocusSnapshot().State != FocusState.Idle)
+        {
+            SocialStatus("任务状态已变化，未启动专注。");
+            return;
+        }
+        StartFocus(25);
+        ShowTaskResult(title + "\n已启动 25 分钟专注。");
+        RecordRun("学习 · 启动专注", "completed");
+    }
+
     private async void RunWorkflowFromUi(AgentWorkflow workflow)
     {
         if (socialRequest != null)
         {
-            SocialStatus("当前已有任务在运行，可点「停止执行」或按 Ctrl+Shift+F12 急停。");
+            SocialStatus("当前已有任务在运行，" + StopHint + "。");
             return;
         }
+        string reason = "failed";
         var request = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         socialRequest = request;
         if (stopAgentButton != null) stopAgentButton.IsEnabled = true;
@@ -129,6 +157,7 @@ internal sealed partial class ShuanglingDesktop
                 desktopActions,
                 identities != null && identities.Data.AutoControl,
                 (step, risk, tool, argsText) => Dispatcher.InvokeAsync(() => {
+                    if (request.IsCancellationRequested) return false;
                     string levelLabel = risk == ActionRiskLevel.HighRisk ? "高风险操作（必须确认）" : "常规桌面操作";
                     string prompt = "工作流「" + workflow.Name + "」第 " + step + " 步 · " + levelLabel + "\n\n" +
                         "动作：" + tool + "\n参数：" + argsText + "\n\n是否允许执行？";
@@ -139,10 +168,13 @@ internal sealed partial class ShuanglingDesktop
                 }).Task,
                 stepLine => Dispatcher.InvokeAsync(() => {
                     if (revision != personalityVersion || window != personalityWindow) return;
+                    if (socialRequest != request) return;
                     lines.Add(stepLine);
+                    SocialStatus("工作流 · 第 " + (lines.Count - 1) + " / " + workflow.Steps.Count + " 步");
                     ShowTaskResult(String.Join("\n\n", lines));
                 }),
                 request.Token);
+            reason = result.Reason;
 
             if (revision != personalityVersion || window != personalityWindow) return;
             ShowTaskResult("工作流「" + workflow.Name + "」" + (result.Completed ? "已完成" : "已结束") + "：\n\n" + result.Summary);
@@ -153,10 +185,11 @@ internal sealed partial class ShuanglingDesktop
                 Action = result.Completed ? "jump" : "inspect",
                 Initiate = true
             }, false);
-            SocialStatus(result.Completed ? "工作流执行完成。" : "工作流未全部完成。");
+            SocialStatus("工作流 · " + AgentRunLog.Status(reason));
         }
         catch (OperationCanceledException)
         {
+            reason = "cancelled";
             if (revision == personalityVersion && window == personalityWindow)
                 SocialStatus("工作流已取消或超时。");
         }
@@ -167,6 +200,7 @@ internal sealed partial class ShuanglingDesktop
         }
         finally
         {
+            RecordRun("工作流 · " + workflow.Name, reason);
             if (socialRequest == request) socialRequest = null;
             if (stopAgentButton != null) stopAgentButton.IsEnabled = false;
             request.Dispose();

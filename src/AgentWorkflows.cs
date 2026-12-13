@@ -65,10 +65,12 @@ internal sealed class WorkflowRunResult
 {
     public readonly bool Completed;
     public readonly string Summary;
+    public readonly string Reason;
     public readonly string[] StepLines;
 
-    public WorkflowRunResult(bool completed, string summary, string[] stepLines)
+    public WorkflowRunResult(bool completed, string summary, string[] stepLines, string reason = "failed")
     {
+        Reason = completed ? "completed" : reason;
         Completed = completed;
         Summary = summary ?? "";
         StepLines = stepLines ?? new string[0];
@@ -112,7 +114,7 @@ internal sealed class AgentWorkflowStore
         }
     }
 
-    private void SaveLocked()
+    private bool SaveLocked()
     {
         try
         {
@@ -120,14 +122,27 @@ internal sealed class AgentWorkflowStore
             File.WriteAllText(stage, json.Serialize(custom), new UTF8Encoding(false));
             if (File.Exists(path)) File.Replace(stage, path, null);
             else File.Move(stage, path);
+            return true;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     public static AgentWorkflow[] BuiltIns()
     {
         return new[] {
+            new AgentWorkflow
+            {
+                Id = "builtin-code",
+                Name = "编程准备 · VS Code",
+                Description = "检查内存与磁盘，列出 Code 进程，切换到已打开的 Visual Studio Code 窗口。",
+                BuiltIn = true,
+                Steps = new List<WorkflowStep> {
+                    new WorkflowStep("system_resources"),
+                    new WorkflowStep("list_processes", new Dictionary<string, object> { { "query", "Code" }, { "limit", 5 } }),
+                    new WorkflowStep("focus_window", new Dictionary<string, object> { { "query", "Visual Studio Code" } })
+                }
+            },
             new AgentWorkflow
             {
                 Id = "builtin-health",
@@ -201,7 +216,11 @@ internal sealed class AgentWorkflowStore
             wf.Normalize();
             if (wf.Steps.Count == 0) throw new ArgumentException("工作流步骤无效。");
             custom.Add(wf);
-            SaveLocked();
+            if (!SaveLocked())
+            {
+                custom.Remove(wf);
+                throw new InvalidOperationException("工作流保存失败，请检查目录写入权限和磁盘空间。");
+            }
             return wf;
         }
     }
@@ -210,9 +229,13 @@ internal sealed class AgentWorkflowStore
     {
         lock (gate)
         {
-            int removed = custom.RemoveAll(w => w.Id == id && !w.BuiltIn);
-            if (removed > 0) SaveLocked();
-            return removed > 0;
+            int index = custom.FindIndex(w => w.Id == id && !w.BuiltIn);
+            if (index < 0) return false;
+            var item = custom[index];
+            custom.RemoveAt(index);
+            if (SaveLocked()) return true;
+            custom.Insert(index, item);
+            return false;
         }
     }
 
@@ -265,21 +288,23 @@ internal sealed class AgentWorkflowStore
             if (needsConfirm)
             {
                 bool ok = confirmAsync != null && await confirmAsync(index, risk, step.Tool, argsText).ConfigureAwait(false);
+                cancel.ThrowIfCancellationRequested();
                 if (!ok)
                 {
                     string denyLine = "[步骤 " + index + "] " + step.Tool + " → 用户未确认，工作流已中止。";
                     lines.Add(denyLine);
                     if (onStepLine != null) onStepLine(denyLine);
-                    return new WorkflowRunResult(false, String.Join("\n", lines), lines.ToArray());
+                    return new WorkflowRunResult(false, String.Join("\n", lines), lines.ToArray(), "user_denied");
                 }
             }
 
+            cancel.ThrowIfCancellationRequested();
             var outcome = await actions.ExecuteAsync(step.Tool, step.Arguments, false, cancel).ConfigureAwait(false);
-            string line = "[步骤 " + index + "] " + step.Tool + " → " + (outcome.Success ? "成功" : "失败") + "\n" + outcome.Summary;
+            string line = "[步骤 " + index + "] " + step.Tool + " → " + AgentRunLog.Status(outcome.Reason) + "\n" + outcome.Summary;
             lines.Add(line);
             if (onStepLine != null) onStepLine(line);
             if (!outcome.Success)
-                return new WorkflowRunResult(false, String.Join("\n\n", lines), lines.ToArray());
+                return new WorkflowRunResult(false, String.Join("\n\n", lines), lines.ToArray(), outcome.Reason);
         }
 
         return new WorkflowRunResult(true, String.Join("\n\n", lines), lines.ToArray());

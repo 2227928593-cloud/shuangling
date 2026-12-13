@@ -621,11 +621,15 @@ internal sealed partial class ShuanglingDesktop
         tabs.SelectedIndex = 1;
         f.Pet.personalityWindow.UpdateLayout();
         var chat = (DockPanel)((TabItem)tabs.Items[1]).Content;
-        var controls = (WrapPanel)((StackPanel)chat.Children[0]).Children[2];
-        VerifyFocusPreference(f, controls, settings.Active);
         var conversation = (StackPanel)((ScrollViewer)chat.Children[1]).Content;
-        ((TextBox)conversation.Children[1]).Text = "开始专注";
-        Click((Button)((Panel)conversation.Children[2]).Children[0]);
+        var memorySection = conversation.Children.OfType<Expander>().Single(e => (string)e.Header == "本地记忆与专注偏好");
+        memorySection.IsExpanded = true;
+        var controls = ((StackPanel)memorySection.Content).Children.OfType<WrapPanel>().Single();
+        VerifyFocusPreference(f, controls, settings.Active);
+        conversation.Children.OfType<TextBox>().Single(t =>
+            System.Windows.Automation.AutomationProperties.GetName(t) == "输入消息或指令").Text = "开始专注";
+        Click(conversation.Children.OfType<WrapPanel>().SelectMany(p => p.Children.OfType<Button>())
+            .Single(b => (string)b.Content == "发送"));
         Window preview = null;
         WaitFor(() => (preview = Application.Current.Windows.OfType<Window>().FirstOrDefault(w => w.Title == "确认开始专注")) != null,
             true, "A valid synthetic model proposal did not open the WPF confirmation.");

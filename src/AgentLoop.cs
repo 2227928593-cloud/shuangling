@@ -11,7 +11,7 @@ internal sealed class AgentLoopOptions
 {
     public int MaxSteps = 6;
     public bool AutoApproveStandard = false;
-    public bool IncludeScreenshot = true;
+    public bool IncludeScreenshot = false;
 }
 
 internal sealed class AgentPlanContext
@@ -45,9 +45,10 @@ internal sealed class AgentStepTrace
     public readonly bool Approved;
     public readonly bool Success;
     public readonly string OutcomeSummary;
+    public readonly string Reason;
 
     public AgentStepTrace(int stepNumber, string thought, string toolName, string argumentsSummary,
-        ActionRiskLevel risk, bool approved, bool success, string outcomeSummary)
+        ActionRiskLevel risk, bool approved, bool success, string outcomeSummary, string reason = "failed")
     {
         StepNumber = stepNumber;
         Thought = thought ?? "";
@@ -56,6 +57,7 @@ internal sealed class AgentStepTrace
         Risk = risk;
         Approved = approved;
         Success = success;
+        Reason = !approved ? "user_denied" : success ? "completed" : reason;
         OutcomeSummary = outcomeSummary ?? "";
     }
 
@@ -74,7 +76,7 @@ internal sealed class AgentStepTrace
             sb.Append(ToolName);
             if (!String.IsNullOrEmpty(ArgumentsSummary) && ArgumentsSummary != "{}")
                 sb.Append("(").Append(ArgumentsSummary).Append(")");
-            sb.Append(" → ").Append(Approved ? (Success ? "成功" : "失败") : "已拒绝")
+            sb.Append(" → ").Append(AgentRunLog.Status(Reason))
               .Append("：").Append(OutcomeSummary);
         }
         return sb.ToString();
@@ -172,7 +174,9 @@ internal sealed class AgentLoopRunner
 
             string historyText = String.Join("\n", traces.Select(t => t.FormatLine()));
             var planCtx = new AgentPlanContext(goal, catalogText, historyText, currentSnapshot, step, maxSteps);
+            cancel.ThrowIfCancellationRequested();
             AgentStepPlan plan = await planner(planCtx, cancel).ConfigureAwait(false);
+            cancel.ThrowIfCancellationRequested();
             if (plan == null)
             {
                 return new AgentLoopResult(false, "empty_plan", "模型没有返回有效的下一步计划，已停止执行。",
@@ -180,14 +184,18 @@ internal sealed class AgentLoopRunner
             }
             plan.Normalize();
 
-            if (plan.Done || String.IsNullOrWhiteSpace(plan.Tool))
+            if (plan.Done ? plan.Tool.Length != 0 || plan.Reply.Length == 0 : plan.Tool.Length == 0)
+                return new AgentLoopResult(false, "invalid_plan", "模型未返回有效操作或完成回执，已停止。",
+                    "calm", "idle", traces.ToArray(), currentSnapshot);
+
+            if (plan.Done)
             {
                 var doneTrace = new AgentStepTrace(step, plan.Thought, "", "", ActionRiskLevel.ReadOnly, true, true,
-                    String.IsNullOrEmpty(plan.Reply) ? "任务已完成。" : plan.Reply);
+                    plan.Reply);
                 traces.Add(doneTrace);
                 if (onProgress != null) onProgress(doneTrace);
                 return new AgentLoopResult(true, "completed",
-                    String.IsNullOrEmpty(plan.Reply) ? "任务执行完成。" : plan.Reply,
+                    plan.Reply,
                     plan.Emotion, plan.Action, traces.ToArray(), currentSnapshot);
             }
 
@@ -205,6 +213,7 @@ internal sealed class AgentLoopRunner
                 approved = confirmAsync != null && await confirmAsync(step, risk, plan.Tool, argsSummary).ConfigureAwait(false);
             }
 
+            cancel.ThrowIfCancellationRequested();
             if (!approved)
             {
                 var deniedTrace = new AgentStepTrace(step, plan.Thought, plan.Tool, argsSummary, risk, false, false,
@@ -215,11 +224,17 @@ internal sealed class AgentLoopRunner
                     "calm", "idle", traces.ToArray(), currentSnapshot);
             }
 
-            DesktopActionOutcome outcome = await actions.ExecuteAsync(plan.Tool, plan.Arguments, opts.IncludeScreenshot, cancel).ConfigureAwait(false);
-            var stepTrace = new AgentStepTrace(step, plan.Thought, plan.Tool, argsSummary, risk, true, outcome.Success, outcome.Summary);
+            DesktopActionOutcome outcome = String.Equals(plan.Tool, "run_workflow", StringComparison.OrdinalIgnoreCase)
+                ? await actions.ExecuteRunWorkflowAsync(DesktopActions.ReadString(plan.Arguments, "name"), cancel,
+                    opts.AutoApproveStandard, confirmAsync).ConfigureAwait(false)
+                : await actions.ExecuteAsync(plan.Tool, plan.Arguments, opts.IncludeScreenshot, cancel).ConfigureAwait(false);
+            var stepTrace = new AgentStepTrace(step, plan.Thought, plan.Tool, argsSummary, risk, true, outcome.Success, outcome.Summary, outcome.Reason);
             traces.Add(stepTrace);
             if (onProgress != null) onProgress(stepTrace);
 
+            if (!outcome.Success)
+                return new AgentLoopResult(false, outcome.Reason, outcome.Summary, "calm", "inspect", traces.ToArray(), currentSnapshot);
+            cancel.ThrowIfCancellationRequested();
             if (outcome.UpdatedSnapshot != null)
             {
                 currentSnapshot = outcome.UpdatedSnapshot;
@@ -250,9 +265,54 @@ internal sealed class AgentRunLog
 
     public string FilePath { get { return path; } }
 
-    public void Append(string goal, AgentLoopResult result)
+    public static string Status(string reason)
     {
-        if (result == null) return;
+        switch (reason)
+        {
+            case "completed": return "成功";
+            case "cancelled": return "已取消或超时";
+            case "user_denied": return "已拒绝";
+            case "unknown": return "结果未知";
+            case "notified": return "已转为提醒";
+            default: return "失败";
+        }
+    }
+
+    public string Recent()
+    {
+        var rows = new List<string>();
+        var json = new JavaScriptSerializer();
+        try
+        {
+            lock (gate)
+            {
+                if (!File.Exists(path)) return "暂无执行记录。";
+                foreach (string line in File.ReadLines(path).Reverse().Take(20))
+                {
+                    try
+                    {
+                        var row = json.Deserialize<Dictionary<string, object>>(line);
+                        if (row == null) continue;
+                        object at, goal, reason;
+                        DateTime time;
+                        if (row.TryGetValue("atUtc", out at) && DateTime.TryParse(Convert.ToString(at), out time) &&
+                            row.TryGetValue("goal", out goal) && row.TryGetValue("stoppedReason", out reason))
+                            rows.Add(time.ToLocalTime().ToString("MM-dd HH:mm") + "  " + Status(Convert.ToString(reason)) +
+                                " · " + Convert.ToString(goal).Replace("\n", " ").Replace("\r", " "));
+                    }
+                    catch (ArgumentException) { }
+                    catch (InvalidOperationException) { }
+                }
+            }
+        }
+        catch (IOException) { return "执行记录读取失败。"; }
+        catch (UnauthorizedAccessException) { return "没有执行记录读取权限。"; }
+        return rows.Count == 0 ? "暂无有效执行记录。" : String.Join("\n", rows);
+    }
+
+    public bool Append(string goal, AgentLoopResult result)
+    {
+        if (result == null) return false;
         try
         {
             var serializer = new JavaScriptSerializer();
@@ -268,6 +328,7 @@ internal sealed class AgentRunLog
                     risk = s.Risk.ToString(),
                     approved = s.Approved,
                     success = s.Success,
+                    reason = s.Reason,
                     outcome = PersonalityStore.Limit(s.OutcomeSummary, 160)
                 }).ToArray()
             };
@@ -282,7 +343,8 @@ internal sealed class AgentRunLog
                 File.AppendAllText(path, line, new UTF8Encoding(false));
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        return true;
     }
 }

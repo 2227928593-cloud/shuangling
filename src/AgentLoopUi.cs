@@ -65,8 +65,8 @@ internal sealed partial class ShuanglingDesktop
             if (socialRequest != null)
             {
                 socialRequest.Cancel();
-                SocialStatus("已通过快捷键 Ctrl+Shift+F12 紧急停止当前任务。");
-                SpeakDialogue("已紧急停止当前任务啦！", false);
+                SocialStatus("已发出停止信号，已提交的操作可能仍会完成。");
+                SpeakDialogue("正在停止当前任务。", false);
             }
         }
         return IntPtr.Zero;
@@ -138,6 +138,11 @@ internal sealed partial class ShuanglingDesktop
             RequestDesktopPerception(goal);
     }
 
+    private string StopHint
+    {
+        get { return emergencyHotkeyRegistered ? "可点「停止执行」或按 Ctrl+Shift+F12" : "快捷键不可用，请点「停止执行」"; }
+    }
+
     private void StopAgentTask()
     {
         if (socialRequest == null)
@@ -149,7 +154,26 @@ internal sealed partial class ShuanglingDesktop
         SocialStatus("已发出紧急停止信号，正在中止当前任务…");
     }
 
-    private async void RequestAgentTask(string goal)
+    private TextBlock runHistory;
+
+    private FrameworkElement BuildRunHistory()
+    {
+        runHistory = Label("");
+        var history = new Expander { Header = "最近 20 次执行记录（仅本机）", Content = runHistory,
+            Margin = new Thickness(0, 8, 0, 0) };
+        history.Expanded += delegate { runHistory.Text = agentRunLog.Recent(); };
+        return history;
+    }
+
+    private void RecordRun(string goal, string reason, AgentLoopResult result = null)
+    {
+        if (agentRunLog == null) return;
+        if (!agentRunLog.Append(goal, result ?? new AgentLoopResult(reason == "completed", reason, "", "calm", "idle", null, null)))
+            SocialStatus("执行记录保存失败，请检查目录写入权限。");
+        if (runHistory != null && runHistory.IsVisible) runHistory.Text = agentRunLog.Recent();
+    }
+
+    private async void RequestAgentTask(string goal, string scheduleName = null)
     {
         string trimmed = (goal ?? "").Trim();
         if (trimmed.Length == 0)
@@ -159,7 +183,7 @@ internal sealed partial class ShuanglingDesktop
         }
         if (socialRequest != null)
         {
-            SocialStatus("她还在执行上一条任务，可点「停止执行」或按 Ctrl+Shift+F12 紧急停止。");
+            SocialStatus("她还在执行上一条任务，" + StopHint + "。");
             return;
         }
         if (!PersonaModel.Configured(identities.Data))
@@ -176,12 +200,15 @@ internal sealed partial class ShuanglingDesktop
         var window = personalityWindow;
         int revision = personalityVersion;
         var profile = identities.Active;
+        string runName = scheduleName == null ? trimmed : "定时执行 · " + scheduleName;
+        string reason = "failed";
+        AgentLoopResult result = null;
         bool includeShot = identities.Data.DesktopScreenshot;
         var liveLines = new List<string>();
         liveLines.Add("任务目标：" + trimmed);
-        liveLines.Add("正在观察桌面并规划第 1 步…（随时可按 Ctrl+Shift+F12 紧急停止）");
+        liveLines.Add("正在观察桌面并规划第 1 步…（" + StopHint + "）");
         ShowTaskResult(String.Join("\n", liveLines));
-        SocialStatus("自主任务运行中（随时可点「停止执行」或按 Ctrl+Shift+F12）…");
+        SocialStatus("自主任务运行中（" + StopHint + "）…");
 
         identities.MemoryFor(profile.Id).AddTurn("user", "[自主任务] " + trimmed, DateTime.UtcNow);
         SavePersonality();
@@ -208,10 +235,11 @@ internal sealed partial class ShuanglingDesktop
                 IncludeScreenshot = includeShot
             };
 
-            AgentLoopResult result = await runner.RunAsync(
+            result = await runner.RunAsync(
                 trimmed,
                 options,
                 (step, risk, tool, argsSummary) => Dispatcher.InvokeAsync(() => {
+                    if (request.IsCancellationRequested) return false;
                     string levelLabel = risk == ActionRiskLevel.HighRisk ? "高风险操作（必须确认）" : "常规桌面操作";
                     string prompt = "第 " + step + " 步 · " + levelLabel + "\n\n" +
                         "拟执行动作：" + tool + "\n" +
@@ -223,16 +251,16 @@ internal sealed partial class ShuanglingDesktop
                         risk == ActionRiskLevel.HighRisk ? MessageBoxImage.Warning : MessageBoxImage.Question) == MessageBoxResult.Yes;
                 }).Task,
                 trace => Dispatcher.InvokeAsync(() => {
-                    if (revision != personalityVersion || window != personalityWindow) return;
+                    if (socialRequest != request || revision != personalityVersion || window != personalityWindow) return;
                     if (liveLines.Count == 2 && liveLines[1].StartsWith("正在观察桌面", StringComparison.Ordinal))
                         liveLines.RemoveAt(1);
                     liveLines.Add(trace.FormatLine());
                     ShowTaskResult(String.Join("\n", liveLines));
-                    SocialStatus("已完成第 " + trace.StepNumber + " 步…");
+                    SocialStatus("自主任务 · 第 " + trace.StepNumber + " / " + options.MaxSteps + " 步");
                 }),
                 request.Token);
 
-            if (agentRunLog != null) agentRunLog.Append(trimmed, result);
+            reason = result.StoppedReason;
             if (revision != personalityVersion || window != personalityWindow) return;
             if (result.LastSnapshot != null) lastDesktopSnapshot = result.LastSnapshot;
 
@@ -250,10 +278,11 @@ internal sealed partial class ShuanglingDesktop
                     Initiate = true
                 }, false);
             }
-            SocialStatus(result.Completed ? "自主任务已完成（轨迹已记入 agent-runs.jsonl）。" : "自主任务已结束（" + result.StoppedReason + "）。");
+            SocialStatus("自主任务 · " + AgentRunLog.Status(reason));
         }
         catch (OperationCanceledException)
         {
+            reason = "cancelled";
             if (revision == personalityVersion && window == personalityWindow)
             {
                 liveLines.Add("[已停止] 用户手动中止或任务超时。");
@@ -274,8 +303,9 @@ internal sealed partial class ShuanglingDesktop
         }
         finally
         {
+            RecordRun(runName, reason, result);
             if (socialRequest == request) socialRequest = null;
-            if (stopAgentButton != null) stopAgentButton.IsEnabled = false;
+            if (stopAgentButton != null) stopAgentButton.IsEnabled = socialRequest != null;
             request.Dispose();
         }
     }

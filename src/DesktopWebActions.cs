@@ -100,7 +100,7 @@ internal partial class DesktopActions
         }
     }
 
-    protected virtual DesktopActionOutcome ExecuteOpenUrl(string rawUrl, object urlsObj)
+    protected virtual DesktopActionOutcome ExecuteOpenUrl(string rawUrl, object urlsObj, CancellationToken cancel)
     {
         var targets = new List<string>();
         if (!String.IsNullOrWhiteSpace(rawUrl))
@@ -132,6 +132,7 @@ internal partial class DesktopActions
         {
             foreach (string url in targets)
             {
+                cancel.ThrowIfCancellationRequested();
                 LaunchUrlInBrowser(url);
                 if (targets.Count > 1) Thread.Sleep(150);
             }
@@ -139,6 +140,7 @@ internal partial class DesktopActions
                 ? "已在浏览器打开网页：" + targets[0]
                 : "已在浏览器批量打开 " + targets.Count + " 个网页。");
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception error)
         {
             return new DesktopActionOutcome(false, "打开网页失败：" + error.Message);

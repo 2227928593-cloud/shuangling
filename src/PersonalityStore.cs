@@ -186,7 +186,7 @@ public sealed class PersonalityData
     {
         Active = "preset-cute"; Custom = new List<PetPersona>(); Memory = new Dictionary<string, PersonaMemory>();
         Timer = Events = Smart = true; Frequency = 45; Cooldown = 15;
-        DesktopScreenshot = true; AutoControl = false; AutonomousWatch = false;
+        DesktopScreenshot = false; AutoControl = false; AutonomousWatch = false;
     }
     public void Normalize()
     {
