@@ -47,7 +47,7 @@ public sealed class AgentStepPlan
     }
 }
 
-internal sealed class PersonaModel
+internal sealed partial class PersonaModel
 {
     private static readonly HttpClient DefaultClient = new HttpClient(OutboundPolicy.Handler())
         { Timeout = TimeSpan.FromSeconds(45), MaxResponseContentBufferSize = 1048576 };

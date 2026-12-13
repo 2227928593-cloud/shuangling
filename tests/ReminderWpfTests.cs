@@ -65,6 +65,7 @@ internal sealed partial class ShuanglingDesktop
         public WriteFault Fault;
         public int Stages, Flushes, Publishes, Checks;
         public readonly ManualResetEventSlim Entered = new ManualResetEventSlim(), Release = new ManualResetEventSlim();
+        public readonly ManualResetEventSlim HeldWritePublished = new ManualResetEventSlim();
         public bool HoldFlush;
         public TestFiles(string directory) : base(directory) { }
 
@@ -96,6 +97,7 @@ internal sealed partial class ShuanglingDesktop
             Publishes++;
             if (Fault == WriteFault.Replace && replace) throw new IOException("Fixture replace error.");
             base.Publish(replace);
+            if (HoldFlush) HeldWritePublished.Set();
             if (Fault == WriteFault.Uncertain) throw new IOException("Fixture publication result was lost.");
         }
     }
@@ -517,7 +519,8 @@ internal sealed partial class ShuanglingDesktop
                 if (suspend) f.Power(ResumeAutomatic);
             }
             finally { f.Files.Release.Set(); }
-            WaitFor(() => f.Records().Length == marks + 1, false, "Cross-boundary write did not publish a mark.");
+            AssertReminder(f.Files.HeldWritePublished.Wait(5000) && f.Records().Length == marks + 1,
+                "Cross-boundary write did not publish a mark.");
             DrainReminder();
             AssertReminder(f.Bubble() == null && ReminderWpfProbe.Presentations == notices && f.Voice.Started == voices,
                 "Slow write or suspend was followed by a stale presentation.");

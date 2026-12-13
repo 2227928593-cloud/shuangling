@@ -147,7 +147,7 @@ function Run-WpfCase {
         }
     })
     $timer.Start()
-    [void]$window.Dispatcher.BeginInvoke([Action]{ Invoke-Button $chat.Children[2].Children[3] })
+    [void]$window.Dispatcher.BeginInvoke([Action]{ Invoke-Button ($chat.Children.Children | Where-Object { $_.Content -eq '添加明日待办' }) })
     [void]$app.Run()
     exit $script:exitCode
 }

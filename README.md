@@ -1,5 +1,7 @@
 # 大肥龙 · Windows 桌宠
 
+> Python 决策实验分支。默认使用 C#。从[第一课](docs/learning/M0.md)开始，或直接看[离线演示](docs/learning/M1.md)和[桌宠联调](docs/learning/M2.md)。
+
 一只会看鼠标、趴窗沿、自由走动、陪你专注的小龙。双击便携版即可运行。
 
 本分支是 **Personal Agent 源码试用版**，不替代正式下载。功能进度、体验入口、权限边界和下一步详见 [霜铃项目说明与路线图](docs/personal-agent-roadmap.md)。

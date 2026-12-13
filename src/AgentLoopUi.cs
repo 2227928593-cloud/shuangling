@@ -20,6 +20,7 @@ internal sealed partial class ShuanglingDesktop
     private readonly AutonomousWatcher autonomousWatcher = new AutonomousWatcher();
     private AgentRunLog agentRunLog;
     private CheckBox autoControlOption, autonomousWatchOption;
+    private CheckBox pythonPlannerOption;
     private Button stopAgentButton;
     private Border autonomousBanner;
     private TextBlock autonomousBannerText;
@@ -204,8 +205,10 @@ internal sealed partial class ShuanglingDesktop
         string reason = "failed";
         AgentLoopResult result = null;
         bool includeShot = identities.Data.DesktopScreenshot;
+        bool usePython = scheduleName == null && pythonPlannerOption != null && pythonPlannerOption.IsChecked == true;
+        if (usePython) runName = "[Python] " + runName;
         var liveLines = new List<string>();
-        liveLines.Add("任务目标：" + trimmed);
+        liveLines.Add("任务目标：" + runName);
         liveLines.Add("正在观察桌面并规划第 1 步…（" + StopHint + "）");
         ShowTaskResult(String.Join("\n", liveLines));
         SocialStatus("自主任务运行中（" + StopHint + "）…");
@@ -217,7 +220,9 @@ internal sealed partial class ShuanglingDesktop
         try
         {
             var runner = new AgentLoopRunner(desktopPerception, desktopActions,
-                (ctx, ct) => personaModel.PlanAgentStepAsync(
+                (ctx, ct) => usePython
+                    ? personaModel.PlanWithPythonAsync(identities, ctx, includeShot, ct)
+                    : personaModel.PlanAgentStepAsync(
                     identities,
                     ctx.Goal,
                     ctx.ToolCatalogText,
@@ -264,7 +269,7 @@ internal sealed partial class ShuanglingDesktop
             if (revision != personalityVersion || window != personalityWindow) return;
             if (result.LastSnapshot != null) lastDesktopSnapshot = result.LastSnapshot;
 
-            ShowTaskResult("任务目标：" + trimmed + "\n" + result.FormatTranscript());
+            ShowTaskResult("任务目标：" + runName + "\n" + result.FormatTranscript());
             if (!String.IsNullOrEmpty(result.FinalReply))
             {
                 identities.MemoryFor(profile.Id).AddTurn("assistant", result.FinalReply, DateTime.UtcNow);
@@ -288,6 +293,14 @@ internal sealed partial class ShuanglingDesktop
                 liveLines.Add("[已停止] 用户手动中止或任务超时。");
                 ShowTaskResult(String.Join("\n", liveLines));
                 SocialStatus("自主任务已停止。");
+            }
+        }
+        catch (PythonPlannerException error)
+        {
+            if (revision == personalityVersion && window == personalityWindow)
+            {
+                ShowTaskResult(error.Message);
+                SocialStatus("Python 规划已停止，未自动切换引擎。");
             }
         }
         catch (OutboundDenied)

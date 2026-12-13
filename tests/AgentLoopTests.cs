@@ -84,8 +84,56 @@ internal static class AgentLoopTests
         if (!condition) throw new InvalidOperationException("ASSERTION FAILED: " + message);
     }
 
-    public static int Main()
+    private static async Task TestPythonPlanner()
     {
+        var actions = new StubActions();
+        var ctx = new AgentPlanContext("模拟中文", AgentLoopRunner.BuildToolCatalogText(), "", null, 1, 6);
+        var runner = new AgentLoopRunner(new DesktopPerception(new FakeWindowSystem()), actions,
+            (step, ct) => PythonPlanner.RunAsync(step, (prompt, token) =>
+            {
+                Assert(prompt.Contains("模拟中文") && prompt.Contains("focus_window"), "context missing");
+                if (step.StepIndex == 1) return Task.FromResult("{\"done\":false,\"tool\":\"focus_window\",\"arguments\":{\"query\":\"记事本\"}}");
+                Assert(prompt.Contains("已模拟执行"), "history missing");
+                return Task.FromResult("{\"done\":true,\"reply\":\"已验证\"}");
+            }, ct));
+        var result = await runner.RunAsync(ctx.Goal, new AgentLoopOptions(), (i,r,t,a) => Task.FromResult(false), null, CancellationToken.None);
+        Assert(result.StoppedReason == "user_denied" && actions.Executed.Count == 0, "Python cannot bypass denial");
+        result = await runner.RunAsync(ctx.Goal, new AgentLoopOptions(), (i,r,t,a) => Task.FromResult(true), null, CancellationToken.None);
+        Assert(result.Completed && actions.Executed.Count == 1 && result.FinalReply == "已验证", "two-step Python loop");
+        foreach (var invalid in new[] { "broken", "{}", "{\"done\":false,\"tool\":\"fake\"}", "{\"done\":true,\"reply\":\"ok\",\"tool\":\"wait\"}" })
+        {
+            try
+            {
+                await PythonPlanner.RunAsync(ctx, (p,t) => Task.FromResult(invalid), CancellationToken.None);
+                Assert(false, "invalid plan accepted");
+            }
+            catch (PythonPlannerException error) { Assert(error.Message.Contains("无效"), "wrong failure"); }
+        }
+        using (var stop = new CancellationTokenSource())
+        {
+            try
+            {
+                await PythonPlanner.RunAsync(ctx, (p,t) => { stop.Cancel(); return Task.FromResult("{}"); }, stop.Token);
+                Assert(false, "cancel ignored");
+            }
+            catch (OperationCanceledException) { }
+        }
+        try
+        {
+            await PythonPlanner.RunAsync(ctx, async (p,t) => { await Task.Delay(10000, t); return "{}"; }, CancellationToken.None, 800);
+            Assert(false, "timeout ignored");
+        }
+        catch (PythonPlannerException error) { Assert(error.Message.Contains("超时"), "timeout not reported"); }
+        Console.WriteLine("PASS: Python two-step feedback, denial, invalid plans, cancellation and timeout");
+    }
+
+    public static int Main(string[] args)
+    {
+        if (args.Length > 0 && args[0] == "--python")
+        {
+            try { TestPythonPlanner().GetAwaiter().GetResult(); return 0; }
+            catch (Exception error) { Console.Error.WriteLine(error.Message + error.StackTrace); return 1; }
+        }
         TestRiskClassification();
         TestInvalidPlanAndStop().GetAwaiter().GetResult();
         TestMultiStepAutonomousLoop().GetAwaiter().GetResult();

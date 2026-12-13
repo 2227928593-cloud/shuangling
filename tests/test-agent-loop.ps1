@@ -1,3 +1,4 @@
+param([switch]$PythonPlanner)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
@@ -17,6 +18,7 @@ $modules = @(
     'AgentScheduler.cs',
     'AgentWorkflows.cs',
     'AgentLoop.cs',
+    'PythonPlanner.cs',
     'AutonomousWatcher.cs',
     'PersonalityStore.cs',
     'PersonaMemory.cs',
@@ -45,5 +47,5 @@ $refs = @(
 ) | ForEach-Object { "/reference:$_" }
 & "$framework\csc.exe" /nologo /target:exe /codepage:65001 "/out:$output" @refs @modules $test
 if ($LASTEXITCODE -ne 0) { throw 'AgentLoop test compilation failed.' }
-& $output
+if ($PythonPlanner) { & $output --python } else { & $output }
 if ($LASTEXITCODE -ne 0) { throw 'AgentLoop tests failed.' }

@@ -98,7 +98,11 @@ function Preview($title) { @($app.Windows | Where-Object { $_.Title -eq $title }
 function Click($button) {
     $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
 }
-function Send-Question($text) { $chat.Children[1].Text = $text; Click $chat.Children[2].Children[0] }
+function Send-Question($text) {
+    $entry = $chat.Children | Where-Object { [Windows.Automation.AutomationProperties]::GetName($_) -eq '输入消息或指令' }
+    $entry.Text = $text
+    Click ($chat.Children.Children | Where-Object { $_.Content -eq '发送' })
+}
 function Read-Audit($path) {
     if (![IO.File]::Exists($path)) { return }
     try { $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite') }

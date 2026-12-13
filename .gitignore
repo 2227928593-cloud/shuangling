@@ -21,3 +21,6 @@ agent-workflows.json
 agent-workflows.json.pending
 launch-presets.json
 file-roots.json
+
+/.venv/
+__pycache__/

@@ -92,7 +92,11 @@ $app.ShutdownMode = [Windows.ShutdownMode]::OnExplicitShutdown
 $pet = [Activator]::CreateInstance($type, $true)
 function Field($name) { $type.GetField($name, $flags).GetValue($pet) }
 function Click($button) { $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)) }
-function Send-Question($text) { $chat.Children[1].Text = $text; Click $chat.Children[2].Children[0] }
+function Send-Question($text) {
+    $entry = $chat.Children | Where-Object { [Windows.Automation.AutomationProperties]::GetName($_) -eq '输入消息或指令' }
+    $entry.Text = $text
+    Click ($chat.Children.Children | Where-Object { $_.Content -eq '发送' })
+}
 
 $pet.Show()
 (Field 'timer').Stop()

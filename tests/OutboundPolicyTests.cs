@@ -54,7 +54,7 @@ internal static partial class OutboundPolicy
             var uri = new Uri("https://example.invalid/v1/chat/completions");
             foreach (OutboundUse purpose in Enum.GetValues(typeof(OutboundUse)))
             {
-                bool model = purpose <= OutboundUse.Generate;
+                bool model = purpose <= OutboundUse.Generate || purpose == OutboundUse.DesktopVision || purpose == OutboundUse.AgentLoop;
                 var target = model ? uri : new Uri(purpose == OutboundUse.City ?
                     "https://geocoding-api.open-meteo.com/v1/search?name=synthetic&count=8&language=zh" :
                     purpose == OutboundUse.Forecast ? "https://api.open-meteo.com/v1/forecast?latitude=1&longitude=2&current=temperature_2m,weather_code" :
