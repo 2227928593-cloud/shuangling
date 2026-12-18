@@ -7,6 +7,7 @@ public sealed class PersonaTurn
 {
     public string Role { get; set; }
     public string Text { get; set; }
+    public string Source { get; set; }
     public long At { get; set; }
 }
 
@@ -32,7 +33,7 @@ public sealed class PersonaMemory
 
     public void AddTurn(string role, string text, DateTime utc)
     {
-        Turns.Add(new PersonaTurn { Role = role, Text = PersonalityStore.Limit(text, 1000), At = utc.Ticks });
+        Turns.Add(new PersonaTurn { Source = "chat", Role = role, Text = PersonalityStore.Limit(text, 1000), At = utc.Ticks });
         Cap(Turns, 48);
         if (role == "user") AwaitingReply = false;
     }

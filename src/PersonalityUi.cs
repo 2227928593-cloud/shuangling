@@ -8,7 +8,6 @@ using Microsoft.Win32;
 
 internal sealed partial class ShuanglingDesktop
 {
-    private readonly MenuItem proactiveSwitch = new MenuItem { Header = "主动对话", IsCheckable = true };
     private Window personalityWindow;
     private TabControl personalityTabs;
     private TextBlock personalityStatus, activePersonaLabel, focusPreferenceStatus, taskQueryResult;
@@ -17,7 +16,7 @@ internal sealed partial class ShuanglingDesktop
     private ListBox memoryHistory;
     private string noteOwner;
     private Slider initiativeSlider, closenessSlider, humorSlider;
-    private CheckBox proactiveOption;
+    private CheckBox proactiveOption, chatNotesOption;
     private int editorVersion;
     private bool loadingProfiles;
 
@@ -25,28 +24,42 @@ internal sealed partial class ShuanglingDesktop
     {
         if (personalityWindow != null) { personalityWindow.Activate(); return; }
         personalityWindow = new Window {
-            Title = "大肥龙 · 人格与对话", Width = 665, Height = 700, MinWidth = 490, MinHeight = 440,
+            Title = "霜铃 · 聊天与助手", Width = 760, Height = 700, MinWidth = 540, MinHeight = 440,
             WindowStartupLocation = WindowStartupLocation.CenterScreen, Background = new SolidColorBrush(Color.FromRgb(247, 243, 251))
         };
-        var shell = new DockPanel { Margin = new Thickness(18) };
-        personalityStatus = Label("");
-        personalityStatus.Foreground = new SolidColorBrush(Color.FromRgb(93, 62, 116));
-        DockPanel.SetDock(personalityStatus, Dock.Bottom);
-        shell.Children.Add(personalityStatus);
-        var tabs = personalityTabs = new TabControl();
-        tabs.Items.Add(new TabItem { Header = "人格", Content = Scroll(ProfileEditor()) });
-        tabs.Items.Add(new TabItem { Header = "对话与记忆", Content = ChatEditor() });
-        tabs.Items.Add(new TabItem { Header = "主动设置与模型", Content = Scroll(SocialSettings()) });
-        shell.Children.Add(tabs);
+        StylePetWindow(personalityWindow);
+        var shell = new DockPanel { Margin = new Thickness(14) };
+        var status = new StackPanel();
+        status.Children.Add(personalityStatus = Label(""));
+        taskQueryResult = Label("");
+        taskQueryResult.Padding = new Thickness(12, 9, 12, 9);
+        taskQueryResult.Background = SystemColors.ControlBrush;
+        taskQueryResult.Foreground = SystemColors.ControlTextBrush;
+        System.Windows.Automation.AutomationProperties.SetName(taskQueryResult, "本地执行结果");
+        taskQueryResult.Visibility = Visibility.Collapsed;
+        var results = Scroll(taskQueryResult);
+        results.MaxHeight = 145;
+        status.Children.Add(results);
+        DockPanel.SetDock(status, Dock.Bottom);
+        shell.Children.Add(status);
+        BuildWorkspace(shell);
         personalityWindow.Content = shell;
         personalityWindow.Closed += delegate {
+            EndFocusTaskQuery();
             InvalidateLocalApp();
             editorVersion++;
+            weatherLookupVersion++;
+            startupSettings = quietOption = null;
+            startupTarget = weatherStatus = null;
+            chatPanel = memoryPanel = null;
+            chatInput = agentInput = null;
+            screenButton = executeButton = null;
+            assistantTabs = settingsTabs = null;
             personalityWindow = null; personalityTabs = null;
             personalityStatus = null; activePersonaLabel = focusPreferenceStatus = null;
             identities.AllowChatNotes = false;
             OutboundPolicy.Invalidate();
-            if (runningSession != null && socialRequest != null) socialRequest.Cancel();
+            if (taskManager.Current != null) taskManager.Current.Cancellation.Cancel();
             socialHistory = noteEditor = null;
             memoryHistory = recoveryList = null;
             noteOwner = null;
@@ -56,7 +69,8 @@ internal sealed partial class ShuanglingDesktop
             pythonPlannerOption = pythonMemoryOption = nativeToolsOption = null;
             autoControlOption = null;
             autonomousWatchOption = null;
-            stopAgentButton = null;
+            stopAgentButton = emergencyToggle = null;
+            chatNotesOption = null;
             autonomousBanner = null;
             autonomousBannerText = null;
             scheduledTaskList = null;
@@ -254,7 +268,7 @@ internal sealed partial class ShuanglingDesktop
         activePersonaLabel.FontSize = 19;
         activePersonaLabel.FontWeight = FontWeights.SemiBold;
         header.Children.Add(Label("发消息、查任务，或让霜铃打开一个预设应用。"));
-        var memoryPanel = new StackPanel { Margin = new Thickness(8, 5, 8, 8) };
+        memoryPanel = new StackPanel { Margin = new Thickness(8, 5, 8, 8) };
         memoryPanel.Children.Add(focusPreferenceStatus = Label(""));
         var preferenceControls = new WrapPanel();
         preferenceControls.Children.Add(FormButton("询问", delegate { SetFocusNextStepPreference(true); }));
@@ -264,17 +278,16 @@ internal sealed partial class ShuanglingDesktop
         DockPanel.SetDock(header, Dock.Top);
         editor.Children.Add(header);
 
-        var panel = FormPanel();
-        panel.Children.Add(BuildAutonomousBanner());
+        var panel = chatPanel = FormPanel();
         panel.Children.Add(socialHistory = SocialBox(0, 138));
         socialHistory.IsReadOnly = true;
         socialHistory.Padding = new Thickness(9);
         var history = socialHistory;
         personalityWindow.SizeChanged += delegate(object sender, SizeChangedEventArgs e) {
-            history.Height = e.NewSize.Height < 540 ? 62 : 138;
+            history.Height = Math.Max(100, e.NewSize.Height - 470);
         };
         System.Windows.Automation.AutomationProperties.SetName(socialHistory, "对话记录");
-        var input = SocialBox(1000, 64);
+        var input = chatInput = SocialBox(1000, 64);
         input.Padding = new Thickness(9);
         System.Windows.Automation.AutomationProperties.SetName(input, "输入消息或指令");
         System.Windows.Automation.AutomationProperties.SetHelpText(input, "例如：开始专注。输入后用 Tab 前往发送按钮。");
@@ -284,6 +297,12 @@ internal sealed partial class ShuanglingDesktop
             if (socialRequest != null) { SocialStatus("她还在想上一条消息。"); return; }
             string value = input.Text.Trim();
             if (value.Length == 0) return;
+            if (FocusTaskRun.Matches(value))
+            {
+                input.Clear();
+                QueryFocusTasks(value);
+                return;
+            }
             if (HandleDesktopIntent(value) || HandleFileIntent(value) || HandleLaunchIntent(value))
             {
                 input.Clear();
@@ -336,40 +355,35 @@ internal sealed partial class ShuanglingDesktop
             input.Clear(); SavePersonality(); RefreshSocialHistory();
             RunSocial(profile, SocialContext(), null, false);
         }));
-        controls.Children.Add(FormButton("略过这次", delegate {
+        var more = new WrapPanel();
+        more.Children.Add(FormButton("略过这次", delegate {
             foreach (var memory in identities.Data.Memory.Values.Where(m => m != null)) memory.AwaitingReply = false;
             ResetProactive(); SavePersonality(); RefreshSocialHistory(); SocialStatus("已略过待回复的主动消息。");
         }));
         controls.Children.Add(FormButton("查询今日任务", delegate { QueryReadTool(ToolIntent.TodayTasks); }));
+        controls.Children.Add(FormButton("专注状态", delegate { QueryReadTool(ToolIntent.GetFocusStatus); }));
         controls.Children.Add(FormButton("添加明日待办", delegate { RequestTodo("", null, false); }));
-        controls.Children.Add(FormButton("打开应用…", delegate { RequestLaunch(ToolIntent.OpenApp); }));
-        controls.Children.Add(FormButton("切到已打开的应用", RequestAppWindowSwitch));
-        controls.Children.Add(FormButton("最大化已打开的应用窗口", RequestAppWindowMaximize));
-        controls.Children.Add(FormButton("读取桌面", delegate {
-            string question = input.Text.Trim();
-            input.Clear();
-            RequestDesktopPerception(question);
-        }));
-        controls.Children.Add(FormButton("自主执行任务", delegate {
-            string goal = input.Text.Trim();
-            input.Clear();
-            RequestAgentTask(goal);
-        }));
-        stopAgentButton = FormButton("停止执行", StopAgentTask);
-        stopAgentButton.IsEnabled = socialRequest != null;
-        controls.Children.Add(stopAgentButton);
+        more.Children.Add(FormButton("打开应用…", delegate { RequestLaunch(ToolIntent.OpenApp); }));
+        more.Children.Add(FormButton("切到已打开的应用", RequestAppWindowSwitch));
+        more.Children.Add(FormButton("最大化已打开的应用窗口", RequestAppWindowMaximize));
+        more.Children.Add(FormButton("查看屏幕…", delegate { Navigate(Page.Execute); screenButton.Focus(); }));
+        more.Children.Add(FormButton("AI 助手", () => Navigate(Page.Execute)));
+        more.Children.Add(FormButton("管理记忆", () => Navigate(Page.Persona)));
         foreach (Button action in controls.Children) action.MinHeight = 34;
         var send = (Button)controls.Children[0];
         send.FontWeight = FontWeights.SemiBold;
         send.MinWidth = 68;
-        if (!SystemParameters.HighContrast)
-        {
-            send.Background = new SolidColorBrush(Color.FromRgb(238, 228, 248));
-            send.Foreground = new SolidColorBrush(Color.FromRgb(65, 39, 91));
-        }
+        Accent(send);
         panel.Children.Add(controls);
+        panel.Children.Add(new Expander { Header = "更多操作", Content = more, Margin = new Thickness(0,8,0,0) });
+        editor.Children.Add(Scroll(panel));
+        return editor;
+    }
+
+    private void AddExecutionOptions(StackPanel panel, StackPanel advanced)
+    {
         panel.Children.Add(Label("桌面权限 · 读屏和自主任务可向已配置的模型发送窗口、控件与操作摘要。"));
-        panel.Children.Add(pythonPlannerOption = Option("实验 · 让 Python 规划手动自主任务（仅本窗口，关闭即恢复 C#）", false, delegate(bool enabled) {
+        advanced.Children.Add(pythonPlannerOption = Option("实验 · 让 Python 规划手动自主任务（仅本窗口，关闭即恢复 C#）", false, delegate(bool enabled) {
             nativeToolsOption.IsEnabled = pythonMemoryOption.IsEnabled = enabled;
             if (!enabled)
             {
@@ -378,8 +392,9 @@ internal sealed partial class ShuanglingDesktop
             }
             SocialStatus(enabled ? "下一次手动自主任务使用 Python，仍由 C# 检查权限和执行。" : "下一次自主任务使用 C#。");
         }));
-        panel.Children.Add(nativeToolsOption = Option("Python · 使用模型原生工具调用（需服务支持 tools）", false, delegate(bool v) { }));
-        panel.Children.Add(pythonMemoryOption = Option("Python · 允许每步向模型发送最多两条相关的当前人格笔记", false, delegate(bool v) {
+        advanced.Children.Add(nativeToolsOption = Option("Python · 使用模型原生工具调用（需服务支持 tools）", false, delegate(bool v) { }));
+        advanced.Children.Add(pythonMemoryOption = Option("Python · 允许每步向模型发送最多两条相关的当前人格笔记", false, delegate(bool v) {
+            OutboundPolicy.Invalidate();
             if (!v && socialRequest != null) socialRequest.Cancel();
         }));
         nativeToolsOption.IsEnabled = pythonMemoryOption.IsEnabled = false;
@@ -396,7 +411,7 @@ internal sealed partial class ShuanglingDesktop
             if (!v && socialRequest != null) socialRequest.Cancel();
             if (!SavePersonality() && v) desktopScreenshotOption.IsChecked = identities.Data.DesktopScreenshot = false;
         }));
-        panel.Children.Add(autoControlOption = Option("允许自主控电脑（常规操作免逐次确认，高风险仍弹窗，" + StopHint + "）", identities.Data.AutoControl, delegate(bool v) {
+        panel.Children.Add(autoControlOption = Option("常规操作免逐次确认（高风险仍弹窗，" + StopHint + "）", identities.Data.AutoControl, delegate(bool v) {
             identities.Data.AutoControl = v;
             if (!v && socialRequest != null) socialRequest.Cancel();
             if (!SavePersonality())
@@ -406,8 +421,9 @@ internal sealed partial class ShuanglingDesktop
             }
             SocialStatus(v ? "已开启自主控电脑模式（高风险操作仍需确认，" + StopHint + "）。" : "已切回逐次确认模式。");
         }));
-        panel.Children.Add(autonomousWatchOption = Option("开启桌面自主巡检（发现报错窗口或久坐时主动提醒）", identities.Data.AutonomousWatch, delegate(bool v) {
+        panel.Children.Add(autonomousWatchOption = Option("主动检查桌面状态（发现报错窗口或久坐时主动提醒）", identities.Data.AutonomousWatch, delegate(bool v) {
             identities.Data.AutonomousWatch = v;
+            if (!v) ClearAutonomousSuggestion();
             autonomousWatcher.Reset();
             nextAutonomousWatchTick = 0;
             if (!SavePersonality())
@@ -415,16 +431,14 @@ internal sealed partial class ShuanglingDesktop
                 if (v) autonomousWatchOption.IsChecked = identities.Data.AutonomousWatch = false;
                 return;
             }
-            SocialStatus(v ? "已开启桌面自主巡检（每 30 秒轻量检查窗口状态）。" : "已关闭桌面自主巡检。");
+            SocialStatus(v ? "已主动检查桌面状态（每 30 秒轻量检查窗口状态）。" : "已关闭桌面自主巡检。");
         }));
-        panel.Children.Add(taskQueryResult = Label(""));
-        taskQueryResult.Padding = new Thickness(12, 9, 12, 9);
-        taskQueryResult.Background = SystemColors.ControlBrush;
-        taskQueryResult.Foreground = SystemColors.ControlTextBrush;
-        System.Windows.Automation.AutomationProperties.SetName(taskQueryResult, "本地执行结果");
-        taskQueryResult.Visibility = Visibility.Collapsed;
-        memoryPanel.Children.Add(Label("选择笔记即可编辑。修改或删除不会撤回已发送的内容。"));
-        memoryPanel.Children.Add(Option("允许普通聊天发送当前人格最近 6 条笔记（仅本窗口）", false, delegate(bool enabled) {
+    }
+
+    private void AddMemorySettings()
+    {
+        memoryPanel.Children.Add(Label("笔记由你手动保存，仅归当前人格。删除不会撤回已发送的内容，也不会清理聊天、任务库和旧日志。"));
+        memoryPanel.Children.Add(chatNotesOption = Option("允许普通聊天发送当前人格最近 6 条笔记（仅本窗口）", false, delegate(bool enabled) {
             identities.AllowChatNotes = enabled;
             OutboundPolicy.Invalidate();
             if (!enabled && socialRequest != null) socialRequest.Cancel();
@@ -442,31 +456,22 @@ internal sealed partial class ShuanglingDesktop
         noteActions.Children.Add(FormButton("保存修改", delegate { EditNote("edit"); }));
         noteActions.Children.Add(FormButton("删除所选", delegate { EditNote("delete"); }));
         memoryPanel.Children.Add(noteActions);
-        var memoryExpander = new Expander { Header = "本地记忆与专注偏好", Content = memoryPanel,
-            Margin = new Thickness(0, 10, 0, 0) };
-        panel.Children.Add(memoryExpander);
-        panel.Children.Add(BuildWorkflowExpander());
-        panel.Children.Add(BuildSchedulerExpander());
-        panel.Children.Add(BuildTaskRecovery());
-        panel.Children.Add(BuildRunHistory());
-        editor.Children.Add(Scroll(panel));
-        return editor;
     }
 
     private void OpenAppFromStudy()
     {
-        OpenPersonality();
-        personalityTabs.SelectedIndex = 1;
+        Navigate(Page.Chat);
         RequestLaunch(ToolIntent.OpenApp);
     }
 
     private void ShowTaskResult(string message)
     {
+        focusTaskVisible = false;
         localAppReceiptOwner = null;
         if (taskQueryResult == null) return;
         taskQueryResult.Text = message;
         taskQueryResult.Visibility = Visibility.Visible;
-        taskQueryResult.BringIntoView();
+        taskQueryResult.BringIntoView(new Rect(0, 0, 1, 1));
     }
 
     private void SetFocusNextStepPreference(bool? value)
@@ -497,6 +502,8 @@ internal sealed partial class ShuanglingDesktop
         {
             if (MessageBox.Show(personalityWindow, "删除选中的笔记？", "本地记忆", MessageBoxButton.YesNo,
                 MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (socialRequest != null || noteOwner != identities.Active.Id || notes != identities.MemoryFor(noteOwner).Notes ||
+                index >= notes.Count || notes[index] != old[index]) return;
             notes.RemoveAt(index);
         }
         else if (action == "edit") notes[index] = value;
@@ -522,6 +529,8 @@ internal sealed partial class ShuanglingDesktop
             noteEditor.Clear();
             noteOwner = profile.Id;
             if (recoveryList != null) recoveryList.ItemsSource = null;
+            identities.AllowChatNotes = false;
+            if (chatNotesOption != null) chatNotesOption.IsChecked = false;
             if (pythonMemoryOption != null) pythonMemoryOption.IsChecked = false;
         }
         memoryHistory.ItemsSource = memory.Notes.ToArray();
@@ -530,12 +539,11 @@ internal sealed partial class ShuanglingDesktop
             (ask.HasValue ? (ask.Value ? "询问" : "不询问") : "默认（不询问）");
     }
 
-    private FrameworkElement SocialSettings()
+    private void SocialSettings(StackPanel panel, StackPanel modelPanel)
     {
         var settings = identities.Data;
-        var panel = FormPanel();
-        panel.Children.Add(proactiveOption = Option("允许她主动开口", settings.Proactive, SetProactive));
-        panel.Children.Add(Option("对话勿扰", settings.Quiet, delegate(bool v) { settings.Quiet = v; ChangePersonality(); SavePersonality(); }));
+        panel.Children.Add(proactiveOption = Option("允许主动聊天", settings.Proactive, SetProactive));
+        panel.Children.Add(Option("对话勿扰 · 暂停主动消息、巡检和定时触发", settings.Quiet, delegate(bool v) { settings.Quiet = v; ChangePersonality(); SavePersonality(); }));
         panel.Children.Add(Option("随机定时", settings.Timer, delegate(bool v) { settings.Timer = v; OutboundPolicy.Invalidate(); ResetProactive(); SavePersonality(); }));
         panel.Children.Add(Option("事件提示（切换应用类别、回到电脑或完成专注）", settings.Events, delegate(bool v) { settings.Events = v; OutboundPolicy.Invalidate(); ResetProactive(); SavePersonality(); }));
         panel.Children.Add(Option("智能判断（本地筛选，可用模型进一步判断）", settings.Smart, delegate(bool v) { settings.Smart = v; OutboundPolicy.Invalidate(); ResetProactive(); SavePersonality(); }));
@@ -544,13 +552,13 @@ internal sealed partial class ShuanglingDesktop
         panel.Children.Add(FormButton("保存频率和冷却", delegate {
             settings.Frequency = (int)frequency.Value; settings.Cooldown = (int)cooldown.Value; ChangePersonality(); SavePersonality(); SocialStatus("互动设置已保存。");
         }));
-        panel.Children.Add(Label("模型配置 · 留空使用本地对白"));
-        panel.Children.Add(Label("完整 Chat Completions 地址，例如 https://api.openai.com/v1/chat/completions"));
-        var endpoint = SocialBox(500); endpoint.Text = settings.Endpoint ?? ""; panel.Children.Add(endpoint);
-        panel.Children.Add(Label("模型名"));
-        var model = SocialBox(120); model.Text = settings.Model ?? ""; panel.Children.Add(model);
-        panel.Children.Add(Label("密钥从 Windows 环境变量 SHUANGLING_API_KEY 读取。普通联网聊天会发送当前人格设定、最近 8 条对话和最近 6 条显式笔记。主动对话仅发送固定触发码。"));
-        panel.Children.Add(FormButton("保存模型配置", delegate {
+        modelPanel.Children.Add(Label("模型配置 · 留空使用本地对白"));
+        modelPanel.Children.Add(Label("完整 Chat Completions 地址，例如 https://api.openai.com/v1/chat/completions"));
+        var endpoint = SocialBox(500); endpoint.Text = settings.Endpoint ?? ""; modelPanel.Children.Add(endpoint);
+        modelPanel.Children.Add(Label("模型名"));
+        var model = SocialBox(120); model.Text = settings.Model ?? ""; modelPanel.Children.Add(model);
+        modelPanel.Children.Add(Label("密钥从 Windows 环境变量 SHUANGLING_API_KEY 读取。普通联网聊天会发送当前人格设定、最近 8 条对话。仅在授权后附带最近 6 条显式笔记。主动对话仅发送固定触发码。"));
+        modelPanel.Children.Add(FormButton("保存模型配置", delegate {
             string proposed = endpoint.Text.Trim();
             string tag = model.Text.Trim();
             try
@@ -566,13 +574,11 @@ internal sealed partial class ShuanglingDesktop
             }
             catch (ArgumentException error) { SocialStatus(error.Message); }
         }));
-        return panel;
     }
 
     private void SetProactive(bool enabled)
     {
         identities.Data.Proactive = enabled;
-        proactiveSwitch.IsChecked = enabled;
         if (proactiveOption != null) proactiveOption.IsChecked = enabled;
         ChangePersonality(); SavePersonality();
         SocialStatus(enabled ? "主动对话已开启。" : "主动对话已关闭。");

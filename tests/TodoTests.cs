@@ -83,6 +83,30 @@ internal static class TodoTests
                 "revocation, personality version or disable/enable blocks commit after approval: " + scenario);
         }
 
+        var stale = tools.BeginRequest(ToolIntent.CreateTodo);
+        var staleCall = TodoTool.Preview("halted", date);
+        var staleApproval = new ToolApproval(stale.RequestId);
+        staleApproval.Update(staleCall);
+        tools.Suspend(true);
+        Check(tools.BeginRequest(ToolIntent.CreateTodo).Catalog.Count == 0, "halted tools unavailable");
+        tools.Suspend(false);
+        Check((await tools.ExecuteAsync(stale, staleCall, staleApproval.Confirm())).Status == ToolStatus.Denied,
+            "halt invalidates pending authorizations after resume");
+
+        var staged = new AgentTools(() => "test-persona", () => personalityVersion);
+        var stagedRequest = new ToolApproval();
+        var stagedCall = TodoTool.Preview("revoked before publish", date);
+        stagedRequest.Update(stagedCall);
+        staged.RegisterCommitWrite(ToolMetadata.CreateTodo, args => true, (id, args, begin, publish) =>
+            store.CreateAsync(id, args, begin, action => {
+                stagedRequest.Revoke();
+                return publish(action);
+            }));
+        var refused = await staged.ExecuteAsync(staged.BeginRequest(ToolIntent.CreateTodo, false, stagedRequest.RequestId),
+            stagedCall, stagedRequest.Confirm());
+        Check(refused.Status == ToolStatus.Denied && File.ReadAllText(file) == original && !File.Exists(file + ".pending"),
+            "revoke after staging prevents publication");
+
         var control = tools.BeginRequest(ToolIntent.CreateTodo);
         var candidate = TodoTool.Preview("original approved title", date);
         var confirmation = new ToolApproval(control.RequestId);
@@ -98,8 +122,8 @@ internal static class TodoTests
             "storage receives the exact confirmed snapshot after waiting");
         await log.DrainAsync();
         var decisions = File.ReadAllLines(Path.Combine(root, "agent-audit.log")).SkipWhile(line => !line.Contains("\"tool\":\"create_todo\"")).ToArray();
-        Check(decisions.Length == 4 && decisions.Take(3).All(line => line.Contains("\"decision\":\"denied\"")) &&
-            decisions[3].Contains("\"decision\":\"approved_confirmation\""), "final permission outcomes are audited");
+        Check(decisions.Length == 5 && decisions.Take(4).All(line => line.Contains("\"decision\":\"denied\"")) &&
+            decisions[4].Contains("\"decision\":\"approved_confirmation\""), "final permission outcomes are audited");
     }
 
     private static async Task CompleteTodo(string root)
@@ -432,12 +456,15 @@ internal static class TodoTests
         Check(lines[0].Contains(read.RequestId.ToString("N").Substring(0, 8)) &&
             !lines[0].Contains(read.RequestId.ToString("N")), "only the first eight request ID digits are logged");
 
+        var warned = new TaskCompletionSource<bool>();
+        log.OnFailure = () => warned.TrySetResult(true);
         using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             Check((await tools.ExecuteAsync(read, TodayTaskQuery.LocalCall())).Status == ToolStatus.Success,
                 "a locked audit log cannot block the tool result");
             await log.DrainAsync();
         }
+        Check(await Task.WhenAny(warned.Task, Task.Delay(3000)) == warned.Task, "audit failure warning");
         Check(File.ReadAllLines(path).Length == 4, "audit failure leaves the locked log intact");
 
         File.Delete(path);

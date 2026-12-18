@@ -18,8 +18,6 @@ internal sealed partial class ShuanglingDesktop
 {
     private const string StartupName = "大肥龙桌宠";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private readonly MenuItem startupQuick = new MenuItem { Header = "开机自启", IsCheckable = true };
-    private readonly System.Windows.Forms.ToolStripMenuItem startupTray = new System.Windows.Forms.ToolStripMenuItem("开机自启");
     private CheckBox startupSettings;
     private readonly TextBlock companionEffect = new TextBlock {
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
@@ -75,31 +73,13 @@ internal sealed partial class ShuanglingDesktop
 
     private bool CompanionQuiet { get { return companion != null && (companion.Quiet || (focusUntil != DateTime.MinValue && !breakTime)); } }
 
-    private void AddCompanionMenu(ContextMenu menu)
+    private void InitializeCompanion()
     {
         companion = LoadCompanion();
         InitializeReminderDelivery();
         seatedSprite = ReadArt("seated.png");
         dragFrames = ReadArtStrip("flap.png", 4);
-        var group = new MenuItem { Header = "学习与陪伴" };
-        AddCompanionItem(group, "番茄钟与今日任务", delegate { OpenCompanion(0); });
-        AddCompanionItem(group, "专属回忆日记", delegate { OpenCompanion(1); });
-        AddCompanionItem(group, "天气、语音与问候", delegate { OpenCompanion(2); });
-        AddCompanionItem(group, "分析剪贴板", AnalyzeClipboard);
-        AddCompanionItem(group, "坐到当前窗口边缘", delegate {
-            if (!TrySit(GetForegroundWindow(), false, 0, 0) && !TrySit(lastSitCandidate, false, 0, 0))
-                Say("先点一下想坐的窗口。", Inspect, false);
-        });
-        AddCompanionItem(group, "离开窗沿", delegate { if (seatedWindow != IntPtr.Zero) { seatedWindow = IntPtr.Zero; Play(Jump); } });
-        AddCompanionItem(group, "切换勿扰", delegate { SetQuiet(!companion.Quiet); });
-        menu.Items.Add(group);
-    }
-
-    private void AddCompanionItem(MenuItem parent, string label, Action handler)
-    {
-        var item = new MenuItem { Header = label };
-        item.Click += delegate { handler(); };
-        parent.Items.Add(item);
+        RefreshStartupOptions();
     }
 
     private CompanionData LoadCompanion()
@@ -231,6 +211,10 @@ internal sealed partial class ShuanglingDesktop
     {
         RefreshNextStudyTask();
         if (focusStatus == null) return;
+        bool running = focusUntil != DateTime.MinValue || pausedSeconds > 0;
+        focusControls.Children[0].IsEnabled = focusControls.Children[1].IsEnabled = !running;
+        focusControls.Children[2].IsEnabled = focusControls.Children[3].IsEnabled = running;
+        ((Button)focusControls.Children[2]).Content = pausedSeconds > 0 ? "继续" : "暂停";
         int seconds = focusUntil == DateTime.MinValue ? pausedSeconds : Math.Max(0, (int)Math.Ceiling((focusUntil - reminderClock().Utc).TotalSeconds));
         focusStatus.Text = seconds == 0 ? "准备开始" : (pausedSeconds != 0 ? "已暂停 " : breakTime ? "休息 " : "专注 ")
             + (seconds / 60).ToString("00") + ":" + (seconds % 60).ToString("00");
@@ -288,6 +272,7 @@ internal sealed partial class ShuanglingDesktop
     private void RefreshTasks()
     {
         if (tasksView == null) return;
+        UpdateStudyProgress();
         tasksView.Items.Clear();
         if (companion.Tasks == null) return;
         foreach (DayTask task in companion.Tasks)
@@ -298,6 +283,7 @@ internal sealed partial class ShuanglingDesktop
                 bool done = box.IsChecked == true;
                 if (task.Done != done) studyTaskRevision++;
                 task.Done = done;
+                UpdateStudyProgress();
                 RefreshNextStudyTask();
                 SaveCompanion();
             };
@@ -322,6 +308,7 @@ internal sealed partial class ShuanglingDesktop
     private void SetQuiet(bool enabled)
     {
         companion.Quiet = enabled;
+        if (quietOption != null) quietOption.IsChecked = enabled;
         if (enabled) { SuspendAutonomy(); CancelSpeech(); }
         SaveCompanion();
         ShowEffect(enabled ? "安静陪伴" : "已恢复互动");
@@ -464,33 +451,26 @@ internal sealed partial class ShuanglingDesktop
         finally { RefreshStartupOptions(); }
     }
 
-    private void AddQuickStartup(ContextMenu menu)
-    {
-        startupQuick.Click += delegate { ChangeStartup(startupQuick.IsChecked); };
-        menu.Items.Add(startupQuick);
-        menu.Opened += delegate { RefreshStartupOptions(); };
-        RefreshStartupOptions();
-    }
-
-    private void AddTrayStartup(System.Windows.Forms.ContextMenuStrip menu)
-    {
-        startupTray.Click += delegate { ChangeStartup(!startupTray.Checked); };
-        menu.Items.Add(startupTray);
-        menu.Opening += delegate { RefreshStartupOptions(); };
-        RefreshStartupOptions();
-    }
-
     private void RefreshStartupOptions()
     {
         try
         {
             using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey))
-                companion.Startup = key != null && !String.IsNullOrWhiteSpace(key.GetValue(StartupName) as string);
+            {
+                string command = key == null ? null : key.GetValue(StartupName) as string;
+                companion.Startup = !String.IsNullOrWhiteSpace(command);
+                if (startupTarget != null)
+                {
+                    string local = "\"" + Assembly.GetExecutingAssembly().Location + "\" --login";
+                    startupTarget.Text = !companion.Startup ? "开启后将使用当前版本。" :
+                        String.Equals(command, local, StringComparison.OrdinalIgnoreCase) ? "当前版本已设置为登录启动。" :
+                        "已有其他启动命令。关闭会移除原自启项，重新开启会改用当前版本。";
+                }
+            }
         }
         catch (UnauthorizedAccessException) { }
         catch (System.Security.SecurityException) { }
         catch (IOException) { }
-        startupQuick.IsChecked = startupTray.Checked = companion.Startup;
         if (startupSettings != null) startupSettings.IsChecked = companion.Startup;
     }
 

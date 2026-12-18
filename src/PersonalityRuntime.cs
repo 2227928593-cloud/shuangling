@@ -23,11 +23,13 @@ internal sealed partial class ShuanglingDesktop
     private DateTime socialEventAt;
     private bool socialWasAway;
 
-    private void InitializePersonality(ContextMenu menu)
+    private void InitializePersonality()
     {
         string directory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
         identities = new PersonalityStore(directory);
-        agentTools = new AgentTools(() => identities.Data.Active, () => personalityVersion, new AgentAudit(directory));
+        var audit = new AgentAudit(directory);
+        audit.OnFailure = () => Dispatcher.InvokeAsync(() => SocialStatus("本地审计记录不完整，请检查目录写入权限。"));
+        agentTools = new AgentTools(() => identities.Data.Active, () => personalityVersion, audit);
         TodayTaskQuery.Register(agentTools, ReadTodayTasks);
         TodoListQuery.Register(agentTools, todos, () => DateTime.Today);
         FocusStatusQuery.Register(agentTools, ReadFocusStatus);
@@ -45,10 +47,7 @@ internal sealed partial class ShuanglingDesktop
             if (todoWrite != null) todoWrite.GetAwaiter().GetResult();
             todos.FlushDrafts();
         };
-        var item = new MenuItem { Header = "人格与主动对话" };
-        item.Click += delegate { OpenPersonality(); };
-        menu.Items.Add(item);
-        InitializeAgentFeatures(directory, menu);
+        InitializeAgentFeatures(directory);
         ResetProactive();
     }
 
@@ -60,6 +59,8 @@ internal sealed partial class ShuanglingDesktop
 
     private void ChangePersonality()
     {
+        EndFocusTaskQuery();
+        ClearAutonomousSuggestion();
         agentTools.ChangePersonaVersion(() => personalityVersion++);
         InvalidateLocalApp();
         OutboundPolicy.Invalidate();
@@ -97,7 +98,7 @@ internal sealed partial class ShuanglingDesktop
 
     private string LocalEventPrompt(SystemEvent completed)
     {
-        if (identities == null || completed.Kind != SystemEventKind.FocusCompleted) return null;
+        if (taskManager.Halted || identities == null || completed.Kind != SystemEventKind.FocusCompleted) return null;
         var settings = identities.Data;
         var profile = identities.Active;
         var context = SocialContext();
@@ -105,7 +106,7 @@ internal sealed partial class ShuanglingDesktop
         var memory = identities.MemoryFor(profile.Id);
         if (!proactivePolicy.TryConsumeEvent(completed, settings, profile, memory, context)) return null;
 
-        cooldownSave = identities.SaveProactiveCooldownAsync(completed.OccurredAtUtc);
+        events.Publish(TriggerKind.Focus, true, () => cooldownSave = identities.SaveProactiveCooldownAsync(completed.OccurredAtUtc));
         proactivePolicy.NextAttempt(completed.OccurredAtUtc, settings, profile, random);
         const string encouragement = "这一轮坚持下来了！起来伸个懒腰吧。";
         return memory.AskToRecordNextStep == true ? encouragement + "要记下下一步吗？" : encouragement;
@@ -114,8 +115,9 @@ internal sealed partial class ShuanglingDesktop
     private void PersonalityTick(long clockNow)
     {
         if (identities == null || clockNow < nextPersonalityTick) return;
-        AutonomousWatchTick(clockNow);
+        if (taskManager.Halted) return;
         PollScheduledTasksTick(clockNow);
+        AutonomousWatchTick(clockNow);
         nextPersonalityTick = clockNow + 1500;
         if (!identities.Data.Proactive || identities.Data.Quiet || CompanionQuiet || lifeSleeping) return;
         DateTime now = DateTime.UtcNow;
@@ -131,14 +133,73 @@ internal sealed partial class ShuanglingDesktop
             socialWasAway = false;
             socialEvent = "return"; socialEventAt = now;
         }
-        if (socialRequest != null || state != Idle || identities.Data.Memory.Values.Any(m => m != null && m.AwaitingReply)) return;
+        if (taskManager.Halted || socialRequest != null || state != Idle || identities.Data.Memory.Values.Any(m => m != null && m.AwaitingReply)) return;
         if (!String.IsNullOrEmpty(socialEvent) && (now - socialEventAt).TotalSeconds >= 12 && (now - socialEventAt).TotalMinutes <= 4)
             context.Event = socialEvent;
         var profile = identities.Active;
         var topic = proactivePolicy.Pick(now, identities.Data, profile, identities.MemoryFor(profile.Id), context);
         if (topic == null) return;
         proactivePolicy.NextAttempt(now, identities.Data, profile, random);
-        RunSocial(profile, context, topic, true);
+        events.Publish(TriggerKind.Conversation, !taskManager.Busy, () => RunSocial(profile, context, topic, true));
+    }
+
+    private CancellationTokenSource focusTaskRequest;
+    private bool focusTaskVisible;
+
+    private void EndFocusTaskQuery()
+    {
+        if (focusTaskRequest != null)
+        {
+            taskManager.End(focusTaskRequest, "cancelled");
+            focusTaskRequest.Cancel();
+            if (socialRequest == focusTaskRequest) socialRequest = null;
+            focusTaskRequest = null;
+            if (stopAgentButton != null) stopAgentButton.IsEnabled = socialRequest != null;
+        }
+        if (focusTaskVisible && taskQueryResult != null)
+        {
+            taskQueryResult.Text = "";
+            taskQueryResult.Visibility = Visibility.Collapsed;
+            focusTaskVisible = false;
+        }
+    }
+
+    private async void QueryFocusTasks(string command)
+    {
+        if (RuntimeBlocked() || socialRequest != null) return;
+        var window = personalityWindow;
+        int revision = personalityVersion;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        using (var request = new CancellationTokenSource())
+        {
+            var local = taskManager.Begin(RunSource.LocalQuery, command, identities.Active.Id, request, 2);
+            local.Phase = RunPhase.Running;
+            string outcome = "failed";
+            focusTaskRequest = socialRequest = request;
+            stopAgentButton.IsEnabled = true;
+            Func<bool> current = () => window == personalityWindow && revision == personalityVersion &&
+                request == socialRequest && request == focusTaskRequest;
+            try
+            {
+                var run = new FocusTaskRun(agentTools, request.Token, current, () => focusStateVersion,
+                    () => DateTime.Today, () => clock.Elapsed.TotalSeconds);
+                await run.ExecuteAsync(command, message => {
+                    ShowTaskResult(message);
+                    focusTaskVisible = true;
+                }, () => Task.Delay(450));
+                outcome = run.Outcome;
+            }
+            finally
+            {
+                taskManager.End(request, request.IsCancellationRequested ? "cancelled" : outcome);
+                if (focusTaskRequest == request)
+                {
+                    focusTaskRequest = null;
+                    if (socialRequest == request) socialRequest = null;
+                    if (stopAgentButton != null) stopAgentButton.IsEnabled = socialRequest != null;
+                }
+            }
+        }
     }
 
     private async void QueryReadTool(ToolIntent intent)
@@ -217,6 +278,7 @@ internal sealed partial class ShuanglingDesktop
         if (!proactive) SocialStatus("大肥龙正在想…");
         try
         {
+            if (proactive && PersonaModel.Configured(identities.Data)) events.ModelRequests++;
             PersonaReply reply = PersonaModel.Configured(identities.Data)
                 ? await personaModel.ReplyAsync(identities, topic, proactive, request.Token)
                 : LocalReply(profile, memory, context, topic, proactive);

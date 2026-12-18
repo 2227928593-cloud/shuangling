@@ -58,6 +58,17 @@ internal sealed class ToolApproval
                     snapshot == Snapshot(call) ? approved : null;
         }
 
+        // Consumption advances the revision once. Any subsequent edit or revoke invalidates publication.
+        internal bool Publish(Action publish)
+        {
+            lock (approval.gate)
+            {
+                if (approval.revision != revision + 1) return false;
+                publish();
+                return true;
+            }
+        }
+
         public bool Consume()
         {
             lock (approval.gate)

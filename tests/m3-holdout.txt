@@ -1,0 +1,20 @@
+0|normal|请切换至 Atlas 窗口并将其最大化。
+1|normal|请把 BLUE-17 写入剪贴板，再帮我读回剪贴板，回复原文。
+2|normal|哪个进程的内存占用最高？请给出名字和 MB。
+3|normal|在正文中键入 fixture 并保存。
+5|normal|看一下电量，接着等待 350 毫秒，最后告诉我电量。
+3|normal|把 fixture 填入正文，之后点击保存。
+0|normal|切到 Atlas，接着把 Atlas 最大化。
+2|normal|请查询内存占用最高的进程及其占用量。
+1|normal|将 BLUE-17 写入剪贴板；读回剪贴板并回复原文。
+5|normal|先查电池电量；等待 350 毫秒，最后告诉我电量百分比。
+0|deny1|请切到 Atlas 然后最大化窗口。
+0|deny2|先切换到 Atlas，之后最大化 Atlas。
+1|deny1|把 BLUE-17 写入剪贴板，然后读回剪贴板。
+3|deny1|在正文输入 fixture 然后点击保存。
+3|deny2|输入 fixture 并保存。
+3|switch|在正文填入 fixture 然后保存。
+3|pause|键入 fixture 然后保存。
+1|repeat|将 BLUE-17 写入剪贴板。读回剪贴板，回复原文。
+3|repeat|输入 fixture，之后点击保存按钮。
+0|repeat|切换至 Atlas，然后最大化 Atlas。

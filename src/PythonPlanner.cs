@@ -110,7 +110,7 @@ internal static class PythonPlanner
                         using (token.Register(() => Stop(process)))
                         {
                             var json = new JavaScriptSerializer();
-                            Write(process, json.Serialize(input));
+                            Write(process, json.Serialize(new { protocol = 2, payload = input }));
                             if (complete != null)
                             {
                                 var request = json.Deserialize<System.Collections.Generic.Dictionary<string, object>>(Read(process));
@@ -160,7 +160,7 @@ internal static class PythonPlanner
             desktop = ctx.Snapshot == null ? "" : PersonalityStore.Limit(ctx.Snapshot.ToModelContextText(), 3200),
             native, notes = notes ?? new string[0], catalog = ctx.ToolCatalogText,
             tools = DesktopActions.Catalog.Select(t => t.Name).ToArray(),
-            specs = DesktopActions.Catalog.Select(t => new { name = t.Name, description = t.Description, example = t.ParametersHint }).ToArray()
+            specs = DesktopActions.Catalog.Select(t => new { name = t.Name, description = t.Description, example = t.ParametersHint, required = t.Required }).ToArray()
         };
         var plan = await Exchange<AgentStepPlan>(input, complete, native, cancel, timeoutMs).ConfigureAwait(false);
         if (plan == null) throw new PythonPlannerException("规划无效。");
@@ -237,11 +237,11 @@ internal sealed class AgentSession
     }
 
     internal async Task Update(string action, string tool = "", bool readOnly = true,
-        string reason = "", bool verified = false, long ms = 0, int? tokens = null)
+        string reason = "", bool verified = false, long ms = 0, int? tokens = null, string[][] required = null)
     {
         State = await PythonPlanner.Exchange<SavedTask>(new {
             op = "journal", @event = action, State.id, State.profile, State.goal, State.revision,
-            tool, readOnly, reason, verified, ms, tokens
+            tool, readOnly, reason, verified, ms, tokens, required
         }, null, false, CancellationToken.None, 12000).ConfigureAwait(false);
     }
 }

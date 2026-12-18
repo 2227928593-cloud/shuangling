@@ -15,22 +15,45 @@ internal sealed partial class ShuanglingDesktop
 {
     private Button breakAppAction;
 
-    private void OpenCompanion(int tab)
+    private enum StudyPage { Today, Focus, Todos, Diary }
+    private TextBlock studyProgress;
+    private ProgressBar studyMeter;
+    private WrapPanel focusControls;
+
+    private void OpenCompanion(StudyPage page)
     {
-        if (companionWindow != null) { companionTabs.SelectedIndex = tab; companionWindow.Activate(); return; }
-        companionWindow = new Window { Title = "大肥龙 · 学习与陪伴", Width = 520, Height = 500,
-            MinWidth = 460, MinHeight = 420, WindowStartupLocation = WindowStartupLocation.CenterScreen };
-        companionTabs = new TabControl { Margin = new Thickness(12) };
-        companionTabs.Items.Add(new TabItem { Header = "学习", Content = Scroll(StudyPanel()) });
-        companionTabs.Items.Add(new TabItem { Header = "回忆日记", Content = DiaryPanel() });
-        companionTabs.Items.Add(new TabItem { Header = "设置", Content = SettingsPanel() });
-        companionTabs.SelectedIndex = tab;
+        if (companionWindow != null)
+        {
+            SelectPage(companionTabs, page);
+            RestoreWindow(companionWindow);
+            return;
+        }
+        companionWindow = new Window { Title = "霜铃 · 学习与专注", Width = 550, Height = 585,
+            MinWidth = 420, MinHeight = 380, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        StylePetWindow(companionWindow);
+        companionTabs = new TabControl { Margin = new Thickness(14) };
+        var focus = StudyPanel();
+        AddPage(companionTabs, StudyPage.Today, "今日任务", Scroll(TodayPanel()));
+        AddPage(companionTabs, StudyPage.Focus, "专注计时", Scroll(focus));
+        var panel = FormPanel();
+        panel.Children.Add(Heading("我的待办"));
+        panel.Children.Add(Label("单独管理你添加的事项和提醒，不影响每日学习任务。"));
+        reminderStorageStatus = Label("");
+        panel.Children.Add(reminderStorageStatus);
+        RefreshReminderStorageStatus();
+        panel.Children.Add(FormButton("查看独立待办", OpenTodoList));
+        panel.Children.Add(FormButton("添加明日待办", delegate { Navigate(Page.Chat); RequestTodo("", null, false); }));
+        AddPage(companionTabs, StudyPage.Todos, "我的待办", Scroll(panel));
+        AddPage(companionTabs, StudyPage.Diary, "陪伴日记", Scroll(DiaryPanel()));
+        SelectPage(companionTabs, page);
         companionWindow.Content = companionTabs;
         companionWindow.Closed += delegate {
             companionWindow = null;
             tasksView = memoriesView = null;
-            focusStatus = weatherStatus = reminderStorageStatus = null;
-            startupSettings = null;
+            focusStatus = studyProgress = reminderStorageStatus = null;
+            studyMeter = null;
+            companionTabs = null;
+            focusControls = null;
             breakAppAction = null;
             nextStudySwitch = null;
             nextStudyCard = nextStudySaveStatus = null;
@@ -48,7 +71,8 @@ internal sealed partial class ShuanglingDesktop
     }
     private static CheckBox Option(string text, bool value, Action<bool> action)
     {
-        var box = new CheckBox { Content = text, IsChecked = value, Margin = new Thickness(0, 6, 0, 6) };
+        var box = new CheckBox { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, IsChecked = value, Margin = new Thickness(0, 6, 0, 6) };
+        System.Windows.Automation.AutomationProperties.SetName(box, text);
         box.Click += delegate { action(box.IsChecked == true); };
         return box;
     }
@@ -59,21 +83,39 @@ internal sealed partial class ShuanglingDesktop
         focusStatus = Label("");
         focusStatus.FontSize = 31;
         panel.Children.Add(focusStatus);
-        var controls = new WrapPanel();
+        var controls = focusControls = new WrapPanel();
         controls.Children.Add(FormButton("25 分钟", delegate { StartFocus(25); }));
         controls.Children.Add(FormButton("50 分钟", delegate { StartFocus(50); }));
         controls.Children.Add(FormButton("暂停 / 继续", PauseOrResume));
         controls.Children.Add(FormButton("结束", EndFocus));
         panel.Children.Add(controls);
-        reminderStorageStatus = Label("");
-        panel.Children.Add(reminderStorageStatus);
-        RefreshReminderStorageStatus();
-        panel.Children.Add(FormButton("查看独立待办", OpenTodoList));
         breakAppAction = FormButton("休息中 · 打开预设应用…", OpenAppFromStudy);
         breakAppAction.MinHeight = 34;
         System.Windows.Automation.AutomationProperties.SetHelpText(breakAppAction, "选择本地预设后，还需要你单独确认才会启动。");
         panel.Children.Add(breakAppAction);
         AddNextStudyTaskControls(panel);
+        RefreshFocusStatus();
+        return panel;
+    }
+
+    private void UpdateStudyProgress()
+    {
+        if (studyProgress == null) return;
+        string count = StudyCount();
+        studyProgress.Text = count == "" ? "今天还没有学习任务" : "今日学习进度    " + count;
+        studyMeter.Value = count == "" ? 0 : 100.0 * companion.Tasks.Count(t => t != null && t.Done) / companion.Tasks.Count(t => t != null);
+    }
+
+    private StackPanel TodayPanel()
+    {
+        var panel = FormPanel();
+        panel.Children.Add(studyProgress = Heading(""));
+        panel.Children.Add(studyMeter = new ProgressBar { Height = 7, Margin = new Thickness(0,4,0,18) });
+        panel.Children.Add(tasksView = new ListBox { MinHeight = 120, MaxHeight = 200 });
+        var focus = FormButton("打开专注计时", () => OpenCompanion(StudyPage.Focus));
+        Accent(focus);
+        panel.Children.Add(focus);
+        panel.Children.Add(Heading("调整学习主题"));
         panel.Children.Add(Label("填写要学的主题，用逗号分隔。每天自动生成三项任务。"));
         var subject = new TextBox { Text = companion.Subject ?? "", MaxLength = 200, Margin = new Thickness(0, 4, 0, 3) };
         panel.Children.Add(subject);
@@ -82,8 +124,6 @@ internal sealed partial class ShuanglingDesktop
             companion.Subject = subject.Text.Trim();
             EnsureTasks(true);
         }));
-        tasksView = new ListBox { Height = 139 };
-        panel.Children.Add(tasksView);
         EnsureTasks(false);
         RefreshTasks();
         RefreshFocusStatus();
@@ -104,16 +144,12 @@ internal sealed partial class ShuanglingDesktop
         return panel;
     }
 
-    private ScrollViewer SettingsPanel()
+    private void AddVoiceAndWeather(StackPanel panel)
     {
-        var panel = FormPanel();
-        panel.Children.Add(Option("勿扰 · 保留手动互动，暂停自动玩耍和语音", companion.Quiet, SetQuiet));
         panel.Children.Add(Option("语音 · 使用 Windows 已安装的系统声音", companion.Voice, delegate(bool v) {
             companion.Voice = v; if (!v) CancelSpeech(); SaveCompanion();
         }));
         panel.Children.Add(FormButton("试听开心问候", delegate { Say("你好！今天也一起加油。", Wave, true); }));
-        panel.Children.Add(startupSettings = Option("登录 Windows 后启动并问候，关机时道别", companion.Startup, ChangeStartup));
-        RefreshStartupOptions();
         panel.Children.Add(Option("节日动画", companion.Holiday, delegate(bool v) { companion.Holiday = v; SaveCompanion(); }));
         panel.Children.Add(FormButton("试玩节日动画", delegate { if (!CompanionQuiet) Celebrate("节日快乐"); }));
         panel.Children.Add(Label("天气动作 · 下雨抖翅、天冷缩身、天热扇风。中国大陆城市支持本地搜索。"));
@@ -132,7 +168,6 @@ internal sealed partial class ShuanglingDesktop
         panel.Children.Add(row);
         weatherStatus = Label(weatherSummary);
         panel.Children.Add(weatherStatus);
-        return new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = panel };
     }
 
     private void WeatherStatus() { if (weatherStatus != null) weatherStatus.Text = weatherSummary; }
@@ -150,7 +185,7 @@ internal sealed partial class ShuanglingDesktop
             if (version != weatherLookupVersion) return;
             if (matches.Count == 0) { weatherSummary = "没有找到城市，可试试中文全名或拼音。"; return; }
             var picker = new Window { Title = "选择天气城市", Width = 440, Height = 333, WindowStartupLocation = WindowStartupLocation.CenterScreen };
-            if (companionWindow != null) picker.Owner = companionWindow;
+            if (personalityWindow != null) picker.Owner = personalityWindow;
             var panel = FormPanel();
             var results = new ListBox { Height = 200, ItemsSource = matches, SelectedIndex = 0 };
             panel.Children.Add(results);

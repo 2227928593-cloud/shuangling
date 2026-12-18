@@ -122,6 +122,11 @@ internal static class LaunchPresetTests
             handler.Calls == 2 && calls.Count == 2 && calls[1].FileName == app && !calls[1].UseShellExecute &&
             calls[1].Arguments == "", "exact no-argument application invocation");
 
+        File.WriteAllText(app, "different synthetic executable");
+        Check((await Run(tools, ToolIntent.OpenApp, application)).Text.Contains("重新预览") && calls.Count == 2,
+            "same path executable change must invalidate prior approval");
+        catalog = await presets.LoadAsync();
+        application = catalog.Entries[2].Preview(catalog.Version);
         var stale = tools.BeginRequest(ToolIntent.OpenApp);
         var staleGrant = Approve(stale, application);
         File.AppendAllText(config, " ");

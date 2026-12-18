@@ -56,10 +56,8 @@ function Run-WpfCase {
     (Read-PetField 'timer').Stop()
     [void]$type.GetMethod('OpenPersonality', $flags).Invoke($pet, @())
     $window = Read-PetField 'personalityWindow'
-    $tabs = $window.Content.Children[1]
-    $tabs.SelectedIndex = 1
     $window.UpdateLayout()
-    $chat = $tabs.Items[1].Content.Children[1].Content
+    $chat = Read-PetField 'chatPanel'
 
     $script:step = 0
     $script:storeLocked = $false

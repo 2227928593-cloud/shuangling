@@ -55,7 +55,7 @@ try {
 
     # Only the isolated source copies acquire counters and controlled test probes.
     Add-FixtureProbe 'PersonaModel.cs' '\{\s*return OutboundPolicy\.(ReplyAsync|PreviewAsync|GenerateAsync|ProposeToolAsync)\(' '{ Interlocked.Increment(ref ReminderWpfProbe.Model); return OutboundPolicy.$1(' 4
-    Add-FixtureProbe 'AgentTools.cs' '(internal async Task<ToolResult> ExecuteAsync\(Request request, AgentToolCall call, ToolApproval\.Grant grant,\s*Action appLaunchStarted\)\s*\{)' '$1 System.Threading.Interlocked.Increment(ref ReminderWpfProbe.Tool);' 1
+    Add-FixtureProbe 'AgentTools.cs' '(internal async Task<ToolResult> ExecuteAsync\(Request request, AgentToolCall call, ToolApproval\.Grant grant,\s*Action appLaunchStarted, Func<bool> allowRead = null\)\s*\{)' '$1 System.Threading.Interlocked.Increment(ref ReminderWpfProbe.Tool);' 1
     Add-FixtureProbe 'CompanionFeatures.cs' '(private void Say\([^\r\n]+\)\s*\{)' '$1 if (reminderEligible != null) { ReminderWpfProbe.Presentations++; if (ReminderWpfProbe.ThrowOnPresentation) throw new InvalidOperationException("display fixture"); }' 1
     Add-FixtureProbe 'PersonalityRuntime.cs' '(private InteractionContext SocialContext\(\)\s*\{)' '$1 if (ReminderWpfProbe.ControlActivity) return new InteractionContext { Available = true, Quiet = CompanionQuiet };' 1
     Add-FixtureProbe 'ShellRecycle.cs' '(var pet = new ShuanglingDesktop\(\);)' '$1 pet.PrepareReminderCrashTest();' 1

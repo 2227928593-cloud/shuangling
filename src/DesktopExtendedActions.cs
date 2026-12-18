@@ -23,7 +23,7 @@ internal partial class DesktopActions
             return new DesktopActionOutcome(true, "当前剪贴板文本为空。");
         bool truncated = text.Length > 4000;
         string body = truncated ? text.Substring(0, 4000) + "\n…（已截断，共 " + text.Length + " 字符）" : text;
-        return new DesktopActionOutcome(true, "剪贴板文本（" + text.Length + " 字符）：\n" + body);
+        return new DesktopActionOutcome(true, "剪贴板文本（" + text.Length + " 字符）：\n" + body, facts: truncated ? null : new[] { text });
     }
 
     protected virtual DesktopActionOutcome ExecuteWriteClipboard(string text)

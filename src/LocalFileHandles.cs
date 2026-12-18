@@ -176,6 +176,18 @@ internal sealed class LocalFileHandles : IDisposable
         }
     }
 
+    internal static string Revision(FileStream file)
+    {
+        // FILE_BASIC_INFO.ChangeTime survives restoring the previous last-write timestamp.
+        try
+        {
+            var stamp = Query(file.SafeFileHandle, 0, 40);
+            return Convert.ToBase64String(Query(file.SafeFileHandle, IdInfo, 24)) + "/" +
+                BitConverter.ToInt64(stamp, 24) + "/" + file.Length;
+        }
+        catch (Win32Exception ex) { throw new IOException("Cannot verify file identity", ex); }
+    }
+
     private static byte[] Query(SafeFileHandle handle, int kind, int size)
     {
         var data = new byte[size];

@@ -99,6 +99,7 @@ internal sealed class AgentTools
         public ToolMetadata Metadata;
         public Func<IDictionary<string, object>, bool> Validate;
         public Func<Guid, IDictionary<string, object>, Func<bool>, Task<ToolResult>> RunAsync;
+        public Func<Guid, IDictionary<string, object>, Func<bool>, Func<Action, bool>, Task<ToolResult>> CommitWrite;
         public bool Enabled = true;
         public int EnableVersion;
     }
@@ -164,6 +165,17 @@ internal sealed class AgentTools
         Register(metadata, validate, write);
     }
 
+    internal void RegisterCommitWrite(ToolMetadata metadata, Func<IDictionary<string, object>, bool> validate,
+        Func<Guid, IDictionary<string, object>, Func<bool>, Func<Action, bool>, Task<ToolResult>> write)
+    {
+        if (metadata.Access != ToolAccess.Write) throw new ArgumentException("Write metadata required.");
+        lock (gate)
+        {
+            Register(metadata, validate, null);
+            tools[metadata.Name].CommitWrite = write;
+        }
+    }
+
     private void Register(ToolMetadata metadata, Func<IDictionary<string, object>, bool> validate,
         Func<Guid, IDictionary<string, object>, Func<bool>, Task<ToolResult>> run)
     {
@@ -180,7 +192,7 @@ internal sealed class AgentTools
         {
             Registration tool;
             tools.TryGetValue(name, out tool);
-            var catalog = tool != null && tool.Enabled ? new[] { tool.Metadata } : new ToolMetadata[0];
+            var catalog = !suspended && tool != null && tool.Enabled ? new[] { tool.Metadata } : new ToolMetadata[0];
             return new Request(this, intent, requestId ?? Guid.NewGuid(), name, text, personaId(), personaVersion(),
                 tool == null ? -1 : tool.EnableVersion, requiresProposal, catalog);
         }
@@ -245,6 +257,16 @@ internal sealed class AgentTools
         }
     }
 
+    private bool suspended;
+    internal void Suspend(bool value)
+    {
+        lock (gate)
+        {
+            suspended = value;
+            foreach (var tool in tools.Values) tool.EnableVersion++;
+        }
+    }
+
     public void ChangePersonaVersion(Action update)
     {
         lock (gate) update();
@@ -280,6 +302,12 @@ internal sealed class AgentTools
         }
     }
 
+    internal bool CurrentPersona(Request request)
+    {
+        lock (gate) return request.Owner == this && request.PersonaId == personaId() &&
+            request.PersonaVersion == personaVersion();
+    }
+
     public bool TryPresent(Request request, ToolAccess access, Action present)
     {
         lock (gate)
@@ -300,7 +328,7 @@ internal sealed class AgentTools
     }
 
     internal async Task<ToolResult> ExecuteAsync(Request request, AgentToolCall call, ToolApproval.Grant grant,
-        Action appLaunchStarted)
+        Action appLaunchStarted, Func<bool> allowRead = null)
     {
         Registration tool;
         AgentToolCall approved;
@@ -320,7 +348,8 @@ internal sealed class AgentTools
         Func<bool> tryBegin = delegate {
             lock (gate)
             {
-                if (began || !IsCurrent(request, tool) || (request.RequiresProposal && !request.ProposalAccepted) ||
+                if (began || !IsCurrent(request, tool) || (allowRead != null && !allowRead()) ||
+                    (request.RequiresProposal && !request.ProposalAccepted) ||
                     (tool.Metadata.Access == ToolAccess.Write && !grant.Consume())) return false;
                 began = true;
             }
@@ -332,7 +361,18 @@ internal sealed class AgentTools
         AgentAuditOutcome outcome;
         try
         {
-            result = await tool.RunAsync(request.RequestId, approved.Arguments, tryBegin).ConfigureAwait(false);
+            bool committed = false;
+            Func<Action, bool> commit = publish => {
+                lock (gate)
+                {
+                    if (!began || committed || !IsCurrent(request, tool)) return false;
+                    committed = true;
+                    return grant.Publish(publish);
+                }
+            };
+            result = await (tool.CommitWrite == null
+                ? tool.RunAsync(request.RequestId, approved.Arguments, tryBegin)
+                : tool.CommitWrite(request.RequestId, approved.Arguments, tryBegin, commit)).ConfigureAwait(false);
             outcome = result.Status == ToolStatus.Success ? AgentAuditOutcome.Success : AgentAuditOutcome.Failed;
         }
         catch (OperationCanceledException)
@@ -378,7 +418,7 @@ internal sealed class AgentTools
 
     private bool IsCurrent(Request request, Registration tool)
     {
-        return request.PersonaId == personaId() && request.PersonaVersion == personaVersion() && tool.Enabled &&
+        return !suspended && request.PersonaId == personaId() && request.PersonaVersion == personaVersion() && tool.Enabled &&
             request.EnableVersion == tool.EnableVersion && request.Catalog.Contains(tool.Metadata);
     }
 
@@ -468,6 +508,16 @@ internal static class FocusStatusQuery
             arguments => arguments.Count == 0, arguments => read());
     }
 
+    internal sealed class LocalResult : ToolResult
+    {
+        internal readonly bool Idle;
+
+        internal LocalResult(FocusState state, string text) : base(ToolStatus.Success, text)
+        {
+            Idle = state == FocusState.Idle;
+        }
+    }
+
     public sealed class Snapshot
     {
         public readonly FocusState State;
@@ -488,9 +538,10 @@ internal static class FocusStatusQuery
                 case FocusState.Break: label = "休息中"; break;
                 case FocusState.PausedFocus: label = "专注已暂停"; break;
                 case FocusState.PausedBreak: label = "休息已暂停"; break;
-                default: label = "空闲"; break;
+                case FocusState.Idle: label = "空闲"; break;
+                default: return new ToolResult(ToolStatus.ResultUnknown, "专注状态未知。");
             }
-            return new ToolResult(ToolStatus.Success, label + " · 剩余 " + RemainingSeconds + " 秒");
+            return new LocalResult(State, label + " · 剩余 " + RemainingSeconds + " 秒");
         }
     }
 

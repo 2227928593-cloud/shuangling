@@ -176,6 +176,19 @@ internal sealed class AgentTaskScheduler
         }
     }
 
+    private DateTime suppressedThrough;
+
+    public void Suspend(DateTime now)
+    {
+        lock (gate)
+        {
+            waiting.Clear();
+            suppressedThrough = now;
+        }
+    }
+
+    internal bool HasWaiting { get { lock (gate) return waiting.Count > 0; } }
+
     public void ClearWaiting()
     {
         lock (gate) waiting.Clear();
@@ -195,6 +208,7 @@ internal sealed class AgentTaskScheduler
                 if (String.Equals(task.LastRunDate, today, StringComparison.Ordinal)) continue;
 
                 var scheduled = new DateTime(localNow.Year, localNow.Month, localNow.Day, task.Hour, task.Minute, 0, localNow.Kind);
+                if (scheduled <= suppressedThrough) continue;
                 TimeSpan diff = localNow - scheduled;
                 if (diff.TotalSeconds >= 0 && diff.TotalMinutes < TriggerWindowMinutes)
                     waiting.Add(task.Id);

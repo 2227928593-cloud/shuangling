@@ -61,12 +61,14 @@ internal partial class DesktopActions
         var sb = new StringBuilder();
         sb.Append("本地时间：").AppendLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ddd", CultureInfo.InvariantCulture));
 
+        string[] facts = null;
         var power = SystemInformation.PowerStatus;
         if (power != null)
         {
             string battery = power.BatteryChargeStatus == BatteryChargeStatus.NoSystemBattery
                 ? "台式机/无电池"
                 : Math.Round(power.BatteryLifePercent * 100) + "% (" + (power.PowerLineStatus == PowerLineStatus.Online ? "充电中" : "使用电池") + ")";
+            if (battery.Contains("%")) facts = new[] { battery.Split(' ')[0] };
             sb.Append("电源状态：").AppendLine(battery);
         }
 
@@ -81,7 +83,7 @@ internal partial class DesktopActions
 
         bool net = NetworkInterface.GetIsNetworkAvailable();
         sb.Append("网络接口：").Append(net ? "已连接" : "未连接");
-        return new DesktopActionOutcome(true, sb.ToString());
+        return new DesktopActionOutcome(true, sb.ToString(), facts: facts);
     }
 
     private static void SendVirtualKeyTap(ushort vk)

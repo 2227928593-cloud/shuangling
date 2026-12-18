@@ -1,0 +1,33 @@
+name: Windows offline replay
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare isolated Python environment
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          ./.venv/Scripts/python.exe -m pip install -r python/requirements.txt
+      - name: Build and replay with synthetic inputs
+        shell: pwsh
+        run: |
+          ./tests/test-v2.ps1
+          ./tests/test-holdout.ps1
+          ./tests/test-holdout.ps1 -Dataset b2
+          ./tests/test-holdout.ps1 -Dataset b3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline-scores
+          path: |
+            dist/benchmark.md
+            dist/benchmark.json
+            dist/holdout-*/offline.*

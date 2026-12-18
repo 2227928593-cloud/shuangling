@@ -6,7 +6,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using Forms = System.Windows.Forms;
 
 internal sealed partial class ShuanglingDesktop
 {
@@ -23,7 +22,6 @@ internal sealed partial class ShuanglingDesktop
     private long wakeGreetingAt, pendingGlanceAt, pendingGlanceUntil;
     private int pendingGlanceDirection;
     private MenuItem activityModeItem, sleepModeItem, wakeModeItem;
-    private Forms.ToolStripMenuItem trayActivityMode, traySleepMode, trayWakeMode;
     private long nextLifeCheck, nextLifeAction, nextLifeGlance, lifeGlanceAt, lifeGlanceUntil, lifeHappyUntil, lifePoseUntil, taskbarUntil;
     private int lifePose = -1, lifeGlanceDirection, lifeRound;
     private uint lastLifeApp;
@@ -32,23 +30,19 @@ internal sealed partial class ShuanglingDesktop
 
     private bool LifeCanWalk { get { return lifeEnabled && autonomyEnabled && desktopActive && !CompanionQuiet && !lifeSleeping; } }
 
-    private void AddLifeMenu(ContextMenu menu)
+    private void InitializeLife()
     {
         lifeSprites = ReadArtStrip("life.png", 4);
         seatedArtBounds = MeasureSpriteArt(seatedSprite);
         lifeEnabled = !File.Exists(lifeOffFile);
-        var options = new MenuItem { Header = "情绪与作息" };
-        var enabled = new MenuItem { Header = "生活作息", IsCheckable = true, IsChecked = lifeEnabled };
-        enabled.Click += delegate {
-            lifeEnabled = enabled.IsChecked;
-            if (!lifeEnabled) { InterruptLifestyle(); LeaveTaskbar(true); }
-            SaveToggle(lifeOffFile, !lifeEnabled);
-        };
-        options.Items.Add(enabled);
-        options.Items.Add(moodMenu);
-        AddCompanionItem(options, "坐到任务栏", delegate { SitOnTaskbar(true); });
-        AddCompanionItem(options, "离开任务栏", delegate { if (taskbarSitting) { LeaveTaskbar(true); Play(Jump); } });
-        menu.Items.Add(options);
+        UpdateMood(0);
+    }
+
+    private void ChangeLife(bool enabled)
+    {
+        lifeEnabled = enabled;
+        if (!enabled) { InterruptLifestyle(); LeaveTaskbar(true); }
+        SaveToggle(lifeOffFile, !lifeEnabled);
         UpdateMood(0);
     }
 
@@ -57,35 +51,9 @@ internal sealed partial class ShuanglingDesktop
         return local.Hour >= 23 || local.Hour < 7;
     }
 
-    private void AddStateMenu(ContextMenu menu)
-    {
-        var group = new MenuItem { Header = "状态切换" };
-        activityModeItem = new MenuItem { Header = "自由活动", IsCheckable = true };
-        sleepModeItem = new MenuItem { Header = "睡觉", IsCheckable = true };
-        wakeModeItem = new MenuItem { Header = "叫醒" };
-        activityModeItem.Click += delegate { ResumeLife(); };
-        sleepModeItem.Click += delegate { SleepManually(); };
-        wakeModeItem.Click += delegate { WakeManually(); };
-        group.Items.Add(activityModeItem); group.Items.Add(sleepModeItem); group.Items.Add(wakeModeItem);
-        menu.Items.Add(group);
-        RefreshStateMenu();
-    }
-
-    private void AddTrayStateMenu(Forms.ContextMenuStrip menu)
-    {
-        var group = new Forms.ToolStripMenuItem("状态切换");
-        trayActivityMode = new Forms.ToolStripMenuItem("自由活动", null, delegate { ResumeLife(); });
-        traySleepMode = new Forms.ToolStripMenuItem("睡觉", null, delegate { SleepManually(); });
-        trayWakeMode = new Forms.ToolStripMenuItem("叫醒", null, delegate { WakeManually(); });
-        group.DropDownItems.AddRange(new Forms.ToolStripItem[] { trayActivityMode, traySleepMode, trayWakeMode });
-        menu.Items.Add(group);
-        RefreshStateMenu();
-    }
-
     private void RefreshStateMenu()
     {
         if (activityModeItem != null) { activityModeItem.IsChecked = !lifeSleeping; sleepModeItem.IsChecked = lifeSleeping; wakeModeItem.IsEnabled = lifeSleeping; }
-        if (trayActivityMode != null) { trayActivityMode.Checked = !lifeSleeping; traySleepMode.Checked = lifeSleeping; trayWakeMode.Enabled = lifeSleeping; }
     }
 
     private void SleepManually()

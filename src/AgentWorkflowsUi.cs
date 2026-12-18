@@ -108,7 +108,8 @@ internal sealed partial class ShuanglingDesktop
 
     private void StartStudyWorkflow()
     {
-        if (socialRequest != null || FocusSnapshot().State != FocusState.Idle)
+        int generation = taskManager.Generation;
+        if (taskManager.Busy || socialRequest != null || FocusSnapshot().State != FocusState.Idle)
         {
             SocialStatus("请先结束当前任务或专注计时。");
             return;
@@ -122,7 +123,7 @@ internal sealed partial class ShuanglingDesktop
             RecordRun("学习 · 启动专注", "user_denied");
             return;
         }
-        if (socialRequest != null || FocusSnapshot().State != FocusState.Idle)
+        if (generation != taskManager.Generation || taskManager.Busy || socialRequest != null || FocusSnapshot().State != FocusState.Idle)
         {
             SocialStatus("任务状态已变化，未启动专注。");
             return;
@@ -134,6 +135,7 @@ internal sealed partial class ShuanglingDesktop
 
     private async void RunWorkflowFromUi(AgentWorkflow workflow)
     {
+        if (RuntimeBlocked()) return;
         if (socialRequest != null)
         {
             SocialStatus("当前已有任务在运行，" + StopHint + "。");
@@ -141,6 +143,7 @@ internal sealed partial class ShuanglingDesktop
         }
         string reason = "failed";
         var request = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        taskManager.Begin(RunSource.Workflow, workflow.Name, identities.Active.Id, request, workflow.Steps.Count).Phase = RunPhase.Running;
         socialRequest = request;
         if (stopAgentButton != null) stopAgentButton.IsEnabled = true;
 
@@ -173,7 +176,7 @@ internal sealed partial class ShuanglingDesktop
                     SocialStatus("工作流 · 第 " + (lines.Count - 1) + " / " + workflow.Steps.Count + " 步");
                     ShowTaskResult(String.Join("\n\n", lines));
                 }),
-                request.Token);
+                request.Token, taskManager.Current);
             reason = result.Reason;
 
             if (revision != personalityVersion || window != personalityWindow) return;
@@ -189,9 +192,9 @@ internal sealed partial class ShuanglingDesktop
         }
         catch (OperationCanceledException)
         {
-            reason = "cancelled";
+            reason = taskManager.Current.Finish("cancelled");
             if (revision == personalityVersion && window == personalityWindow)
-                SocialStatus("工作流已取消或超时。");
+                SocialStatus("工作流 · " + AgentRunLog.Status(reason) + "，已提交的操作不会撤回。");
         }
         catch (Exception)
         {
@@ -200,6 +203,7 @@ internal sealed partial class ShuanglingDesktop
         }
         finally
         {
+            reason = taskManager.End(request, reason);
             RecordRun("工作流 · " + workflow.Name, reason);
             if (socialRequest == request) socialRequest = null;
             if (stopAgentButton != null) stopAgentButton.IsEnabled = false;

@@ -1,0 +1,4 @@
+{"live":true,"freeze":"25311B768B2CF6721A634F2B6E53D577E61F7DE5FC8261DCE46915353861AD53","Budget":650000,"Output":1024,"ReserveSize":32768,"Model":"gpt-6-sol"}
+{"run":"-2-cs","request":1,"pending":32768,"total":0,"bytes":6870}
+{"run":"-2-cs","id":-2,"group":"pre","engine":"cs","reason":"InvalidOperationException","completed":false,"reached":false,"pass":false,"early":false,"faults":0,"interrupted":false,"conflict":false,"effects":"","proposedGoal":false,"proposed":0,"correct":0,"argsOK":0,"trace":[],"requests":1,"input":0,"output":0,"total":0,"ms":3200,"fatal":"missing_or_invalid_usage"}
+{"stop":"missing_or_invalid_usage","run":"-2-cs","total":0,"pending":32768}

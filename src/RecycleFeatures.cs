@@ -15,11 +15,9 @@ internal sealed partial class ShuanglingDesktop
     private bool recycleHover, recycleBusy;
     private long recycleHoverAt, recycleFinishedAt;
 
-    private void AddRecycleMenu(ContextMenu menu)
+    private void OpenRecycleBin()
     {
-        var item = new MenuItem { Header = "打开 Windows 回收站" };
-        item.Click += delegate { Process.Start(new ProcessStartInfo("explorer.exe", "shell:RecycleBinFolder") { UseShellExecute = true }); };
-        menu.Items.Add(item);
+        Process.Start(new ProcessStartInfo("explorer.exe", "shell:RecycleBinFolder") { UseShellExecute = true });
     }
 
     private void ConnectRecycleDrop(UIElement surface)

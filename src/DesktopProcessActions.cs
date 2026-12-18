@@ -120,9 +120,12 @@ internal partial class DesktopActions
         var sb = new StringBuilder();
         sb.Append(filter.Length > 0 ? "匹配「" + filter + "」的进程" : "内存占用前 " + ordered.Length + " 的进程")
           .AppendLine("（按内存降序）：");
+        string[] facts = null;
         foreach (var item in ordered)
         {
             double mb = item.Item3 / (1024.0 * 1024.0);
+            if (facts == null && filter.Length == 0)
+                facts = new[] { item.Item1, mb.ToString("0.0", CultureInfo.InvariantCulture) };
             sb.Append("  - ").Append(item.Item1)
               .Append(" (PID ").Append(item.Item2).Append(") · ")
               .Append(mb.ToString("0.0", CultureInfo.InvariantCulture)).Append(" MB");
@@ -130,7 +133,7 @@ internal partial class DesktopActions
                 sb.Append(" · ").Append(item.Item4);
             sb.AppendLine();
         }
-        return new DesktopActionOutcome(true, sb.ToString().Trim());
+        return new DesktopActionOutcome(true, sb.ToString().Trim(), facts: facts);
     }
 
     protected virtual DesktopActionOutcome ExecuteStopProcess(int pid, bool force)

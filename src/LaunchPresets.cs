@@ -36,6 +36,7 @@ internal sealed class LaunchPresets
     public sealed class Preset
     {
         public readonly string Tool, Id, Name, Target, Host;
+        internal string Revision;
 
         public Preset(string tool, string id, string name, string target, string host)
         {
@@ -108,7 +109,7 @@ internal sealed class LaunchPresets
         }
         string version;
         using (var sha = SHA256.Create())
-            version = Convert.ToBase64String(sha.ComputeHash(bytes)) + "/" + File.GetLastWriteTimeUtc(path).Ticks;
+            version = Convert.ToBase64String(sha.ComputeHash(bytes)) + "/" + LocalFileHandles.Revision(stream);
 
         XElement root;
         // Decode explicitly so the configuration has one encoding and an optional UTF-8 BOM.
@@ -144,7 +145,17 @@ internal sealed class LaunchPresets
             else if (web) problem = TryUrlHost(rawTarget, out host) ? null : "需要合法的绝对 HTTPS 地址。";
             else problem = CheckAppPath(rawTarget, out target);
 
-            if (problem == null) entries.Add(new Preset(row.Tool, id, name, target, host));
+            if (problem == null)
+            {
+                var preset = new Preset(row.Tool, id, name, target, host);
+                if (!web)
+                {
+                    using (var file = File.Open(target, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        preset.Revision = LocalFileHandles.Revision(file);
+                    version += "/" + preset.Revision;
+                }
+                entries.Add(preset);
+            }
             else notices.Add(label + "：" + problem);
         }
         return new Catalog(version, entries.ToArray(), notices.ToArray());
@@ -194,6 +205,11 @@ internal sealed class LaunchPresets
                             string checkedTarget;
                             if (CheckAppPath(preset.Target, out checkedTarget) != null || checkedTarget != preset.Target)
                                 return Refresh();
+                            using (var file = File.Open(checkedTarget, FileMode.Open, FileAccess.Read, FileShare.Read))
+                            {
+                                if (LocalFileHandles.Revision(file) != preset.Revision) return Refresh();
+                                return action();
+                            }
                         }
                         return action();
                     }).ConfigureAwait(false);

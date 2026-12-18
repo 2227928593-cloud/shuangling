@@ -134,7 +134,7 @@ internal sealed class FileRoots
             bytes = buffer.ToArray();
         }
         using (var sha = SHA256.Create())
-            version = Convert.ToBase64String(sha.ComputeHash(bytes)) + "/" + File.GetLastWriteTimeUtc(path).Ticks;
+            version = Convert.ToBase64String(sha.ComputeHash(bytes)) + "/" + LocalFileHandles.Revision(stream);
         var content = new UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF');
         using (var reader = JsonReaderWriterFactory.CreateJsonReader(Encoding.UTF8.GetBytes(content), new XmlDictionaryReaderQuotas()))
         {

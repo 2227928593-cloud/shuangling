@@ -21,7 +21,43 @@ internal sealed partial class ShuanglingDesktop
     private AgentRunLog agentRunLog;
     private CheckBox autoControlOption, autonomousWatchOption;
     private CheckBox pythonPlannerOption, pythonMemoryOption, nativeToolsOption;
-    private Button stopAgentButton;
+    private Button stopAgentButton, emergencyToggle;
+    private readonly LocalEventDispatcher events = new LocalEventDispatcher();
+    private readonly AgentTaskManager taskManager = new AgentTaskManager();
+
+    private void SetEmergencyStop(bool halt)
+    {
+        if (agentTools != null) agentTools.Suspend(halt);
+        OutboundPolicy.Invalidate();
+        if (halt)
+        {
+            InvalidateLocalApp();
+            socialEvent = null;
+            taskManager.Halt();
+            if (agentScheduler != null) agentScheduler.Suspend(DateTime.Now);
+            ClearAutonomousSuggestion();
+            if (socialRequest != null) socialRequest.Cancel();
+        }
+        else
+        {
+            if (agentScheduler != null) agentScheduler.Suspend(DateTime.Now);
+            taskManager.Resume();
+        }
+        if (emergencyToggle != null)
+        {
+            emergencyToggle.Content = halt ? "恢复调度" : "全部急停";
+            emergencyToggle.Visibility = halt || assistantTabs.IsVisible || stopAgentButton.IsEnabled
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+        SocialStatus(halt ? "调度已停止，已提交的操作可能仍会完成。" : "已恢复调度，未重放已取消任务。");
+    }
+
+    private bool RuntimeBlocked()
+    {
+        if (!taskManager.Busy) return false;
+        SocialStatus(taskManager.Halted ? "调度已停止，请先恢复调度。" : "已有任务正在运行。");
+        return true;
+    }
     private Border autonomousBanner;
     private TextBlock autonomousBannerText;
     private MenuItem autonomousActionMenuItem;
@@ -30,18 +66,17 @@ internal sealed partial class ShuanglingDesktop
     private long nextAutonomousWatchTick;
     private bool autonomousWatchBusy;
 
-    private void InitializeAgentFeatures(string directory, ContextMenu menu)
+    private void InitializeAgentFeatures(string directory)
     {
         agentRunLog = new AgentRunLog(directory);
         InitializeScheduler(directory);
         InitializeWorkflows(directory);
         autonomousActionMenuItem = new MenuItem
         {
-            Header = "接手处理巡检建议",
+            Header = "查看待处理建议",
             Visibility = Visibility.Collapsed
         };
-        autonomousActionMenuItem.Click += delegate { AcceptAutonomousSuggestion(); };
-        menu.Items.Add(autonomousActionMenuItem);
+        autonomousActionMenuItem.Click += delegate { Navigate(Page.Execute); };
     }
 
     private void RegisterEmergencyStopHotkey(HwndSource source)
@@ -63,12 +98,7 @@ internal sealed partial class ShuanglingDesktop
         if (msg == WmHotkey && wParam.ToInt32() == EmergencyHotkeyId)
         {
             handled = true;
-            if (socialRequest != null)
-            {
-                socialRequest.Cancel();
-                SocialStatus("已发出停止信号，已提交的操作可能仍会完成。");
-                SpeakDialogue("正在停止当前任务。", false);
-            }
+            SetEmergencyStop(true);
         }
         return IntPtr.Zero;
     }
@@ -111,7 +141,7 @@ internal sealed partial class ShuanglingDesktop
         {
             autonomousActionMenuItem.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (visible)
-                autonomousActionMenuItem.Header = "接手排查：" + PersonalityStore.Limit(pendingAutonomousSignal.SuggestedGoal, 22);
+                autonomousActionMenuItem.Header = "查看建议：" + PersonalityStore.Limit(pendingAutonomousSignal.SuggestedGoal, 22);
         }
         if (autonomousBanner == null || autonomousBannerText == null) return;
         autonomousBanner.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
@@ -127,16 +157,27 @@ internal sealed partial class ShuanglingDesktop
 
     private void AcceptAutonomousSuggestion()
     {
+        if (RuntimeBlocked() || socialRequest != null) return;
+        if (agentScheduler != null && agentScheduler.HasWaiting)
+        {
+            SocialStatus("有定时任务正在等待，请稍后接手。");
+            return;
+        }
         var signal = pendingAutonomousSignal;
         if (signal == null || String.IsNullOrEmpty(signal.SuggestedGoal)) return;
+        if (!identities.Data.AutonomousWatch || identities.Data.Quiet || CompanionQuiet || lifeSleeping)
+        {
+            ClearAutonomousSuggestion();
+            return;
+        }
+        events.Accepted++;
         string goal = signal.SuggestedGoal;
         ClearAutonomousSuggestion();
-        OpenPersonality();
-        if (personalityTabs != null) personalityTabs.SelectedIndex = 1;
+        Navigate(Page.Execute);
         if (PersonaModel.Configured(identities.Data))
-            RequestAgentTask(goal);
+            RequestAgentTask(goal, suggestion: true);
         else
-            RequestDesktopPerception(goal);
+            RequestDesktopPerception(goal, suggestion: true);
     }
 
     private string StopHint
@@ -162,16 +203,18 @@ internal sealed partial class ShuanglingDesktop
         runHistory = Label("");
         var history = new Expander { Header = "最近 20 次执行记录（仅本机）", Content = runHistory,
             Margin = new Thickness(0, 8, 0, 0) };
-        history.Expanded += delegate { runHistory.Text = agentRunLog.Recent(); };
+        history.Expanded += delegate { runHistory.Text = events.Summary() + "\n" + agentRunLog.Recent(); };
         return history;
     }
 
-    private void RecordRun(string goal, string reason, AgentLoopResult result = null)
+    private void RecordRun(string goal, string reason, AgentLoopResult result = null, TaskRun run = null)
     {
         if (agentRunLog == null) return;
-        if (!agentRunLog.Append(goal, result ?? new AgentLoopResult(reason == "completed", reason, "", "calm", "idle", null, null)))
+        if (result != null && result.StoppedReason != reason)
+            result = new AgentLoopResult(false, reason, "", "calm", "idle", result.Steps, null);
+        if (!agentRunLog.Append(goal, result ?? new AgentLoopResult(reason == "completed", reason, "", "calm", "idle", null, null), run))
             SocialStatus("执行记录保存失败，请检查目录写入权限。");
-        if (runHistory != null && runHistory.IsVisible) runHistory.Text = agentRunLog.Recent();
+        if (runHistory != null && runHistory.IsVisible) runHistory.Text = events.Summary() + "\n" + agentRunLog.Recent();
     }
 
     private AgentSession runningSession;
@@ -217,8 +260,9 @@ internal sealed partial class ShuanglingDesktop
         return new Expander { Header = "Python 任务暂停与恢复", Content = panel };
     }
 
-    private async void RequestAgentTask(string goal, string scheduleName = null, SavedTask saved = null)
+    private async void RequestAgentTask(string goal, string scheduleName = null, SavedTask saved = null, bool suggestion = false)
     {
+        if (RuntimeBlocked()) return;
         string trimmed = (goal ?? "").Trim();
         if (trimmed.Length == 0)
         {
@@ -232,7 +276,7 @@ internal sealed partial class ShuanglingDesktop
         }
         if (!PersonaModel.Configured(identities.Data))
         {
-            ShowTaskResult("当前未配置大模型 API，无法启动多步自主规划。\n请先在「主动设置与模型」填写支持视觉的 Chat Completions 地址与模型名，并设置环境变量 SHUANGLING_API_KEY。\n（你现在仍然可以直接使用「读取桌面」「打开应用」「切到已打开的应用」「最大化窗口」等本地能力。）");
+            ShowTaskResult("当前未配置大模型 API，无法启动多步自主规划。\n请先在「设置中心 → AI 与模型」填写支持视觉的 Chat Completions 地址与模型名，并设置环境变量 SHUANGLING_API_KEY。\n（你现在仍然可以直接使用「读取桌面」「打开应用」「切到已打开的应用」「最大化窗口」等本地能力。）");
             SocialStatus("请先配置模型 API 再运行多步自主任务。");
             return;
         }
@@ -250,39 +294,39 @@ internal sealed partial class ShuanglingDesktop
         bool includeShot = identities.Data.DesktopScreenshot;
         bool usePython = scheduleName == null && pythonPlannerOption != null && pythonPlannerOption.IsChecked == true;
         var session = runningSession = usePython ? new AgentSession(profile.Id, trimmed, saved) : null;
+        var run = taskManager.Begin(saved != null ? RunSource.Recovery : scheduleName != null ? RunSource.Scheduled :
+            suggestion ? RunSource.Suggestion : RunSource.Manual, trimmed, profile.Id, request, usePython ? 10 : 6,
+            session == null ? null : session.State.id, saved == null ? 0 : saved.next - 1);
         bool native = usePython && nativeToolsOption.IsChecked == true;
         var notes = usePython && pythonMemoryOption.IsChecked == true
             ? identities.MemoryFor(profile.Id).Notes.ToArray() : new string[0];
-        if (usePython) runName = "[Python] " + runName;
+        if (usePython)
+        {
+            request.CancelAfter(TimeSpan.FromSeconds(120));
+            runName = "[Python] " + runName;
+        }
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        var gateway = new PlanningGateway(personaModel, identities, usePython, native, includeShot, notes);
+        Func<string> metrics = () => "本次用时 " + elapsed.Elapsed.TotalSeconds.ToString("0.0") +
+            " 秒 · 规划 " + gateway.Calls + " 次 · Token " + (gateway.Reported == 0 ? "未报告" :
+            gateway.Tokens + (gateway.Reported == gateway.Calls ? "" : "（部分）"));
         var liveLines = new List<string>();
         liveLines.Add("任务目标：" + runName);
         liveLines.Add("正在观察桌面并规划第 1 步…（" + StopHint + "）");
         ShowTaskResult(String.Join("\n", liveLines));
         SocialStatus("自主任务运行中（" + StopHint + "）…");
 
-        identities.MemoryFor(profile.Id).AddTurn("user", "[自主任务] " + trimmed, DateTime.UtcNow);
-        SavePersonality();
-        RefreshSocialHistory();
-
         try
         {
-            var runner = new AgentLoopRunner(desktopPerception, desktopActions,
-                (ctx, ct) => usePython
-                    ? personaModel.PlanWithPythonAsync(identities, ctx, includeShot, ct, native, notes)
-                    : personaModel.PlanAgentStepAsync(
-                    identities,
-                    ctx.Goal,
-                    ctx.ToolCatalogText,
-                    ctx.HistoryText,
-                    ctx.Snapshot != null ? ctx.Snapshot.ToModelContextText() : "",
-                    includeShot && ctx.Snapshot != null ? ctx.Snapshot.ScreenshotJpegBase64 : null,
-                    ctx.StepIndex,
-                    ctx.MaxSteps,
-                    ct));
-
+            var runner = new AgentLoopRunner(desktopPerception, desktopActions, gateway.PlanAsync);
             var options = new AgentLoopOptions
             {
-                MaxSteps = 6,
+                MaxSteps = usePython ? 10 : 6,
+                Activity = (step, action) => Dispatcher.InvokeAsync(() => {
+                    if (socialRequest != request || revision != personalityVersion || window != personalityWindow || result != null) return;
+                    SocialStatus("第 " + step + " 步 · " + action);
+                }),
+                Run = run,
                 Session = session,
                 AutoApproveStandard = saved == null && identities.Data.AutoControl,
                 IncludeScreenshot = includeShot
@@ -304,25 +348,22 @@ internal sealed partial class ShuanglingDesktop
                         risk == ActionRiskLevel.HighRisk ? MessageBoxImage.Warning : MessageBoxImage.Question) == MessageBoxResult.Yes;
                 }).Task,
                 trace => Dispatcher.InvokeAsync(() => {
-                    if (socialRequest != request || revision != personalityVersion || window != personalityWindow) return;
+                    if (socialRequest != request || revision != personalityVersion || window != personalityWindow || result != null) return;
                     if (liveLines.Count == 2 && liveLines[1].StartsWith("正在观察桌面", StringComparison.Ordinal))
                         liveLines.RemoveAt(1);
                     liveLines.Add(trace.FormatLine());
-                    ShowTaskResult(String.Join("\n", liveLines));
+                    ShowTaskResult(String.Join("\n", liveLines) + "\n" + metrics());
                     SocialStatus("自主任务 · 第 " + trace.StepNumber + " / " + options.MaxSteps + " 步");
                 }),
                 request.Token);
 
-            reason = result.StoppedReason;
+            reason = run.Finish(result.StoppedReason);
             if (revision != personalityVersion || window != personalityWindow) return;
             if (result.LastSnapshot != null) lastDesktopSnapshot = result.LastSnapshot;
 
-            ShowTaskResult("任务目标：" + runName + "\n" + result.FormatTranscript());
+            ShowTaskResult("任务目标：" + runName + "\n" + result.FormatTranscript() + "\n" + AgentRunLog.Status(reason) + " · " + metrics());
             if (!String.IsNullOrEmpty(result.FinalReply))
             {
-                identities.MemoryFor(profile.Id).AddTurn("assistant", result.FinalReply, DateTime.UtcNow);
-                SavePersonality();
-                RefreshSocialHistory();
                 SocialRender(new PersonaReply
                 {
                     Text = result.FinalReply,
@@ -335,10 +376,10 @@ internal sealed partial class ShuanglingDesktop
         }
         catch (OperationCanceledException)
         {
-            reason = "cancelled";
+            reason = run.Finish("cancelled");
             if (revision == personalityVersion && window == personalityWindow)
             {
-                liveLines.Add("[已停止] 用户手动中止或任务超时。");
+                liveLines.Add("[" + AgentRunLog.Status(reason) + "] 已停止后续操作，已提交的操作不会撤回。");
                 ShowTaskResult(String.Join("\n", liveLines));
                 SocialStatus("自主任务已停止。");
             }
@@ -364,7 +405,7 @@ internal sealed partial class ShuanglingDesktop
         }
         finally
         {
-            FinishAgentRun(session, request, runName, reason, result);
+            FinishAgentRun(session, request, runName, run.Finish(reason), result);
         }
     }
 
@@ -377,7 +418,9 @@ internal sealed partial class ShuanglingDesktop
             try { await session.Update("close", reason: reason); }
             catch (PythonPlannerException) { SocialStatus("任务记录未能关闭，请检查本地存储。"); }
         }
-        RecordRun(runName, reason, result);
+        var run = taskManager.Current;
+        reason = taskManager.End(request, reason);
+        RecordRun(runName, reason, result, run);
         if (socialRequest == request) socialRequest = null;
         if (stopAgentButton != null) stopAgentButton.IsEnabled = socialRequest != null;
         request.Dispose();
@@ -385,17 +428,20 @@ internal sealed partial class ShuanglingDesktop
 
     private async void AutonomousWatchTick(long clockNow)
     {
-        if (identities == null || !identities.Data.AutonomousWatch || autonomousWatchBusy || socialRequest != null) return;
+        if (taskManager.Busy || identities == null || !identities.Data.AutonomousWatch || autonomousWatchBusy || socialRequest != null) return;
         if (clockNow < nextAutonomousWatchTick) return;
         nextAutonomousWatchTick = clockNow + 30000;
 
         if (identities.Data.Quiet || CompanionQuiet || lifeSleeping) return;
+        int revision = personalityVersion;
+        int generation = taskManager.Generation;
         autonomousWatchBusy = true;
         try
         {
             using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
             {
                 DesktopSnapshot snap = await desktopPerception.CaptureAsync(false, false, 640, cts.Token);
+                if (revision != personalityVersion || taskManager.Busy || generation != taskManager.Generation || !identities.Data.AutonomousWatch || identities.Data.Quiet || CompanionQuiet || lifeSleeping) return;
                 AutonomousSignal signal = autonomousWatcher.Evaluate(DateTime.UtcNow, snap);
                 if (signal == null)
                 {
@@ -404,8 +450,8 @@ internal sealed partial class ShuanglingDesktop
                     if (DesktopActions.TryReadMemoryStatus(out memLoad, out usedGb, out totalGb))
                         signal = autonomousWatcher.EvaluateResources(DateTime.UtcNow, memLoad);
                 }
-                if (signal != null && !String.IsNullOrEmpty(signal.SuggestedBubble) && socialRequest == null)
-                {
+                if (signal == null || String.IsNullOrEmpty(signal.SuggestedBubble)) return;
+                events.Publish(TriggerKind.Suggestion, socialRequest == null, () => {
                     if (!String.IsNullOrEmpty(signal.SuggestedGoal))
                     {
                         pendingAutonomousSignal = signal;
@@ -418,7 +464,7 @@ internal sealed partial class ShuanglingDesktop
                         Action = "inspect",
                         Initiate = true
                     }, true);
-                }
+                }, signal.Signature);
             }
         }
         catch (Exception) { }

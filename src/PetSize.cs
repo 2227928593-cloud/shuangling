@@ -4,7 +4,6 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Controls;
-using Forms = System.Windows.Forms;
 
 internal sealed partial class ShuanglingDesktop
 {
@@ -13,7 +12,6 @@ internal sealed partial class ShuanglingDesktop
     private readonly string petSizeFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.size");
     private int petSize = 100;
     private MenuItem sizeMenu;
-    private Forms.ToolStripMenuItem traySizeMenu;
 
     private void LoadPetSize()
     {
@@ -74,7 +72,7 @@ internal sealed partial class ShuanglingDesktop
         breathing.CenterY = Height * 139 / DefaultPetHeight;
     }
 
-    private void AddPetSizeMenu(ContextMenu target)
+    private void AddPetSizeMenu(MenuItem target)
     {
         sizeMenu = new MenuItem { Header = "桌宠大小" };
         foreach (int percent in PetSizes)
@@ -88,25 +86,9 @@ internal sealed partial class ShuanglingDesktop
         SyncPetSizeMenus();
     }
 
-    private void AddPetSizeTray(Forms.ContextMenuStrip target)
-    {
-        traySizeMenu = new Forms.ToolStripMenuItem("桌宠大小");
-        foreach (int percent in PetSizes)
-        {
-            int selected = percent;
-            var option = new Forms.ToolStripMenuItem(percent + "%") { Tag = percent };
-            option.Click += delegate { ApplyPetSize(selected); };
-            traySizeMenu.DropDownItems.Add(option);
-        }
-        target.Items.Add(traySizeMenu);
-        SyncPetSizeMenus();
-    }
-
     private void SyncPetSizeMenus()
     {
         if (sizeMenu != null)
             foreach (MenuItem item in sizeMenu.Items) item.IsChecked = (int)item.Tag == petSize;
-        if (traySizeMenu != null)
-            foreach (Forms.ToolStripMenuItem item in traySizeMenu.DropDownItems) item.Checked = (int)item.Tag == petSize;
     }
 }

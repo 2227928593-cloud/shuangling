@@ -113,7 +113,7 @@ internal sealed partial class ShuanglingDesktop
 
     private void PollScheduledTasksTick(long clockNow)
     {
-        if (agentScheduler == null || clockNow < nextSchedulePollTick) return;
+        if (taskManager.Halted || agentScheduler == null || clockNow < nextSchedulePollTick) return;
         nextSchedulePollTick = clockNow + 15000;
         if (identities == null || identities.Data.Quiet || CompanionQuiet || lifeSleeping)
         {
@@ -122,16 +122,17 @@ internal sealed partial class ShuanglingDesktop
         }
 
         ScheduledAgentTask due;
-        try { due = agentScheduler.TakeDue(DateTime.Now, socialRequest != null); }
+        try { due = agentScheduler.TakeDue(DateTime.Now, taskManager.Busy || socialRequest != null); }
         catch (InvalidOperationException error) { SocialStatus(error.Message); return; }
         if (due == null) return;
         RefreshScheduledTaskList();
-        ExecuteScheduledTask(due);
+        events.Publish(due.Mode == "notify" ? TriggerKind.Schedule : TriggerKind.Observation,
+            !taskManager.Busy && socialRequest == null, () => ExecuteScheduledTask(due));
     }
 
     private void ExecuteScheduledTask(ScheduledAgentTask task)
     {
-        if (task == null) return;
+        if (task == null || RuntimeBlocked()) return;
         if (socialRequest != null) { SocialStatus("当前任务尚未结束，请稍后试跑。"); return; }
         if (task.Mode == "notify")
         {
@@ -142,8 +143,7 @@ internal sealed partial class ShuanglingDesktop
         }
         if (task.Mode == "observe")
         {
-            OpenPersonality();
-            if (personalityTabs != null) personalityTabs.SelectedIndex = 1;
+            Navigate(Page.Execute);
             RequestDesktopPerception(task.Goal, task.Name);
             return;
         }
@@ -161,8 +161,7 @@ internal sealed partial class ShuanglingDesktop
                 }, true);
                 return;
             }
-            OpenPersonality();
-            if (personalityTabs != null) personalityTabs.SelectedIndex = 1;
+            Navigate(Page.Execute);
             RequestAgentTask(task.Goal, task.Name);
         }
     }

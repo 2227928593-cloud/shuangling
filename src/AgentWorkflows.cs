@@ -258,7 +258,7 @@ internal sealed class AgentWorkflowStore
         bool autoApproveStandard,
         Func<int, ActionRiskLevel, string, string, Task<bool>> confirmAsync,
         Action<string> onStepLine,
-        CancellationToken cancel)
+        CancellationToken cancel, TaskRun run = null)
     {
         if (workflow == null || workflow.Steps == null || workflow.Steps.Count == 0)
             return new WorkflowRunResult(false, "工作流为空，无法执行。", new string[0]);
@@ -287,6 +287,7 @@ internal sealed class AgentWorkflowStore
 
             if (needsConfirm)
             {
+                if (run != null) run.Phase = RunPhase.WaitingApproval;
                 bool ok = confirmAsync != null && await confirmAsync(index, risk, step.Tool, argsText).ConfigureAwait(false);
                 cancel.ThrowIfCancellationRequested();
                 if (!ok)
@@ -299,7 +300,18 @@ internal sealed class AgentWorkflowStore
             }
 
             cancel.ThrowIfCancellationRequested();
+            if (run != null)
+            {
+                run.Phase = RunPhase.Submitted;
+                if (run.Source == RunSource.Workflow) run.Step = index;
+            }
             var outcome = await actions.ExecuteAsync(step.Tool, step.Arguments, false, cancel).ConfigureAwait(false);
+            if (run != null)
+            {
+                run.Phase = RunPhase.Verifying;
+                run.Wrote |= outcome.Success && risk != ActionRiskLevel.ReadOnly;
+                if (run.Source == RunSource.Workflow) run.Checkpoint = index;
+            }
             string line = "[步骤 " + index + "] " + step.Tool + " → " + AgentRunLog.Status(outcome.Reason) + "\n" + outcome.Summary;
             lines.Add(line);
             if (onStepLine != null) onStepLine(line);

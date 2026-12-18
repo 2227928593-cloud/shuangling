@@ -80,16 +80,11 @@ internal sealed partial class ShuanglingDesktop : Window
     private readonly Random random = new Random();
     private readonly Queue<int> clickReactions = new Queue<int>();
     private readonly MenuItem activityStatus = new MenuItem { IsEnabled = false };
-    private readonly MenuItem normalLayerMenu = new MenuItem { Header = "普通", IsCheckable = true };
+    private readonly MenuItem normalLayerMenu = new MenuItem { Header = "正常显示", IsCheckable = true };
     private readonly MenuItem alwaysOnTopMenu = new MenuItem { Header = "始终置顶", IsCheckable = true };
     private readonly MenuItem fullScreenMenu = new MenuItem { Header = "仅全屏时置顶", IsCheckable = true };
-    private readonly MenuItem autonomyMenu = new MenuItem { Header = "自主行动", IsCheckable = true };
-    private readonly MenuItem freeRoamMenu = new MenuItem { Header = "置顶时自由走动", IsCheckable = true };
-    private readonly Forms.ToolStripMenuItem trayNormalLayerMenu = new Forms.ToolStripMenuItem("普通");
-    private readonly Forms.ToolStripMenuItem trayAlwaysOnTopMenu = new Forms.ToolStripMenuItem("始终置顶");
-    private readonly Forms.ToolStripMenuItem trayFullScreenMenu = new Forms.ToolStripMenuItem("仅全屏时置顶");
-    private readonly Forms.ToolStripMenuItem trayAutonomyMenu = new Forms.ToolStripMenuItem("自主行动");
-    private readonly Forms.ToolStripMenuItem trayFreeRoamMenu = new Forms.ToolStripMenuItem("置顶时自由走动");
+    private readonly MenuItem autonomyMenu = new MenuItem { Header = "桌宠自动活动", IsCheckable = true };
+    private readonly MenuItem freeRoamMenu = new MenuItem { Header = "置顶时允许走动", IsCheckable = true };
     private readonly string autonomyOffFile = Path.Combine(
         Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.autonomy-off");
     private readonly string fullScreenFile = Path.Combine(
@@ -167,34 +162,19 @@ internal sealed partial class ShuanglingDesktop : Window
         Left = desktop.Right - Width - 24;
         Top = desktop.Bottom - Height - 12;
 
-        var menu = new ContextMenu();
-        AddStateMenu(menu);
-        AddToyMenu(menu);
-        menu.Items.Add(new Separator());
         autonomyEnabled = !File.Exists(autonomyOffFile);
         alwaysOnTop = File.Exists(alwaysOnTopFile);
         floatInFullScreen = File.Exists(fullScreenFile);
         freeRoamEnabled = !File.Exists(roamOffFile);
-        AddLayerAndBehaviorMenu(menu);
-        AddPetSizeMenu(menu);
-        AddCompanionMenu(menu);
-        AddQuickStartup(menu);
-        AddRecycleMenu(menu);
-        AddShellRecycleMenu(menu);
-        AddLifeMenu(menu);
-        InitializePersonality(menu);
-        proactiveSwitch.IsChecked = identities.Data.Proactive;
-        proactiveSwitch.Click += delegate { SetProactive(proactiveSwitch.IsChecked); };
-        menu.Items.Add(proactiveSwitch);
+        InitializeCompanion();
+        InitializeLife();
+        InitializePersonality();
+        var menu = BuildPetMenu();
         SyncRoamMenus();
         SyncTopmostMenus();
         ApplyTopmost();
         ShowActivityStatus();
         menu.Opened += delegate { SuspendAutonomy(); };
-        menu.Items.Add(new Separator());
-        var exit = new MenuItem { Header = "退出大肥龙" };
-        exit.Click += delegate { Close(); };
-        menu.Items.Add(exit);
         picture.ContextMenu = menu;
         wallPicture.ContextMenu = menu;
 
@@ -218,6 +198,7 @@ internal sealed partial class ShuanglingDesktop : Window
         timer.Tick += delegate { Animate(); };
         ConnectRecycleDrop(overlay);
         Closed += delegate {
+            EndWatch("未监测", false);
             PythonPlanner.Shutdown();
             UnregisterEmergencyStopHotkey();
             InvalidateReminder();
@@ -379,6 +360,7 @@ internal sealed partial class ShuanglingDesktop : Window
         long now = clock.ElapsedMilliseconds;
         if (TickShellRecycle(now)) return;
         CompanionTick(now);
+        WatchTick(now);
         TryClickDialogue(now);
         PositionSpeechBubble();
         if (DrawRecyclePose(now)) { if (lifeSleeping) InterruptLifestyle(); return; }
@@ -725,37 +707,29 @@ internal sealed partial class ShuanglingDesktop : Window
     private void CreateTrayIcon()
     {
         var menu = new Forms.ContextMenuStrip();
-        var layers = new Forms.ToolStripMenuItem("置顶模式");
-        trayNormalLayerMenu.Click += delegate { SetLayerMode(LayerMode.Normal); };
-        trayFullScreenMenu.Click += delegate { SetLayerMode(LayerMode.FullScreen); };
-        trayAlwaysOnTopMenu.Click += delegate { SetLayerMode(LayerMode.Always); };
-        layers.DropDownItems.AddRange(new Forms.ToolStripItem[] { trayNormalLayerMenu, trayFullScreenMenu, trayAlwaysOnTopMenu });
-        menu.Items.Add(layers);
-        var behavior = new Forms.ToolStripMenuItem("自动行为");
-        trayAutonomyMenu.Click += delegate { SetAutonomy(!autonomyEnabled); };
-        trayFreeRoamMenu.Click += delegate { SetFreeRoam(!freeRoamEnabled); };
-        behavior.DropDownItems.AddRange(new Forms.ToolStripItem[] { trayAutonomyMenu, trayFreeRoamMenu });
-        menu.Items.Add(behavior);
-        AddPetSizeTray(menu);
-        AddTrayStartup(menu);
-        AddTrayStateMenu(menu);
-        menu.Items.Add("学习与陪伴", null, delegate { OpenCompanion(0); });
-        menu.Items.Add("人格与主动对话", null, delegate { OpenPersonality(); });
-        menu.Items.Add("坐到任务栏", null, delegate { SitOnTaskbar(true); });
-        menu.Items.Add("分析剪贴板", null, delegate { AnalyzeClipboard(); });
-        menu.Items.Add("退出大肥龙", null, delegate { Close(); });
+        menu.Items.Add("霜铃");
+        menu.Opening += delegate {
+            RefreshPetMenu();
+            while (menu.Items.Count > 0)
+            {
+                var previous = menu.Items[0];
+                menu.Items.RemoveAt(0);
+                previous.Dispose();
+            }
+            CopyTrayItems(picture.ContextMenu.Items, menu.Items);
+        };
         var icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
         trayIcon = new Forms.NotifyIcon {
-            Text = "大肥龙桌宠",
+            Text = "霜铃 · 桌宠",
             Icon = icon ?? (System.Drawing.Icon)System.Drawing.SystemIcons.Application.Clone(),
             ContextMenuStrip = menu,
             Visible = true
         };
     }
 
-    private void AddLayerAndBehaviorMenu(ContextMenu menu)
+    private void AddLayerAndBehaviorMenu(MenuItem menu)
     {
-        var layers = new MenuItem { Header = "置顶模式" };
+        var layers = new MenuItem { Header = "窗口置顶" };
         normalLayerMenu.Click += delegate { SetLayerMode(LayerMode.Normal); };
         fullScreenMenu.Click += delegate { SetLayerMode(LayerMode.FullScreen); };
         alwaysOnTopMenu.Click += delegate { SetLayerMode(LayerMode.Always); };
@@ -763,13 +737,12 @@ internal sealed partial class ShuanglingDesktop : Window
         layers.Items.Add(fullScreenMenu);
         layers.Items.Add(alwaysOnTopMenu);
         menu.Items.Add(layers);
-        var behavior = new MenuItem { Header = "自动行为" };
         autonomyMenu.Click += delegate { SetAutonomy(autonomyMenu.IsChecked); };
         freeRoamMenu.Click += delegate { SetFreeRoam(freeRoamMenu.IsChecked); };
-        behavior.Items.Add(autonomyMenu);
-        behavior.Items.Add(freeRoamMenu);
-        behavior.Items.Add(activityStatus);
-        menu.Items.Add(behavior);
+        menu.Items.Add(autonomyMenu);
+        menu.Items.Add(freeRoamMenu);
+        menu.Items.Add(activityStatus);
+
     }
 
     private void SetLayerMode(LayerMode mode)
@@ -792,9 +765,9 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private void SyncTopmostMenus()
     {
-        alwaysOnTopMenu.IsChecked = trayAlwaysOnTopMenu.Checked = alwaysOnTop;
-        fullScreenMenu.IsChecked = trayFullScreenMenu.Checked = !alwaysOnTop && floatInFullScreen;
-        normalLayerMenu.IsChecked = trayNormalLayerMenu.Checked = !alwaysOnTop && !floatInFullScreen;
+        alwaysOnTopMenu.IsChecked = alwaysOnTop;
+        fullScreenMenu.IsChecked = !alwaysOnTop && floatInFullScreen;
+        normalLayerMenu.IsChecked = !alwaysOnTop && !floatInFullScreen;
     }
 
     private void ApplyTopmost()
@@ -817,9 +790,9 @@ internal sealed partial class ShuanglingDesktop : Window
 
     private void SyncRoamMenus()
     {
-        autonomyMenu.IsChecked = trayAutonomyMenu.Checked = autonomyEnabled;
-        freeRoamMenu.IsChecked = trayFreeRoamMenu.Checked = freeRoamEnabled;
-        freeRoamMenu.IsEnabled = trayFreeRoamMenu.Enabled = autonomyEnabled;
+        autonomyMenu.IsChecked = autonomyEnabled;
+        freeRoamMenu.IsChecked = freeRoamEnabled;
+        freeRoamMenu.IsEnabled = autonomyEnabled;
     }
 
     private static void SaveToggle(string path, bool enabled)

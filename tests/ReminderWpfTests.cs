@@ -142,9 +142,8 @@ internal sealed partial class ShuanglingDesktop
             pet.voice = Voice;
             pet.reminderClock = Clock.Read;
             pet.lastReminderPowerSample = Clock.Read();
-            pet.OpenCompanion(0);
-            var page = (StackPanel)((ScrollViewer)((TabItem)pet.companionTabs.Items[0]).Content).Content;
-            var buttons = (WrapPanel)page.Children[1];
+            pet.OpenCompanion(StudyPage.Focus);
+            var buttons = pet.focusControls;
             Start = (Button)buttons.Children[0];
             Pause = (Button)buttons.Children[2];
             End = (Button)buttons.Children[3];
@@ -618,18 +617,12 @@ internal sealed partial class ShuanglingDesktop
         AssertReminder(memory.Turns.Count == turns && model.LastBody == null, "Learning reminder leaked to model or chat history.");
 
         f.Reset();
-        f.Pet.OpenPersonality();
-        var shell = (DockPanel)f.Pet.personalityWindow.Content;
-        var tabs = (TabControl)shell.Children[1];
-        tabs.SelectedIndex = 1;
-        f.Pet.personalityWindow.UpdateLayout();
-        var chat = (DockPanel)((TabItem)tabs.Items[1]).Content;
-        var conversation = (StackPanel)((ScrollViewer)chat.Children[1]).Content;
-        var memorySection = conversation.Children.OfType<Expander>().Single(e => (string)e.Header == "本地记忆与专注偏好");
-        memorySection.IsExpanded = true;
-        var controls = ((StackPanel)memorySection.Content).Children.OfType<WrapPanel>()
+        f.Pet.Navigate(Page.Persona);
+        var conversation = f.Pet.chatPanel;
+        var controls = f.Pet.memoryPanel.Children.OfType<WrapPanel>()
             .Single(p => p.Children.OfType<Button>().Any(b => (string)b.Content == "删除偏好"));
         VerifyFocusPreference(f, controls, settings.Active);
+        f.Pet.Navigate(Page.Chat);
         conversation.Children.OfType<TextBox>().Single(t =>
             System.Windows.Automation.AutomationProperties.GetName(t) == "输入消息或指令").Text = "开始专注";
         Click(conversation.Children.OfType<WrapPanel>().SelectMany(p => p.Children.OfType<Button>())

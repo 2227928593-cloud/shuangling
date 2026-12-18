@@ -5,7 +5,34 @@ from pathlib import Path
 from unittest.mock import patch
 
 from planner import retrieve, semantic
-from task_state import journal
+from task_state import journal, verify
+
+
+class EvidenceTests(unittest.TestCase):
+    def check_goal(self, goal, tools, expected):
+        record = dict(goal=goal, steps=[dict(tool=t, result="completed") for t in tools])
+        result = verify(dict(record=record, request=dict(verified=True)))
+        self.assertEqual(result["record"]["phase"], expected)
+
+    def test_instructions_and_actions(self):
+        self.check_goal("查看进程。如果查询暂时失败请重试。", ["list_processes"], "completed")
+        self.check_goal("查看电量，然后等待，最后告诉我电量百分比。", ["system_status", "wait"], "completed")
+        self.check_goal("查看电量，然后等待，最后告诉我当前时间。", ["system_status", "wait"], "unknown")
+        self.check_goal("查看进程。然后发送邮件。", ["list_processes"], "unknown")
+
+    def test_combined_goals(self):
+        for goal in ("输入 hello 并保存", "填入 hello 后点击保存按钮", "键入 hello，接着保存"):
+            self.check_goal(goal, ["ui_type"], "unknown")
+            self.check_goal(goal, ["ui_click", "ui_type"], "unknown")
+            self.check_goal(goal, ["ui_type", "ui_click"], "completed")
+        self.check_goal("切换到 Atlas 并最大化", ["maximize_window", "focus_window"], "unknown")
+        self.check_goal("查询内存最高的进程", ["system_resources"], "unknown")
+
+    def test_distinct_actions(self):
+        self.check_goal("输入 hello，然后点击保存按钮", ["ui_type", "ui_click"], "completed")
+        self.check_goal("输入 hello，然后点击保存按钮", ["ui_click", "ui_type"], "unknown")
+        self.check_goal("写入剪贴板，然后读回剪贴板", ["read_clipboard"] * 2, "unknown")
+        self.check_goal("写入剪贴板，然后读回剪贴板", ["write_clipboard"] * 2, "unknown")
 
 
 class RecoveryTests(unittest.TestCase):
@@ -28,6 +55,27 @@ class RecoveryTests(unittest.TestCase):
 
     def receipt(self):
         self.send("receipt", reason="completed", ms=123, tokens=42)
+
+    def test_missing_target_budget(self):
+        for expected in ("ready", "ready", "failed"):
+            self.send("unavailable")
+            self.assertEqual(self.state["phase"], expected)
+        self.assertEqual(self.state["steps"], [])
+        self.assertFalse(self.pending())
+
+    def test_partial_after_successful_write(self):
+        self.submit("ui_type", False)
+        self.receipt()
+        self.submit("ui_click", False)
+        self.send("receipt", reason="failed", ms=1)
+        self.assertEqual(self.state["phase"], "partial")
+        self.assertFalse(self.pending())
+
+    def test_denial_is_terminal(self):
+        self.send("approval", tool="ui_type")
+        self.send("close", reason="user_denied")
+        self.assertEqual(self.state["phase"], "denied")
+        self.assertFalse(self.pending())
 
     def test_submitted_is_not_resumable(self):
         self.submit("write_text_note", False)

@@ -1,4 +1,4 @@
-﻿param([string]$DataDirectory)
+﻿param([string]$DataDirectory, [switch]$M4, [switch]$M4Restart)
 
 $ErrorActionPreference = 'Stop'
 
@@ -15,8 +15,14 @@ if (!$DataDirectory) {
     try {
         Copy-Item -LiteralPath $build -Destination $DataDirectory
         $desktopPowerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        & $desktopPowerShell -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -DataDirectory $DataDirectory
+        $extra = @()
+        if ($M4) { $extra += '-M4' }
+        & $desktopPowerShell -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -DataDirectory $DataDirectory @extra
         Assert-Case ($LASTEXITCODE -eq 0) 'Isolated WPF read-tools regression failed.'
+        if ($M4) {
+            & $desktopPowerShell -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -DataDirectory $DataDirectory -M4 -M4Restart
+            Assert-Case ($LASTEXITCODE -eq 0) 'M4 restart failed.'
+        }
     } finally {
         Get-ChildItem -LiteralPath $DataDirectory -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
         if (!(Get-ChildItem -LiteralPath $DataDirectory -Force)) { Remove-Item -LiteralPath $DataDirectory }
@@ -77,10 +83,8 @@ function Set-FocusTestTime([DateTime]$utc) {
 function Open-Chat {
     [void]$type.GetMethod('OpenPersonality', $flags).Invoke($pet, @())
     $window = Read-PetField 'personalityWindow'
-    $tabs = $window.Content.Children[1]
-    $tabs.SelectedIndex = 1
     $window.UpdateLayout()
-    $script:chat = $tabs.Items[1].Content.Children[1].Content
+    $script:chat = Read-PetField 'chatPanel'
 }
 function Send-Question($text) {
     $entry = $script:chat.Children | Where-Object { [Windows.Automation.AutomationProperties]::GetName($_) -eq '输入消息或指令' }
@@ -144,6 +148,10 @@ $pet.Show()
 (Read-PetField 'timer').Stop()
 Open-Chat
 Assert-Case (!(Read-PetField 'desktopScreenshotOption').IsChecked) 'Fresh profile must disable screenshot upload.'
+if ($M4) {
+    . "$PSScriptRoot\M4Wpf.ps1"
+    return
+}
 $scheduler = Read-PetField 'agentScheduler'
 $now = [DateTime]::Now
 foreach ($name in 'fixture-A','fixture-B') {
@@ -152,11 +160,20 @@ foreach ($name in 'fixture-A','fixture-B') {
 $poll = $type.GetMethod('PollScheduledTasksTick', $flags)
 $poll.Invoke($pet, @([long]15000))
 $poll.Invoke($pet, @([long]30000))
-$historyPanel = $script:chat.Children | Where-Object { $_.Header -like '*20*' }
-$historyPanel.IsExpanded = $true
+$assistant = Read-PetField 'assistantTabs'
+$assistant.SelectedItem = $assistant.Items | Where-Object { $_.Tag.ToString() -eq 'History' }
 $historyText = (Read-PetField 'runHistory').Text
 Assert-Case ($historyText.Contains('fixture-A') -and $historyText.Contains('fixture-B')) 'Both scheduled notifications must appear in WPF history.'
-$historyPanel.IsExpanded = $false
+Assert-Case (!([IO.File]::ReadAllText((Join-Path $DataDirectory 'agent-runs.jsonl')) -match 'fixture-A|fixture-B')) 'Notification names persisted'
+$toggle = Read-PetField 'emergencyToggle'
+Click-Button $toggle
+Assert-Case ($toggle.Content -eq '恢复调度') 'Emergency stop did not latch'
+[void]$scheduler.Add('fixture-halted', $now.Hour, $now.Minute, 'notify', 'fixture')
+$poll.Invoke($pet, @([long]45000))
+Click-Button $toggle
+$poll.Invoke($pet, @([long]60000))
+Assert-Case ($toggle.Content -eq '全部急停' -and !(Read-PetField 'runHistory').Text.Contains('fixture-halted')) 'Replayed halted reminder'
+$assistant.SelectedItem = $assistant.Items | Where-Object { $_.Tag.ToString() -eq 'Execute' }
 $tools = Read-PetField 'agentTools'
 $store = Read-PetField 'todos'
 $storeGate = $store.GetType().GetField('gate', $flags).GetValue($store)
@@ -322,8 +339,8 @@ $timer.add_Tick({
                 $audit = @(Read-Audit | Where-Object { $_.tool -eq 'complete_todo' })
                 Assert-Case ($audit.Count -eq 4 -and $audit[-1].decision -eq 'approved_confirmation' -and $audit[-1].result -eq 'success') 'Presentation must not change the committed audit result.'
                 [Console]::WriteLine('PASS: full list marks both states; completed write audit survives withheld WPF display.')
-                [void]$type.GetMethod('OpenCompanion', $flags).Invoke($pet, @(0))
-                $script:focusControls = (Read-PetField 'companionTabs').Items[0].Content.Content.Children[1].Children
+                [void]$type.GetMethod('OpenCompanion', $flags).Invoke($pet, @([Enum]::Parse($type.GetNestedType('StudyPage',[Reflection.BindingFlags]::NonPublic),'Focus')))
+                $script:focusControls = (Read-PetField 'focusControls').Children
                 Click-Button $script:focusControls[3]
                 Click-Button $script:focusControls[0]
                 Assert-FocusBusy '专注中'
@@ -582,8 +599,7 @@ public sealed class FocusProposalProbe : HttpMessageHandler
                 $script:probe.ImmediateResponse = @{ choices = @(@{ message = @{ content = $reply } }) } | ConvertTo-Json -Depth 5 -Compress
                 $identity = Read-PetField 'identities'
                 $identity.MemoryFor($identity.Active.Id).AddNote('SENTINEL_NOTE')
-                $memoryPanel = ($script:chat.Children | Where-Object { $_.Header -eq '本地记忆与专注偏好' }).Content
-                $consent = $memoryPanel.Children | Where-Object { $_.Content -like '允许普通聊天发送*' }
+                $consent = Read-PetField 'chatNotesOption'
                 Assert-Case ($consent.IsChecked -eq $false) 'Chat note consent must default off.'
                 $consent.IsChecked = $true
                 Click-Button $consent

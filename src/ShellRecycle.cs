@@ -110,17 +110,6 @@ internal sealed partial class ShuanglingDesktop
         catch (IOException) { return false; }
     }
 
-    private void AddShellRecycleMenu(ContextMenu menu)
-    {
-        var option = new MenuItem { Header = "文件右键菜单 · 让大肥龙删除", IsCheckable = true };
-        menu.Opened += delegate { option.IsChecked = ShellVerbEnabled(); };
-        option.Click += delegate {
-            if (!SetShellVerb(option.IsChecked)) ShowEffect("文件右键菜单设置失败");
-            option.IsChecked = ShellVerbEnabled();
-        };
-        menu.Items.Add(option);
-    }
-
     private static bool ShellPathAllowed(string path)
     {
         return !String.IsNullOrEmpty(path) && path.Length <= ShellMaxPathBytes / 2 &&

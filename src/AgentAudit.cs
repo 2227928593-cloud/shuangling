@@ -18,6 +18,15 @@ internal sealed class AgentAudit
     private readonly string path;
     private readonly int maxBytes;
     private Task worker;
+    internal Action OnFailure { get; set; }
+    private int warned;
+
+    private void ReportFailure()
+    {
+        if (OnFailure == null || System.Threading.Interlocked.Exchange(ref warned, 1) != 0) return;
+        var notify = OnFailure;
+        Task.Run(() => notify());
+    }
 
     private sealed class Entry
     {
@@ -39,7 +48,7 @@ internal sealed class AgentAudit
     {
         lock (gate)
         {
-            if (entries.Count >= QueueLimit) return;
+            if (entries.Count >= QueueLimit) { ReportFailure(); return; }
             entries.Enqueue(new Entry {
                 time = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
                 tool = tool == null ? "unknown" : tool.Name,
@@ -71,14 +80,14 @@ internal sealed class AgentAudit
                 entry = entries.Dequeue();
             }
             try { Append(json.Serialize(entry) + "\n"); }
-            catch (Exception) { /* Audit is best effort and must not change execution results. */ }
+            catch (Exception) { ReportFailure(); }
         }
     }
 
     private void Append(string line)
     {
         int bytes = Utf8.GetByteCount(line);
-        if (bytes > maxBytes) return;
+        if (bytes > maxBytes) { ReportFailure(); return; }
         var current = new FileInfo(path);
         if (current.Exists && current.Length + bytes > maxBytes)
         {

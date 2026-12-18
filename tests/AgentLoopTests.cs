@@ -13,6 +13,7 @@ internal static class AgentLoopTests
     private sealed class StubPerception : DesktopPerception
     {
         public int CaptureCount;
+        public bool InForeground = true;
         public string ActiveProcess = "Code";
         public string ActiveTitle = "Main.cs - VS Code";
 
@@ -28,11 +29,11 @@ internal static class AgentLoopTests
             return Convert.ToBase64String(new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 });
         }
 
-        public new Task<DesktopSnapshot> CaptureAsync(bool includeScreenshot, bool includeUiTree, int maxScreenshotWidth = 1280, CancellationToken cancel = default(CancellationToken))
+        public override Task<DesktopSnapshot> CaptureAsync(bool includeScreenshot, bool includeUiTree, int maxScreenshotWidth = 1280, CancellationToken cancel = default(CancellationToken))
         {
             CaptureCount++;
-            var fg = new DesktopWindowInfo(new IntPtr(100), 123, ActiveProcess, ActiveTitle, new Rectangle(0, 0, 1280, 720), true, false, false);
-            return Task.FromResult(new DesktopSnapshot(DateTime.UtcNow, fg, new[] { fg }, new DesktopUiElementInfo[0],
+            var fg = new DesktopWindowInfo(new IntPtr(100), 123, ActiveProcess, ActiveTitle, new Rectangle(0, 0, 1280, 720), InForeground, false, false);
+            return Task.FromResult(new DesktopSnapshot(DateTime.UtcNow, fg, new[] { fg }, new[] { new DesktopUiElementInfo("Button", "保存", "", Rectangle.Empty) },
                 includeScreenshot ? Convert.ToBase64String(new byte[] { 1, 2, 3 }) : null, 640, 360));
         }
     }
@@ -89,8 +90,8 @@ internal static class AgentLoopTests
     private static async Task TestPythonPlanner()
     {
         var actions = new StubActions();
-        var ctx = new AgentPlanContext("模拟中文", AgentLoopRunner.BuildToolCatalogText(), "", null, 1, 6);
-        var runner = new AgentLoopRunner(new DesktopPerception(new FakeWindowSystem()), actions,
+        var ctx = new AgentPlanContext("模拟中文 切换到记事本", AgentLoopRunner.BuildToolCatalogText(), "", null, 1, 6);
+        var runner = new AgentLoopRunner(new StubPerception { ActiveTitle = "记事本" }, actions,
             (step, ct) => PythonPlanner.RunAsync(step, (prompt, functions, token) =>
             {
                 Assert(prompt.Contains("模拟中文") && prompt.Contains("focus_window"), "context missing");
@@ -135,7 +136,7 @@ internal static class AgentLoopTests
     {
         Assert(AgentLoopRunner.Compact(new string('x', 3000) + "最后回执").EndsWith("最后回执"), "lost latest receipt");
         var profile = Guid.NewGuid().ToString("N");
-        var perception = new DesktopPerception(new FakeWindowSystem());
+        var perception = new StubPerception();
         var actions = new StubActions { TransientFailures = 5 };
         var options = new AgentLoopOptions { Session = new AgentSession(profile, "processes") };
         var runner = new AgentLoopRunner(perception, actions,
@@ -262,29 +263,137 @@ internal static class AgentLoopTests
             try { TestPythonPlanner().GetAwaiter().GetResult(); return 0; }
             catch (Exception error) { Console.Error.WriteLine(error.Message + error.StackTrace); return 1; }
         }
-        TestRiskClassification();
-        TestInvalidPlanAndStop().GetAwaiter().GetResult();
-        TestMultiStepAutonomousLoop().GetAwaiter().GetResult();
-        TestHighRiskAlwaysRequiresConfirm().GetAwaiter().GetResult();
-        TestStandardDeniedWhenNotAuto().GetAwaiter().GetResult();
-        TestMaxStepsStopsLoop().GetAwaiter().GetResult();
-        TestPlanAgentStepProtocol().GetAwaiter().GetResult();
-        TestAutonomousWatcher();
-        TestAutonomousSettingsPersistence();
-        TestAgentRunLogAppend();
-        TestExtendedDesktopActions();
-        TestMediaSystemAndScheduler();
-        TestProcessAndResourceMonitoring();
-        TestBrowserAndWebWorkflows();
-        TestWorkflowsAndScreenshotSave();
-        Console.WriteLine("PASS: desktop actions, autonomous AgentLoop, watcher, scheduler, process/resource monitoring, browser/web workflows, personal workflow playbooks, and screenshot archive");
-        return 0;
+        try {
+            TestTaskManager();
+            TestReadInput();
+            TestCompletionEvidence().GetAwaiter().GetResult();
+            if (args.Length == 1 && args[0] == "--v2") return 0;
+            TestRiskClassification();
+            TestInvalidPlanAndStop().GetAwaiter().GetResult();
+            TestMultiStepAutonomousLoop().GetAwaiter().GetResult();
+            TestHighRiskAlwaysRequiresConfirm().GetAwaiter().GetResult();
+            TestStandardDeniedWhenNotAuto().GetAwaiter().GetResult();
+            TestMaxStepsStopsLoop().GetAwaiter().GetResult();
+            TestPlanAgentStepProtocol().GetAwaiter().GetResult();
+            TestAutonomousWatcher();
+            TestAutonomousSettingsPersistence();
+            TestAgentRunLogAppend();
+            TestExtendedDesktopActions();
+            TestMediaSystemAndScheduler();
+            TestProcessAndResourceMonitoring();
+            TestBrowserAndWebWorkflows();
+            TestWorkflowsAndScreenshotSave();
+            Console.WriteLine("PASS: desktop actions, autonomous AgentLoop, watcher, scheduler, process/resource monitoring, browser/web workflows, personal workflow playbooks, and screenshot archive");
+            return 0;
+        } catch (Exception e) { Console.Error.WriteLine(e.GetType().Name + " " + e.Message); return 1; }
+    }
+
+    private static void TestTaskManager()
+    {
+        var events = new LocalEventDispatcher();
+        int shown = 0;
+        events.Publish(TriggerKind.Suggestion, true, () => shown++, "same");
+        events.Publish(TriggerKind.Suggestion, true, () => shown++, "same");
+        events.Publish(TriggerKind.Schedule, false, () => shown++);
+        Assert(shown == 1 && events.Skipped == 2 && events.ModelRequests == 0, "dedup and quiet local dispatch");
+        Assert(!DesktopActions.FindSpec("focus_window").Accepts(new Dictionary<string, object>()), "required query");
+        Assert(!DesktopActions.FindSpec("wait").Accepts(new Dictionary<string, object> { {"ms", 7000} }), "wait clamp cannot count as success");
+        var manager = new AgentTaskManager();
+        using (var first = new CancellationTokenSource())
+        using (var next = new CancellationTokenSource())
+        {
+            var run = manager.Begin(RunSource.Manual, "fixture", "profile", first, 1);
+            Assert(run.ReserveActions(1) && !run.ReserveActions(1), "nested action budget");
+            Assert(run.ReserveRequest() && !run.ReserveRequest(), "hard request budget");
+            Assert(manager.Begin(RunSource.Scheduled, "", "", next, 1) == null, "no concurrent admission");
+            run.Phase = RunPhase.Submitted;
+            manager.Halt();
+            Assert(first.IsCancellationRequested && manager.End(first, "cancelled") == "unknown", "uncertain submit");
+            Assert(manager.Begin(RunSource.Workflow, "", "", next, 1) == null, "halt must latch");
+            manager.Resume();
+            var resumed = manager.Begin(RunSource.Recovery, "", "", next, 1);
+            manager.End(first, "cancelled");
+            Assert(manager.Current == resumed, "stale callback");
+            resumed.Wrote = true;
+            Assert(manager.End(next, "cancelled") == "partial", "confirmed partial write");
+        }
+    }
+
+    private static void TestReadInput()
+    {
+        const string goal = "读回剪贴板并把所读内容填入批注框，回复原文";
+        var window = new DesktopWindowInfo(new IntPtr(1), 2, "Memo", "Editor", Rectangle.Empty, true, false, false);
+        Func<string,string,DesktopSnapshot> view = (name,value) => new DesktopSnapshot(DateTime.UtcNow,
+            window, new[] { window }, new[] { new DesktopUiElementInfo("Edit",name,value,Rectangle.Empty) }, null,0,0);
+        var fresh = view("批注","abc");
+        var read = new AgentStepPlan { Tool = "read_clipboard" };
+        var type = new AgentStepPlan { Tool = "ui_type", Arguments = new Dictionary<string,object> {
+            { "name","批注" }, { "text","abc" } } };
+        var receipt = new DesktopActionOutcome(true,"",facts:new[] { "abc" });
+        var ok = new DesktopActionOutcome(true,"");
+        var e = new TaskEvidence();
+        e.Observe(type,ok,fresh);
+        Assert(e.Check(goal,"abc",fresh) != "", "missing read");
+        e.Observe(read,receipt,fresh);
+        Assert(e.Check(goal,"abc",fresh) != "", "read after input");
+        e.Observe(type,ok,fresh);
+        Assert(e.Check(goal,"abc",fresh) == "", "read result must supply input");
+        const string compound = "请读取剪贴板，然后将所读内容键入批注框，最后回复原文";
+        var ordered = new[] { "read_clipboard","ui_type" };
+        var split = new TaskSpec(compound);
+        Assert(split.Requirements.Length == 2 && split.SatisfiedBy(ordered), "reply clause is not a tool");
+        Assert(e.Check(compound,"abc",fresh) == "" && e.Check(compound,"done",fresh) != "", "reply evidence");
+        Assert(!split.SatisfiedBy(new[] { "read_clipboard" }), "missing input");
+        Assert(!split.SatisfiedBy(new[] { "ui_type","read_clipboard" }), "late read");
+        Assert(!new TaskSpec("回复原文").SatisfiedBy(ordered), "no source");
+        Assert(!new TaskSpec("等待，最后回复原文").SatisfiedBy(new[] { "wait" }), "wrong source");
+        Assert(!new TaskSpec("读回剪贴板，最后回复原文并上传").SatisfiedBy(ordered), "unknown action");
+        Assert(!new TaskSpec("读回剪贴板，最后回复原文并保存").SatisfiedBy(ordered), "missing save");
+        Assert(e.Check(goal,"done",fresh) != "", "missing original reply");
+        Assert(e.Check(goal,"abc",view("其他","abc")) != "", "wrong field");
+        Assert(e.Check(goal,"abc",view("批注","xyz")) != "", "wrong value");
+        Assert(e.Check("读回剪贴板并填入 xyz","abc",fresh) != "", "explicit value");
+        e.Observe(read,new DesktopActionOutcome(true,"",facts:new[] { "xyz" }),fresh);
+        Assert(e.Check(goal,"xyz",fresh) != "", "stale receipt");
+        e.Observe(type,ok,fresh);
+        Assert(e.Check(goal,"xyz",fresh) != "", "different input");
+        e.Observe(read,ok,fresh);
+        Assert(e.Check(goal,"xyz",fresh) != "", "empty receipt");
+        var spec = new TaskSpec(goal);
+        Assert(!spec.SatisfiedBy(new[] { "ui_type","read_clipboard" }), "reversed order");
+    }
+
+    private static async Task TestCompletionEvidence()
+    {
+        Assert(new TaskSpec("把 Code 带到前台").SatisfiedBy(new[] { "focus_window" }), "foreground intent");
+        foreach (string goal in new[] { "把 Code 带到前台", "切换到 Code 并最大化", "查看电量", "输入 fixture 并保存", "没有验证器的任务" })
+        {
+            var runner = new AgentLoopRunner(new StubPerception(), new StubActions(), (ctx, ct) =>
+                Task.FromResult(new AgentStepPlan { Done = true, Reply = "已经完成" }));
+            var result = await runner.RunAsync(goal, new AgentLoopOptions(), null, null, CancellationToken.None);
+            Assert(!result.Completed && result.StoppedReason == "unknown", "premature completion: " + goal);
+        }
+        foreach (bool lost in new[] { true, false })
+        {
+            var perception = new StubPerception();
+            var runner = new AgentLoopRunner(perception, new StubActions(), (ctx, ct) => {
+                if (ctx.StepIndex == 1) return Task.FromResult(new AgentStepPlan {
+                    Tool = "focus_window", Arguments = new Dictionary<string,object> { { "query","Code" } } });
+                perception.InForeground = !lost;
+                return Task.FromResult(new AgentStepPlan { Done = true, Reply = "完成" });
+            });
+            var result = await runner.RunAsync(lost ? "把 Code 带到前台" : "把 Memo 带到前台",
+                new AgentLoopOptions { AutoApproveStandard = true }, null, null, CancellationToken.None);
+            Assert(!result.Completed && result.StoppedReason == "unknown" && result.Steps.Length == 1,
+                "foreground lost or wrong window");
+        }
+        Console.WriteLine("PASS: unverified completion blocked");
     }
 
     private static async Task TestInvalidPlanAndStop()
     {
         var actions = new StubActions();
-        var perception = new DesktopPerception(new FakeWindowSystem());
+        var perception = new StubPerception();
         var runner = new AgentLoopRunner(perception, actions, (ctx, ct) => Task.FromResult(new AgentStepPlan()));
         var result = await runner.RunAsync("test", new AgentLoopOptions { IncludeScreenshot = false }, null, null, CancellationToken.None);
         Assert(!result.Completed && result.StoppedReason == "invalid_plan", "empty tool must not complete");
@@ -300,7 +409,7 @@ internal static class AgentLoopTests
             "unverified foreground switch must stop without retry");
         using (var stop = new CancellationTokenSource())
         {
-            runner = new AgentLoopRunner(perception, actions, (ctx, ct) => Task.FromResult(new AgentStepPlan { Tool = "focus_window" }));
+            runner = new AgentLoopRunner(perception, actions, (ctx, ct) => Task.FromResult(new AgentStepPlan { Tool = "focus_window", Arguments = new Dictionary<string, object> { { "query", "Code" } } }));
             try
             {
                 await runner.RunAsync("test", new AgentLoopOptions { AutoApproveStandard = false, IncludeScreenshot = false },
@@ -331,7 +440,7 @@ internal static class AgentLoopTests
         var actions = new StubActions();
         var ws = new FakeWindowSystem();
         ws.List.Add(new AppWindow(new IntPtr(100), 123, 1, 1, 1, @"C:\app\Code.exe"));
-        var perception = new DesktopPerception(ws);
+        var perception = new StubPerception();
 
         int planCalls = 0;
         string secondStepHistory = "";
@@ -358,6 +467,7 @@ internal static class AgentLoopTests
                     Arguments = new Dictionary<string, object> { { "name", "保存" } }
                 });
             }
+            perception.ActiveTitle = "已保存 - VS Code";
             return Task.FromResult(new AgentStepPlan
             {
                 Thought = "都完成了",
@@ -420,7 +530,7 @@ internal static class AgentLoopTests
         var actions = new StubActions();
         var ws = new FakeWindowSystem();
         ws.List.Add(new AppWindow(new IntPtr(100), 123, 1, 1, 1, @"C:\app\Code.exe"));
-        var runner = new AgentLoopRunner(new DesktopPerception(ws), actions, (ctx, ct) => Task.FromResult(new AgentStepPlan
+        var runner = new AgentLoopRunner(new StubPerception(), actions, (ctx, ct) => Task.FromResult(new AgentStepPlan
         {
             Thought = "切换窗口",
             Done = false,
@@ -555,11 +665,12 @@ internal static class AgentLoopTests
             var trace = new AgentStepTrace(1, "切窗", "focus_window", "{\"query\":\"Code\"}", ActionRiskLevel.Standard, true, true, "已切换");
             var result = new AgentLoopResult(true, "completed", "完成", "happy", "jump", new[] { trace }, null);
             log.Append("测试目标", result);
-            Assert(log.Recent().Contains("成功 · 测试目标"), "history must show result and goal");
+            Assert(log.Recent().Contains("成功 · 本地任务"), "history must show status");
 
             Assert(File.Exists(log.FilePath), "agent-runs.jsonl should be created");
             string content = File.ReadAllText(log.FilePath, Encoding.UTF8);
             Assert(content.Contains("focus_window") && content.Contains("\"completed\":true"), "run log should serialize structured step trace");
+            Assert(!content.Contains("测试目标") && !content.Contains("已切换") && !content.Contains("Code"), "trace must redact private text");
             Assert(!content.Contains("data:image/jpeg;base64"), "run log must never persist screenshots");
         }
         finally

@@ -22,6 +22,7 @@ internal static class PersonalityTests
         Directory.CreateDirectory(root);
         try
         {
+            M4Tests.Run();
             Store(root);
             Policy();
             FocusCompletionEvents();
@@ -241,6 +242,7 @@ internal static class PersonalityTests
         memory.Topics.Add("SENTINEL_TOPIC");
         memory.AddNote("SENTINEL_NOTE");
         memory.AddTurn("user", "SENTINEL_HISTORY", Epoch);
+        memory.Turns.Add(new PersonaTurn { Role = "assistant", Text = "SENTINEL_LEGACY" });
         handler.Output = "{\"text\":\"Hi\",\"emotion\":\"happy\",\"action\":\"launch\",\"initiate\":true}";
         var reply = await model.ReplyAsync(store, "timer-1", true, CancellationToken.None);
         Check(reply.Text == "Hi" && reply.Emotion == "happy" && reply.Action == "" && reply.Initiate, "structured reply allowlist");
@@ -252,6 +254,7 @@ internal static class PersonalityTests
         Check(handler.Body == originalBody, "local preference does not change proactive HTTP payload");
         memory.AskToRecordNextStep = false;
         await model.ReplyAsync(store, null, false, CancellationToken.None);
+        Check(!handler.Body.Contains("SENTINEL_LEGACY"), "legacy history must stay local");
         Check(!handler.Body.Contains("SENTINEL_NOTE"), "no notes without chat consent");
         store.AllowChatNotes = true;
         await model.ReplyAsync(store, null, false, CancellationToken.None);

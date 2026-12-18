@@ -29,17 +29,19 @@ internal sealed partial class ShuanglingDesktop
         return true;
     }
 
-    private async void RequestDesktopPerception(string question = null, string scheduleName = null)
+    private async void RequestDesktopPerception(string question = null, string scheduleName = null, bool suggestion = false)
     {
+        if (RuntimeBlocked()) return;
         if (socialRequest != null) { SocialStatus("她还在处理上一条消息。"); return; }
         string reason = "failed";
         bool includeScreenshot = identities.Data.DesktopScreenshot;
         var request = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        taskManager.Begin(scheduleName != null ? RunSource.Scheduled : suggestion ? RunSource.Suggestion : RunSource.Observation,
+            question, identities.Active.Id, request, 1).Phase = RunPhase.Running;
         socialRequest = request;
         if (stopAgentButton != null) stopAgentButton.IsEnabled = true;
         var window = personalityWindow;
         int revision = personalityVersion;
-        var profile = identities.Active;
         bool useModel = PersonaModel.Configured(identities.Data);
 
         ShowTaskResult(includeScreenshot ? "正在读取桌面窗口、界面元素并采集截图…" : "正在读取桌面窗口与界面元素…");
@@ -66,10 +68,6 @@ internal sealed partial class ShuanglingDesktop
             }
 
             SocialStatus(snapshot.HasScreenshot ? "桌面与截图已采集，正在发给视觉模型分析…" : "桌面摘要已采集，正在发给模型分析…");
-            string userDisplay = String.IsNullOrWhiteSpace(question) ? "[读取桌面]" : question.Trim();
-            identities.MemoryFor(profile.Id).AddTurn("user", userDisplay, DateTime.UtcNow);
-            SavePersonality();
-            RefreshSocialHistory();
 
             PersonaReply reply = await personaModel.AnalyzeDesktopAsync(identities, snapshot.ToModelContextText(), snapshot.ScreenshotJpegBase64, question, request.Token);
             request.Token.ThrowIfCancellationRequested();
@@ -81,9 +79,7 @@ internal sealed partial class ShuanglingDesktop
                 return;
             }
 
-            identities.MemoryFor(profile.Id).AddTurn("assistant", reply.Text, DateTime.UtcNow);
-            SavePersonality();
-            RefreshSocialHistory();
+            ShowTaskResult(reply.Text);
             SocialRender(reply, false);
             reason = "completed";
             SocialStatus("桌面分析完成。");
@@ -107,6 +103,7 @@ internal sealed partial class ShuanglingDesktop
         }
         finally
         {
+            reason = taskManager.End(request, reason);
             RecordRun(scheduleName == null ? "读取桌面" : "定时读屏 · " + scheduleName, reason);
             if (socialRequest == request) socialRequest = null;
             if (stopAgentButton != null) stopAgentButton.IsEnabled = false;

@@ -14,14 +14,6 @@ internal sealed partial class ShuanglingDesktop
     private ScreenRect toyArea, toyOrigin;
     private int toyGoalX, toyDirection, toyDiameter;
 
-    private void AddToyMenu(ContextMenu menu)
-    {
-        var toss = new MenuItem { Header = "抛个绒球" };
-        toss.Click += delegate { TossToy(); };
-        menu.Items.Add(toss);
-        menu.Opened += delegate { toss.IsEnabled = !lifeSleeping && !recycleBusy && !recycleHover; };
-    }
-
     private void TossToy()
     {
         if (lifeSleeping || recycleBusy || recycleHover || handle == IntPtr.Zero) return;

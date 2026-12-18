@@ -13,7 +13,15 @@ RETRYABLE = {"list_processes", "mcp_local_time"}
 
 
 def decompose(goal):
-    return [part.strip() for part in re.split(r"然后|接着|之后|再帮我|[；;。]", goal) if part.strip()]
+    actions = []
+    for clause in re.split(r"然后|接着|之后|再帮我|[；;。]|[，,]最后", goal):
+        part = clause.strip(" ，,")
+        if not part or re.fullmatch(r"(如果|若)查询暂时失败[，,]?请?重试", part):
+            continue
+        if re.fullmatch(r"(告诉我|回复)(电池)?电量(百分比)?", part) and any("电量" in a for a in actions):
+            continue
+        actions.append(part)
+    return actions
 
 
 class Event(TypedDict):
@@ -26,10 +34,19 @@ def advance(state):
     req = state["request"]
     event = req["event"]
     phase = task["phase"]
+    failed = "partial" if task.get("confirmed_write") else "failed"
     if event == "resume" and phase in RECOVERABLE:
         task.update(phase="replan" if task["steps"] and task["steps"][-1]["result"] == "transient" else "ready", resumed=True)
     elif event == "pause" and phase in RECOVERABLE:
         task.update(phase="paused")
+    elif event == "unavailable" and phase == "ready":
+        task["next"] += 1
+        task["retries"] += 1
+        if task["retries"] > 2:
+            task["phase"] = failed
+    elif event == "duplicate" and phase == "ready":
+        # A blocked proposal consumes planning budget, never a tool receipt.
+        task["next"] += 1
     elif event == "approval" and phase in ("ready", "replan"):
         task.update(phase="proposed", pending=req["tool"])
     elif event == "submit" and phase == "approval" and req["tool"] == task["pending"]:
@@ -43,7 +60,9 @@ def advance(state):
         task["next"] += 1
         task["steps"] = task["steps"] + [dict(tool=task["pending"], result=reason,
                                              ms=req["ms"], tokens=req.get("tokens"))]
-        task["phase"] = "ready" if reason == "completed" else "failed"
+        if reason == "completed" and not task["readOnly"]:
+            task["confirmed_write"] = True
+        task["phase"] = "ready" if reason == "completed" else failed
         if reason == "transient" and task["readOnly"] and task["pending"] in RETRYABLE and task["retries"] < 2:
             task.update(phase="replan", retries=task["retries"] + 1)
         elif reason == "unknown":
@@ -55,7 +74,9 @@ def advance(state):
         if phase == "submitted":
             task["phase"] = "unknown"
         elif phase in RECOVERABLE:
-            task["phase"] = "paused" if req["reason"] == "paused" else "closed"
+            reason = req["reason"]
+            task["phase"] = "denied" if reason == "user_denied" else (
+                reason if reason in ("paused", "cancelled", "partial", "unknown") else failed)
     else:
         raise ValueError("invalid task transition")
     return {"record": task}
@@ -63,33 +84,54 @@ def advance(state):
 
 EVIDENCE = (
     (r"内存|磁盘空间|开机时长", {"system_resources", "list_processes"}),
-    (r"电量|电池", {"system_status"}), (r"切换到|切到", {"focus_window"}),
+    (r"电量|电池", {"system_status"}), (r"切换到|切到|切换至", {"focus_window"}),
     (r"最大化", {"maximize_window"}), (r"截图保存|保存截图", {"save_screenshot"}),
     (r"等待", {"wait"}), (r"当前时间|几点|星期", {"mcp_local_time", "system_status"}),
     (r"定时任务", {"list_scheduled_tasks", "schedule_task"}),
     (r"工作流", {"list_workflows", "run_workflow"}), (r"进程", {"list_processes", "stop_process"}),
-    (r"剪贴板", {"read_clipboard", "write_clipboard"}), (r"启动应用|打开应用", {"open_app"}),
+    (r"输入(?!框)|填入|键入", {"ui_type"}), (r"(?<!截图)保存(?!截图)", {"ui_click"}),
+    (r"写入剪贴板", {"write_clipboard"}), (r"(读回|读取)剪贴板", {"read_clipboard"}),
+    (r"剪贴板", {"read_clipboard", "write_clipboard"}), (r"启动应用|打开应用|打开测试编辑器", {"open_app"}),
     (r"整理文件", {"organize_files"}), (r"笔记", {"write_text_note", "read_text_snippet"}),
 )
+
+
+def requirements(goal):
+    checks = []
+    for part in decompose(goal):
+        matches = []
+        for pattern, allowed in EVIDENCE:
+            if pattern == "剪贴板" and re.search("写入剪贴板|读回剪贴板|读取剪贴板", part):
+                continue
+            if pattern.startswith("内存") and "进程" in part:
+                continue
+            for match in re.finditer(pattern, part):
+                tools = ["list_processes"] if pattern == "进程" and "内存" in part else sorted(allowed)
+                if not any(existing == tools for _, existing in matches):
+                    matches.append((match.start(), tools))
+        if not matches:
+            checks.append(dict(target=part, tools=[]))
+        for _, tools in sorted(matches):
+            checks.append(dict(target=part, tools=tools))
+    return checks
 
 
 def verify(state):
     task = state["record"].copy()
     results = task["steps"]
-    ok = bool(results and results[-1]["result"] == "completed")
-    # Consume receipts in order so two separate subgoals need distinct evidence.
-    cursor = 0
-    for part in decompose(task["goal"]):
-        groups = [allowed for pattern, allowed in EVIDENCE if re.search(pattern, part)]
-        if not groups:
-            ok = False
-            break
-        while cursor < len(results) and groups:
-            receipt = results[cursor]
-            cursor += 1
-            if receipt["result"] == "completed":
-                groups = [group for group in groups if receipt["tool"] not in group]
-        if groups:
+    # Protocol v2 supplies the host's ordered requirements. Older journals use the legacy parser.
+    contract = state["request"].get("required")
+    if contract is None:
+        checks = requirements(task["goal"])
+    elif isinstance(contract, list) and all(isinstance(group, list) and
+                                            all(isinstance(tool, str) for tool in group) for group in contract):
+        checks = [{"tools": group} for group in contract]
+    else:
+        checks = []
+    successful = iter(row["tool"] for row in results if row["result"] == "completed")
+    ok = bool(checks and results and results[-1]["result"] == "completed")
+    for check in checks:
+        if not any(tool in check["tools"] for tool in successful):
             ok = False
             break
     task["phase"] = "completed" if ok and state["request"]["verified"] else "unknown"

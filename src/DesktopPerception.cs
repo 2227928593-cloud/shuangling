@@ -207,7 +207,7 @@ internal class DesktopPerception
         this.windows = windows ?? new WindowSystem();
     }
 
-    public Task<DesktopSnapshot> CaptureAsync(bool includeScreenshot, bool includeUiTree,
+    public virtual Task<DesktopSnapshot> CaptureAsync(bool includeScreenshot, bool includeUiTree,
         int maxScreenshotWidth = 1280, CancellationToken cancel = default(CancellationToken))
     {
         var tcs = new TaskCompletionSource<DesktopSnapshot>();

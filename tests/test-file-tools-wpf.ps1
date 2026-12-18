@@ -102,10 +102,8 @@ $pet.Show()
 (Field 'timer').Stop()
 [void]$type.GetMethod('OpenPersonality', $flags).Invoke($pet, @())
 $owner = Field 'personalityWindow'
-$tabs = $owner.Content.Children[1]
-$tabs.SelectedIndex = 1
 $owner.UpdateLayout()
-$chat = $tabs.Items[1].Content.Children[1].Content
+$chat = Field 'chatPanel'
 $files = Field 'fileTools'
 $probe = [FileOperationProbe]::new()
 foreach ($pair in @(@('visited', 'Visit'), @('readBytes', 'Read'))) {

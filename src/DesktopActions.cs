@@ -23,12 +23,38 @@ internal sealed class DesktopActionSpec
     public readonly string Description;
     public readonly string ParametersHint;
     public readonly ActionRiskLevel Risk;
+    public readonly string[] Required;
+    private readonly Dictionary<string, object> types;
 
-    public DesktopActionSpec(string name, string description, string parametersHint, ActionRiskLevel risk)
+    public bool Accepts(IDictionary<string, object> args)
+    {
+        foreach (string key in Required)
+            if (!args.ContainsKey(key) || args[key] == null || (args[key] is string && String.IsNullOrWhiteSpace((string)args[key])))
+                return false;
+        foreach (var pair in args)
+        {
+            if (Name == "open_url" && pair.Key == "urls")
+            {
+                var urls = pair.Value as System.Collections.IList;
+                if (args.ContainsKey("url") || urls == null || urls.Count == 0 || urls.Count > 5 || urls.Cast<object>().Any(x => !(x is string)))
+                    return false;
+                continue;
+            }
+            object example;
+            if (!types.TryGetValue(pair.Key, out example) || pair.Value == null || example.GetType() != pair.Value.GetType()) return false;
+        }
+        if (Name == "open_url" && !args.ContainsKey("url") && !args.ContainsKey("urls")) return false;
+        if (Name == "wait" && args.ContainsKey("ms") && ((int)args["ms"] < 100 || (int)args["ms"] > 5000)) return false;
+        return true;
+    }
+
+    public DesktopActionSpec(string name, string description, string parametersHint, ActionRiskLevel risk, string required = "")
     {
         Name = name;
         Description = description;
         ParametersHint = parametersHint;
+        Required = required.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        types = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(parametersHint);
         Risk = risk;
     }
 }
@@ -39,9 +65,12 @@ internal sealed class DesktopActionOutcome
     public readonly string Summary;
     public readonly string Reason;
     public readonly DesktopSnapshot UpdatedSnapshot;
+    // Exact observations for local checks only. Never copied to the task journal.
+    public readonly string[] Facts;
 
-    public DesktopActionOutcome(bool success, string summary, DesktopSnapshot updatedSnapshot = null, string reason = "failed")
+    public DesktopActionOutcome(bool success, string summary, DesktopSnapshot updatedSnapshot = null, string reason = "failed", string[] facts = null)
     {
+        Facts = facts;
         Reason = success ? "completed" : reason;
         Success = success;
         Summary = summary ?? "";
@@ -59,35 +88,35 @@ internal partial class DesktopActions
 
     public static readonly DesktopActionSpec[] Catalog = {
         new DesktopActionSpec("observe_desktop", "重新采集当前桌面窗口、前台 UI 元素与可选截图。", "{\"screenshot\": true}", ActionRiskLevel.ReadOnly),
-        new DesktopActionSpec("focus_window", "按进程名或标题关键词将已打开的外部窗口切到前台。", "{\"query\": \"关键词\"}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("maximize_window", "将匹配的外部窗口最大化。", "{\"query\": \"关键词\"}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("window_state", "调整匹配窗口状态或分屏（state: minimize/restore/snap_left/snap_right/close）。", "{\"query\": \"关键词\", \"state\": \"snap_left\"}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("ui_click", "通过 UI Automation 点击当前前台窗口中匹配名称的按钮或控件。", "{\"name\": \"控件名称\", \"controlType\": \"可选\"}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("ui_type", "向前台窗口中匹配名称的输入框写入文本（或直接向当前焦点输入）。", "{\"name\": \"可选控件名\", \"text\": \"要输入的文本\", \"submit\": false}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("mouse_click", "在屏幕指定坐标执行鼠标点击（button: left/right/double）。", "{\"x\": 500, \"y\": 300, \"button\": \"left\"}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("mouse_scroll", "发送鼠标垂直滚轮（lines 正数向上、负数向下，可选坐标 x/y）。", "{\"lines\": -5, \"x\": -1, \"y\": -1}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("press_keys", "发送键盘按键或组合键（如 {ENTER}、^c、^v、^s、{TAB}）。", "{\"keys\": \"{ENTER}\"}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("open_app", "按名称或路径打开本地应用或网页。", "{\"target\": \"notepad 或 https://...\"}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("web_search", "在默认浏览器执行网页搜索（engine: bing/google/baidu/github/bilibili/zhihu）。", "{\"query\": \"关键词\", \"engine\": \"bing\"}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("focus_window", "按进程名或标题关键词将已打开的外部窗口切到前台。", "{\"query\": \"关键词\"}", ActionRiskLevel.Standard, "query"),
+        new DesktopActionSpec("maximize_window", "将匹配的外部窗口最大化。", "{\"query\": \"关键词\"}", ActionRiskLevel.Standard, "query"),
+        new DesktopActionSpec("window_state", "调整匹配窗口状态或分屏（state: minimize/restore/snap_left/snap_right/close）。", "{\"query\": \"关键词\", \"state\": \"snap_left\"}", ActionRiskLevel.Standard, "query state"),
+        new DesktopActionSpec("ui_click", "通过 UI Automation 点击当前前台窗口中匹配名称的按钮或控件。", "{\"name\": \"控件名称\", \"controlType\": \"可选\"}", ActionRiskLevel.Standard, "name"),
+        new DesktopActionSpec("ui_type", "向前台窗口中匹配名称的输入框写入文本（或直接向当前焦点输入）。", "{\"name\": \"可选控件名\", \"text\": \"要输入的文本\", \"submit\": false}", ActionRiskLevel.Standard, "text"),
+        new DesktopActionSpec("mouse_click", "在屏幕指定坐标执行鼠标点击（button: left/right/double）。", "{\"x\": 500, \"y\": 300, \"button\": \"left\"}", ActionRiskLevel.Standard, "x y"),
+        new DesktopActionSpec("mouse_scroll", "发送鼠标垂直滚轮（lines 正数向上、负数向下，可选坐标 x/y）。", "{\"lines\": -5, \"x\": -1, \"y\": -1}", ActionRiskLevel.Standard, "lines"),
+        new DesktopActionSpec("press_keys", "发送键盘按键或组合键（如 {ENTER}、^c、^v、^s、{TAB}）。", "{\"keys\": \"{ENTER}\"}", ActionRiskLevel.Standard, "keys"),
+        new DesktopActionSpec("open_app", "按名称或路径打开本地应用或网页。", "{\"target\": \"notepad 或 https://...\"}", ActionRiskLevel.Standard, "target"),
+        new DesktopActionSpec("web_search", "在默认浏览器执行网页搜索（engine: bing/google/baidu/github/bilibili/zhihu）。", "{\"query\": \"关键词\", \"engine\": \"bing\"}", ActionRiskLevel.Standard, "query"),
         new DesktopActionSpec("open_url", "安全打开单个或一组 http/https 网页（支持 url 或 urls 数组，最多 5 个）。", "{\"url\": \"https://github.com\"}", ActionRiskLevel.Standard),
         new DesktopActionSpec("read_browser_url", "只读获取当前已打开浏览器窗口的标题与地址栏 URL。", "{\"browser\": \"\"}", ActionRiskLevel.ReadOnly),
-        new DesktopActionSpec("browser_action", "操控当前浏览器标签页与导航（action: new_tab/close_tab/reopen_tab/next_tab/prev_tab/refresh/back/forward/focus_address/find/navigate）。", "{\"action\": \"new_tab\", \"browser\": \"\", \"text\": \"\"}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("browser_action", "操控当前浏览器标签页与导航（action: new_tab/close_tab/reopen_tab/next_tab/prev_tab/refresh/back/forward/focus_address/find/navigate）。", "{\"action\": \"new_tab\", \"browser\": \"\", \"text\": \"\"}", ActionRiskLevel.Standard, "action"),
         new DesktopActionSpec("read_clipboard", "读取当前 Windows 剪贴板中的文本内容。", "{}", ActionRiskLevel.ReadOnly),
-        new DesktopActionSpec("write_clipboard", "将文本写入 Windows 剪贴板，方便粘贴。", "{\"text\": \"要复制的文本\"}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("write_clipboard", "将文本写入 Windows 剪贴板，方便粘贴。", "{\"text\": \"要复制的文本\"}", ActionRiskLevel.Standard, "text"),
         new DesktopActionSpec("list_desktop_files", "列出桌面/文档/下载目录（area: desktop/documents/downloads）中的文件和文件夹。", "{\"area\": \"desktop\", \"subdir\": \"\"}", ActionRiskLevel.ReadOnly),
-        new DesktopActionSpec("read_text_snippet", "读取桌面/文档/下载目录中的纯文本文件内容（自动跳过敏感与二进制文件）。", "{\"area\": \"desktop\", \"path\": \"notes.md\"}", ActionRiskLevel.ReadOnly),
-        new DesktopActionSpec("write_text_note", "在桌面或文档目录下新建或追加 .txt / .md 笔记文件。", "{\"area\": \"desktop\", \"path\": \"今日总结.md\", \"content\": \"...\", \"append\": false}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("organize_files", "按扩展名将桌面/下载/文档顶层的散落文件归类到子文件夹（跳过快捷方式，支持 dryRun 预览）。", "{\"area\": \"desktop\", \"dryRun\": true}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("read_text_snippet", "读取桌面/文档/下载目录中的纯文本文件内容（自动跳过敏感与二进制文件）。", "{\"area\": \"desktop\", \"path\": \"notes.md\"}", ActionRiskLevel.ReadOnly, "area path"),
+        new DesktopActionSpec("write_text_note", "在桌面或文档目录下新建或追加 .txt / .md 笔记文件。", "{\"area\": \"desktop\", \"path\": \"今日总结.md\", \"content\": \"...\", \"append\": false}", ActionRiskLevel.Standard, "area path content"),
+        new DesktopActionSpec("organize_files", "按扩展名将桌面/下载/文档顶层的散落文件归类到子文件夹（跳过快捷方式，支持 dryRun 预览）。", "{\"area\": \"desktop\", \"dryRun\": true}", ActionRiskLevel.Standard, "area dryRun"),
         new DesktopActionSpec("save_screenshot", "截取当前屏幕高清 PNG 保存到桌面或文档的「霜铃截图」目录。", "{\"area\": \"desktop\", \"label\": \"note\"}", ActionRiskLevel.Standard),
         new DesktopActionSpec("list_workflows", "查看所有内置及自定义的个人一键工作流。", "{}", ActionRiskLevel.ReadOnly),
-        new DesktopActionSpec("run_workflow", "按名称运行一条已保存的个人工作流（支持多步确定性连跑）。", "{\"name\": \"电脑体检快照\"}", ActionRiskLevel.Standard),
-        new DesktopActionSpec("media_control", "控制系统媒体播放或音量（command: play_pause/next/prev/mute/volume_up/volume_down，可选 steps）。", "{\"command\": \"play_pause\", \"steps\": 1}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("run_workflow", "按名称运行一条已保存的个人工作流（支持多步确定性连跑）。", "{\"name\": \"电脑体检快照\"}", ActionRiskLevel.Standard, "name"),
+        new DesktopActionSpec("media_control", "控制系统媒体播放或音量（command: play_pause/next/prev/mute/volume_up/volume_down，可选 steps）。", "{\"command\": \"play_pause\", \"steps\": 1}", ActionRiskLevel.Standard, "command"),
         new DesktopActionSpec("system_status", "读取当前电脑电量、充电状态、屏幕分辨率、网络接口与本地时间。", "{}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("system_resources", "读取物理内存使用率、磁盘可用空间、开机时长与运行进程总数。", "{}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("list_processes", "按内存占用降序列出运行中进程（支持 query 按名称过滤，limit 最多 25）。", "{\"query\": \"\", \"limit\": 10}", ActionRiskLevel.ReadOnly),
-        new DesktopActionSpec("stop_process", "温和关闭或结束指定 PID 的外部进程（高风险，系统关键进程受保护且始终需确认）。", "{\"pid\": 1234, \"force\": false}", ActionRiskLevel.HighRisk),
+        new DesktopActionSpec("stop_process", "温和关闭或结束指定 PID 的外部进程（高风险，系统关键进程受保护且始终需确认）。", "{\"pid\": 1234, \"force\": false}", ActionRiskLevel.HighRisk, "pid"),
         new DesktopActionSpec("list_scheduled_tasks", "查看当前已配置的每日定时自主任务列表。", "{}", ActionRiskLevel.ReadOnly),
-        new DesktopActionSpec("schedule_task", "创建一条每日定时自主任务（mode: notify/observe/agent，time: HH:mm）。", "{\"name\": \"晚间整理\", \"time\": \"21:00\", \"mode\": \"notify\", \"goal\": \"提醒整理桌面\"}", ActionRiskLevel.Standard),
+        new DesktopActionSpec("schedule_task", "创建一条每日定时自主任务（mode: notify/observe/agent，time: HH:mm）。", "{\"name\": \"晚间整理\", \"time\": \"21:00\", \"mode\": \"notify\", \"goal\": \"提醒整理桌面\"}", ActionRiskLevel.Standard, "time mode goal"),
         new DesktopActionSpec("mcp_local_time", "通过本地只读 MCP 查询当前时间、星期和时区。", "{}", ActionRiskLevel.ReadOnly),
         new DesktopActionSpec("wait", "等待指定毫秒数（最多 5000ms），用于等待界面加载。", "{\"ms\": 1000}", ActionRiskLevel.ReadOnly)
     };
@@ -165,6 +194,8 @@ internal partial class DesktopActions
             return new DesktopActionOutcome(false, "未知动作：" + (toolName ?? "(空)"));
 
         var safeArgs = args ?? new Dictionary<string, object>();
+        object binding;
+        var expected = safeArgs.TryGetValue("__window", out binding) ? binding as DesktopWindowInfo : null;
         switch (spec.Name)
         {
             case "observe_desktop":
@@ -187,15 +218,15 @@ internal partial class DesktopActions
                 return new DesktopActionOutcome(true, "已等待 " + ms + " ms。");
             }
             case "focus_window":
-                return await RunOnMtaAsync(() => ExecuteFocusWindow(ReadString(safeArgs, "query")), cancel).ConfigureAwait(false);
+                return await RunOnMtaAsync(() => ExecuteFocusWindow(expected, ReadString(safeArgs, "query")), cancel).ConfigureAwait(false);
             case "maximize_window":
-                return await RunOnMtaAsync(() => ExecuteMaximizeWindow(ReadString(safeArgs, "query")), cancel).ConfigureAwait(false);
+                return await RunOnMtaAsync(() => ExecuteMaximizeWindow(expected, ReadString(safeArgs, "query")), cancel).ConfigureAwait(false);
             case "window_state":
                 return await RunOnMtaAsync(() => ExecuteWindowState(ReadString(safeArgs, "query"), ReadString(safeArgs, "state")), cancel).ConfigureAwait(false);
             case "ui_click":
-                return await RunOnMtaAsync(() => ExecuteUiClick(ReadString(safeArgs, "name"), ReadString(safeArgs, "controlType")), cancel).ConfigureAwait(false);
+                return await RunOnMtaAsync(() => ExecuteUiClick(expected, ReadString(safeArgs, "name"), ReadString(safeArgs, "controlType")), cancel).ConfigureAwait(false);
             case "ui_type":
-                return await RunOnMtaAsync(() => ExecuteUiType(ReadString(safeArgs, "name"), ReadString(safeArgs, "text"), ReadBool(safeArgs, "submit", false)), cancel).ConfigureAwait(false);
+                return await RunOnMtaAsync(() => ExecuteUiType(expected, ReadString(safeArgs, "name"), ReadString(safeArgs, "text"), ReadBool(safeArgs, "submit", false)), cancel).ConfigureAwait(false);
             case "mouse_click":
                 return await RunOnMtaAsync(() => ExecuteMouseClick(ReadInt(safeArgs, "x", -1), ReadInt(safeArgs, "y", -1), ReadString(safeArgs, "button")), cancel).ConfigureAwait(false);
             case "mouse_scroll":
@@ -260,12 +291,14 @@ internal partial class DesktopActions
     }
 
     internal async Task<DesktopActionOutcome> ExecuteRunWorkflowAsync(string name, CancellationToken cancel,
-        bool autoApproveStandard = false, Func<int, ActionRiskLevel, string, string, Task<bool>> confirmAsync = null)
+        bool autoApproveStandard = false, Func<int, ActionRiskLevel, string, string, Task<bool>> confirmAsync = null,
+        int remaining = Int32.MaxValue, TaskRun parent = null)
     {
         if (workflows == null) return new DesktopActionOutcome(false, "工作流存储未初始化。");
         var wf = workflows.FindByNameOrId(name);
         if (wf == null) return new DesktopActionOutcome(false, "未找到名为「" + name + "」的工作流。");
-        var run = await AgentWorkflowStore.RunAsync(wf, this, autoApproveStandard, confirmAsync, null, cancel).ConfigureAwait(false);
+        if (wf.Steps.Count > remaining || (parent != null && !parent.ReserveActions(wf.Steps.Count))) return new DesktopActionOutcome(false, "工作流超出剩余步骤预算，未执行。");
+        var run = await AgentWorkflowStore.RunAsync(wf, this, autoApproveStandard, confirmAsync, null, cancel, parent).ConfigureAwait(false);
         return new DesktopActionOutcome(run.Completed, run.Summary, reason: run.Reason);
     }
 
@@ -296,9 +329,11 @@ internal partial class DesktopActions
         }
     }
 
-    private DesktopActionOutcome ExecuteFocusWindow(string query)
+    private DesktopActionOutcome ExecuteFocusWindow(DesktopWindowInfo expected, string query)
     {
         var matched = FindExternalWindow(query);
+        if (expected != null && (matched == null || matched.Handle != expected.Handle || matched.ProcessId != expected.ProcessId))
+            return new DesktopActionOutcome(false, "授权后目标窗口已变化，未执行。", reason: "unknown");
         if (matched == null)
             return new DesktopActionOutcome(false, "未找到匹配「" + query + "」的可见窗口。");
 
@@ -313,9 +348,11 @@ internal partial class DesktopActions
             : "已请求切换到窗口「" + caption + "」，但未能确认处于最前台。", reason: "unknown");
     }
 
-    private DesktopActionOutcome ExecuteMaximizeWindow(string query)
+    private DesktopActionOutcome ExecuteMaximizeWindow(DesktopWindowInfo expected, string query)
     {
         var matched = FindExternalWindow(query);
+        if (expected != null && (matched == null || matched.Handle != expected.Handle || matched.ProcessId != expected.ProcessId))
+            return new DesktopActionOutcome(false, "授权后目标窗口已变化，未执行。", reason: "unknown");
         if (matched == null)
             return new DesktopActionOutcome(false, "未找到匹配「" + query + "」的可见窗口。");
 
@@ -325,12 +362,12 @@ internal partial class DesktopActions
         return new DesktopActionOutcome(ok, result.Text, reason: result.Status == ToolStatus.ResultUnknown ? "unknown" : "failed");
     }
 
-    private DesktopActionOutcome ExecuteUiClick(string name, string controlType)
+    private DesktopActionOutcome ExecuteUiClick(DesktopWindowInfo expected, string name, string controlType)
     {
         if (String.IsNullOrWhiteSpace(name))
             return new DesktopActionOutcome(false, "ui_click 缺少控件名称 name。");
 
-        IntPtr fg = ResolveTargetExternalForeground();
+        IntPtr fg = ResolveTargetExternalForeground(expected);
         if (fg == IntPtr.Zero)
             return new DesktopActionOutcome(false, "当前没有可操作的外部前台窗口。");
 
@@ -338,17 +375,20 @@ internal partial class DesktopActions
         if (root == null)
             return new DesktopActionOutcome(false, "无法读取前台窗口的 UI Automation 树。");
 
-        AutomationElement found = FindUiElement(root, name.Trim(), controlType);
+        AutomationElement found = FindUiElement(root, name.Trim(), controlType, expected != null);
         if (found == null)
             return new DesktopActionOutcome(false, "未在前台窗口找到控件「" + name + "」。");
 
         object invokeObj;
         if (found.TryGetCurrentPattern(InvokePattern.Pattern, out invokeObj))
         {
+            if (expected != null && windows.Foreground() != fg)
+                return new DesktopActionOutcome(false, "窗口已改变，未点击。");
             ((InvokePattern)invokeObj).Invoke();
             return new DesktopActionOutcome(true, "已通过 UI Automation 点击控件「" + name + "」。");
         }
 
+        if (expected != null) return new DesktopActionOutcome(false, "目标不支持可靠点击。");
         var rect = found.Current.BoundingRectangle;
         if (!rect.IsEmpty && !Double.IsInfinity(rect.Width) && rect.Width > 0 && rect.Height > 0)
         {
@@ -360,38 +400,43 @@ internal partial class DesktopActions
         return new DesktopActionOutcome(false, "控件「" + name + "」既不支持 Invoke 也无有效屏幕坐标。");
     }
 
-    private DesktopActionOutcome ExecuteUiType(string name, string text, bool submit)
+    private DesktopActionOutcome ExecuteUiType(DesktopWindowInfo expected, string name, string text, bool submit)
     {
         if (text == null) text = "";
         if (text.Length > 500)
             return new DesktopActionOutcome(false, "单次输入文本超过 500 字上限。");
 
-        IntPtr fg = ResolveTargetExternalForeground();
+        IntPtr fg = ResolveTargetExternalForeground(expected);
         if (fg == IntPtr.Zero)
             return new DesktopActionOutcome(false, "当前没有可操作的外部前台窗口。");
 
         if (!String.IsNullOrWhiteSpace(name))
         {
             AutomationElement root = AutomationElement.FromHandle(fg);
-            AutomationElement found = root != null ? FindUiElement(root, name.Trim(), null) : null;
-            if (found != null)
-            {
-                if (found.Current.IsPassword)
-                    return new DesktopActionOutcome(false, "出于安全限制，不自动向密码框输入内容。");
+            AutomationElement found = root != null ? FindUiElement(root, name.Trim(), null, expected != null) : null;
+            if (found == null) return new DesktopActionOutcome(false, "未找到指定输入框，未输入。");
+            if (found.Current.IsPassword)
+                return new DesktopActionOutcome(false, "出于安全限制，不自动向密码框输入内容。");
 
-                object valueObj;
-                if (found.TryGetCurrentPattern(ValuePattern.Pattern, out valueObj))
+            object valueObj;
+            if (found.TryGetCurrentPattern(ValuePattern.Pattern, out valueObj))
+            {
+                var vp = (ValuePattern)valueObj;
+                if (!vp.Current.IsReadOnly)
                 {
-                    var vp = (ValuePattern)valueObj;
-                    if (!vp.Current.IsReadOnly)
-                    {
-                        vp.SetValue(text);
-                        if (submit) SendKeys.SendWait("{ENTER}");
-                        return new DesktopActionOutcome(true, "已向控件「" + name + "」填入文本" + (submit ? "并按回车。" : "。"));
-                    }
+                    if (expected != null && windows.Foreground() != fg)
+                        return new DesktopActionOutcome(false, "窗口已改变，未输入。");
+                    vp.SetValue(text);
+                    if (submit && expected != null && (windows.Foreground() != fg || !found.Current.HasKeyboardFocus))
+                        return new DesktopActionOutcome(false, "已填入文本，无法确认焦点，未回车。", reason: "unknown");
+                    if (submit) SendKeys.SendWait("{ENTER}");
+                    return new DesktopActionOutcome(true, "已向控件「" + name + "」填入文本" + (submit ? "并按回车。" : "。"));
                 }
-                try { found.SetFocus(); Thread.Sleep(80); } catch (Exception) { }
             }
+            if (expected != null) return new DesktopActionOutcome(false, "目标不支持可靠输入。");
+            found.SetFocus();
+            Thread.Sleep(80);
+            if (!found.Current.HasKeyboardFocus) return new DesktopActionOutcome(false, "输入框未获得焦点。");
         }
 
         SendUnicodeText(text);
@@ -500,19 +545,21 @@ internal partial class DesktopActions
         return needle.Length == 0 ? fallback : null;
     }
 
-    private IntPtr ResolveTargetExternalForeground()
+    private IntPtr ResolveTargetExternalForeground(DesktopWindowInfo expected = null)
     {
         IntPtr fg = windows.Foreground();
         if (fg != IntPtr.Zero)
         {
             var current = windows.Read(fg);
-            if (current != null && windows.IsExternal(current)) return fg;
+            if (current != null && windows.IsExternal(current) &&
+                (expected == null || (fg == expected.Handle && current.ProcessId == expected.ProcessId))) return fg;
         }
+        if (expected != null) return IntPtr.Zero;
         var topExternal = FindExternalWindow("");
         return topExternal != null ? topExternal.Handle : IntPtr.Zero;
     }
 
-    private static AutomationElement FindUiElement(AutomationElement root, string name, string controlType)
+    private static AutomationElement FindUiElement(AutomationElement root, string name, string controlType, bool exact = false)
     {
         var walker = TreeWalker.ControlViewWalker;
         var queue = new Queue<Tuple<AutomationElement, int>>();
@@ -532,7 +579,7 @@ internal partial class DesktopActions
                 if (info.IsOffscreen || info.IsPassword) continue;
                 string elName = DesktopPerception.CleanText(info.Name, 120);
                 bool nameMatch = elName.Equals(name, StringComparison.OrdinalIgnoreCase) ||
-                    elName.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0;
+                    !exact && elName.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0;
                 bool typeMatch = String.IsNullOrWhiteSpace(controlType) ||
                     (info.ControlType != null && info.ControlType.ProgrammaticName.IndexOf(controlType, StringComparison.OrdinalIgnoreCase) >= 0);
 

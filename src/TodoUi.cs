@@ -97,6 +97,8 @@ internal sealed partial class ShuanglingDesktop
 
     private void ShowTodoPreview(string personaId, string title, DateTime date, TodoItem draft, AgentTools.Request operation)
     {
+        var originalWindow = personalityWindow;
+        var originalVersion = personalityVersion;
         var approval = new ToolApproval(operation.RequestId);
         var window = new Window {
             Title = "确认添加待办", Owner = personalityWindow, Width = 440,
@@ -190,7 +192,8 @@ internal sealed partial class ShuanglingDesktop
             finally { todoWrite = null; saving = false; }
             if (result.Status == ToolStatus.Success)
             {
-                ShowTaskResult(result.Text);
+                if (originalWindow == personalityWindow && originalVersion == personalityVersion)
+                    agentTools.TryPresent(operation, ToolAccess.Write, () => ShowTaskResult(result.Text));
                 window.Close();
             }
             else

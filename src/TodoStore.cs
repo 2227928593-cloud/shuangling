@@ -116,7 +116,7 @@ internal sealed class TodoStore
         }
     }
 
-    public Task<ToolResult> CreateAsync(Guid requestId, IDictionary<string, object> approved, Func<bool> tryBegin)
+    public Task<ToolResult> CreateAsync(Guid requestId, IDictionary<string, object> approved, Func<bool> tryBegin, Func<Action, bool> commit)
     {
         return Task.Run(delegate {
             lock (gate)
@@ -133,7 +133,7 @@ internal sealed class TodoStore
                             : new ToolResult(ToolStatus.Failed, "保存失败，当前请求编号已用于其他内容。");
 
                     items.Add(new TodoItem { RequestId = requestId, Title = title, Date = date });
-                    WriteJson(path, items);
+                    if (!WriteJson(path, items, commit)) return AgentTools.Denied();
                     return new ToolResult(ToolStatus.Success, "已保存待办（" + date + "）。");
                 }
                 catch (Exception)
@@ -144,7 +144,7 @@ internal sealed class TodoStore
         });
     }
 
-    public Task<ToolResult> CompleteAsync(Guid operationId, IDictionary<string, object> approved, Func<bool> tryBegin)
+    public Task<ToolResult> CompleteAsync(Guid operationId, IDictionary<string, object> approved, Func<bool> tryBegin, Func<Action, bool> commit)
     {
         return Task.Run(delegate {
             lock (gate)
@@ -156,14 +156,14 @@ internal sealed class TodoStore
                 if (!target.Completed)
                 {
                     target.Completed = true;
-                    WriteJson(path, items);
+                    if (!WriteJson(path, items, commit)) return AgentTools.Denied();
                 }
                 return new ToolResult(ToolStatus.Success, "这条待办已完成。");
             }
         });
     }
 
-    public Task<ToolResult> UpdateTitleAsync(Guid operationId, IDictionary<string, object> approved, Func<bool> tryBegin)
+    public Task<ToolResult> UpdateTitleAsync(Guid operationId, IDictionary<string, object> approved, Func<bool> tryBegin, Func<Action, bool> commit)
     {
         return Task.Run(delegate {
             lock (gate)
@@ -176,7 +176,7 @@ internal sealed class TodoStore
                 target.TitleRevision = checked(target.TitleRevision + 1);
                 target.CreatedTitle = target.CreatedTitle ?? target.Title;
                 target.Title = (string)approved["newTitle"];
-                WriteJson(path, items);
+                if (!WriteJson(path, items, commit)) return AgentTools.Denied();
                 return new ToolResult(ToolStatus.Success, "已修改待办标题。");
             }
         });
@@ -197,14 +197,19 @@ internal sealed class TodoStore
         return new ToolResult(ToolStatus.Failed, "目标待办已变化或无法唯一确定，请重新预览。");
     }
 
-    private static void WriteJson(string file, object data)
+    private static bool WriteJson(string file, object data, Func<Action, bool> commit = null)
     {
         string stage = file + ".pending";
         try
         {
             File.WriteAllText(stage, new JavaScriptSerializer().Serialize(data), new UTF8Encoding(false));
-            if (File.Exists(file)) File.Replace(stage, file, null);
-            else File.Move(stage, file);
+            Action publish = () => {
+                if (File.Exists(file)) File.Replace(stage, file, null);
+                else File.Move(stage, file);
+            };
+            if (commit != null) return commit(publish);
+            publish();
+            return true;
         }
         finally
         {
@@ -290,7 +295,7 @@ internal static class CompleteTodoTool
 
     public static void Register(AgentTools tools, TodoStore store)
     {
-        tools.RegisterWrite(ToolMetadata.CompleteTodo,
+        tools.RegisterCommitWrite(ToolMetadata.CompleteTodo,
             args => args.Count == 4 && TodoTarget.ValidArguments(args), store.CompleteAsync);
     }
 }
@@ -318,7 +323,7 @@ internal static class UpdateTodoTool
 
     public static void Register(AgentTools tools, TodoStore store)
     {
-        tools.RegisterWrite(ToolMetadata.UpdateTodo,
+        tools.RegisterCommitWrite(ToolMetadata.UpdateTodo,
             args => {
                 object newTitle;
                 return args.Count == 5 && TodoTarget.ValidArguments(args) && args.TryGetValue("newTitle", out newTitle) &&
@@ -375,7 +380,7 @@ internal static class TodoTool
 
     public static void Register(AgentTools tools, TodoStore store)
     {
-        tools.RegisterWrite(ToolMetadata.CreateTodo,
+        tools.RegisterCommitWrite(ToolMetadata.CreateTodo,
             ValidArguments, store.CreateAsync);
     }
 

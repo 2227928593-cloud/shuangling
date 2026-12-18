@@ -93,8 +93,8 @@ internal sealed partial class PersonaModel
     { return OutboundPolicy.AnalyzeDesktopAsync(client, store, desktopContext, screenshotJpegBase64, question, cancel); }
 
     public Task<AgentStepPlan> PlanAgentStepAsync(PersonalityStore store, string goal, string toolCatalogText,
-        string historyText, string desktopContext, string screenshotJpegBase64, int stepIndex, int maxSteps, CancellationToken cancel)
-    { return OutboundPolicy.PlanAgentStepAsync(client, store, goal, toolCatalogText, historyText, desktopContext, screenshotJpegBase64, stepIndex, maxSteps, cancel); }
+        string historyText, string desktopContext, string screenshotJpegBase64, int stepIndex, int maxSteps, CancellationToken cancel, Action<int> usage = null)
+    { return OutboundPolicy.PlanAgentStepAsync(client, store, goal, toolCatalogText, historyText, desktopContext, screenshotJpegBase64, stepIndex, maxSteps, cancel, usage); }
 
     internal static T Parse<T>(string raw)
     {
@@ -157,7 +157,8 @@ internal static partial class OutboundPolicy
                 throw Reject(OutboundUse.Chat);
             messages.Add(new Message("system", ReplyProtocol + Character(profile)));
             if (store.AllowChatNotes) messages.Add(new Message("system", "用户显式记忆资料：" + String.Join(" | ", memory.Notes.Skip(Math.Max(0, memory.Notes.Count - 6)))));
-            foreach (var turn in memory.Turns.Skip(Math.Max(0, memory.Turns.Count - 8)))
+            var chat = memory.Turns.Where(t => t != null && t.Source == "chat").ToList();
+            foreach (var turn in chat.Skip(Math.Max(0, chat.Count - 8)))
             {
                 if (turn == null || (turn.Role != "user" && turn.Role != "assistant")) throw OutboundPolicy.Reject(OutboundUse.Chat);
                 messages.Add(new Message(turn.Role, PersonalityStore.Limit(turn.Text, 400)));
@@ -265,7 +266,7 @@ internal static partial class OutboundPolicy
 
     internal static async Task<AgentStepPlan> PlanAgentStepAsync(HttpClient client, PersonalityStore store,
         string goal, string toolCatalogText, string historyText, string desktopContext,
-        string screenshotJpegBase64, int stepIndex, int maxSteps, CancellationToken cancel)
+        string screenshotJpegBase64, int stepIndex, int maxSteps, CancellationToken cancel, Action<int> usage = null)
     {
         if (store == null || String.IsNullOrWhiteSpace(goal)) throw OutboundPolicy.Reject(OutboundUse.AgentLoop);
         long version = OutboundPolicy.Version;
@@ -304,7 +305,7 @@ internal static partial class OutboundPolicy
             new { role = "user", content = userContent }
         };
 
-        string raw = await CompleteRawAsync(client, settings, OutboundUse.AgentLoop, version, wireMessages, cancel, () => !sendImage || settings.DesktopScreenshot);
+        string raw = await CompleteRawAsync(client, settings, OutboundUse.AgentLoop, version, wireMessages, cancel, () => !sendImage || settings.DesktopScreenshot, usage: usage);
         var plan = PersonaModel.Parse<AgentStepPlan>(raw);
         if (plan == null) throw new InvalidOperationException("empty_plan");
         plan.Normalize();
@@ -340,9 +341,8 @@ internal static partial class OutboundPolicy
             settings.Endpoint == endpoint && settings.Model == configuredModel && (permission == null || permission()) && (use != OutboundUse.Proactive || settings.Proactive), cancellation);
         if (usage != null)
         {
-            var envelope = json.Deserialize<UsageEnvelope>(raw);
-            if (envelope != null && envelope.usage != null && envelope.usage.total_tokens.HasValue)
-                usage(envelope.usage.total_tokens.Value);
+            var counts = TokenCount.Parse(json, raw);
+            if (counts.Total.HasValue) usage(counts.Total.Value);
         }
         if (tools != null)
         {
@@ -369,8 +369,77 @@ internal static partial class OutboundPolicy
         public Message() { }
         public Message(string role, string content) { this.role = role; this.content = content; }
     }
-    public sealed class UsageEnvelope { public TokenCount usage { get; set; } }
-    public sealed class TokenCount { public int? total_tokens { get; set; } }
+    // Receipt details (cached/reasoning tokens) are subsets, never add them again.
+    internal sealed class TokenCount
+    {
+        internal string Model, Issue, Format, Present;
+        internal int? Input, Output, Total;
+
+        private int? Read(Dictionary<string, object> fields, string key)
+        {
+            object value;
+            if (!fields.TryGetValue(key, out value)) return null;
+            int n;
+            if (value is int) n = (int)value;
+            else if (!Int32.TryParse(value as string, NumberStyles.None, CultureInfo.InvariantCulture, out n))
+            {
+                Issue = "usage_invalid";
+                return null;
+            }
+            if (n < 0) Issue = "usage_invalid";
+            return n;
+        }
+
+        internal static TokenCount Parse(JavaScriptSerializer json, string raw)
+        {
+            var c = new TokenCount();
+            var root = json.DeserializeObject(raw) as Dictionary<string, object>;
+            object value;
+            if (root != null && root.TryGetValue("model", out value)) c.Model = value as string;
+            if (root == null || !root.TryGetValue("usage", out value) || value == null)
+            {
+                c.Issue = "usage_missing";
+                return c;
+            }
+            var fields = value as Dictionary<string, object>;
+            if (fields == null) { c.Issue = "usage_invalid"; return c; }
+            int? p = c.Read(fields, "prompt_tokens"), a = c.Read(fields, "completion_tokens");
+            int? i = c.Read(fields, "input_tokens"), o = c.Read(fields, "output_tokens");
+            int? t = c.Read(fields, "total_tokens");
+            c.Input = p ?? i;
+            c.Output = a ?? o;
+            c.Format = fields.ContainsKey("input_tokens") || fields.ContainsKey("output_tokens")
+                ? "input_output" : "prompt_completion";
+            c.Present = String.Join(",", new[] { "prompt_tokens", "completion_tokens", "input_tokens",
+                "output_tokens", "total_tokens", "cache_read_input_tokens", "cache_creation_input_tokens" }
+                .Where(fields.ContainsKey));
+            if (c.Issue != null) return c;
+            // Separate cache counters may be additive. Do not infer their accounting policy.
+            if (fields.ContainsKey("cache_read_input_tokens") || fields.ContainsKey("cache_creation_input_tokens"))
+            {
+                c.Issue = "usage_cache_ambiguous";
+                return c;
+            }
+            if ((p.HasValue && i.HasValue && p != i) || (a.HasValue && o.HasValue && a != o))
+                c.Issue = "usage_alias_conflict";
+            else if (t == 0 || c.Input == 0) c.Issue = "usage_invalid";
+            else if (!c.Input.HasValue && !c.Output.HasValue && t.HasValue)
+            {
+                c.Total = t;
+                c.Format = "total_only";
+                c.Issue = "usage_total_only";
+            }
+            else if (!c.Input.HasValue || !c.Output.HasValue) c.Issue = "usage_incomplete";
+            else
+            {
+                long sum = (long)c.Input.Value + c.Output.Value;
+                if (sum > Int32.MaxValue) c.Issue = "usage_invalid";
+                else if (t.HasValue && t.Value != sum) c.Issue = "usage_mismatch";
+                else c.Total = (int)sum;
+            }
+            return c;
+        }
+    }
     public sealed class NativeCompletion { public NativeChoice[] choices { get; set; } }
     public sealed class NativeChoice { public NativeMessage message { get; set; } public string finish_reason { get; set; } }
     public sealed class NativeMessage { public NativeCall[] tool_calls { get; set; } }

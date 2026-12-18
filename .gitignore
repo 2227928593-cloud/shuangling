@@ -22,5 +22,9 @@ agent-workflows.json.pending
 launch-presets.json
 file-roots.json
 
+agent-tasks.sqlite3*
+todos.json
+todo-draft-*.json
 /.venv/
 __pycache__/
+multi-test-*/
