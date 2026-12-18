@@ -19,20 +19,23 @@ internal sealed partial class PersonaModel
         bool includeShot, CancellationToken cancel, bool native = false, string[] notes = null)
     {
         long version = OutboundPolicy.Version;
+        bool hasNotes = notes != null && notes.Length > 0;
+        if (hasNotes && !store.AllowPythonNotes) throw OutboundPolicy.Reject(OutboundUse.AgentLoop);
         string image = includeShot && ctx.Snapshot != null ? ctx.Snapshot.ScreenshotJpegBase64 : null;
         return PythonPlanner.RunAsync(ctx,
-            (prompt, tools, token) => OutboundPolicy.PythonCompletion(client, store, version, prompt, image, tools, token, n => ctx.Tokens = n), cancel, native: native, notes: notes);
+            (prompt, tools, token) => OutboundPolicy.PythonCompletion(client, store, version, prompt, image, tools, token, n => ctx.Tokens = n, hasNotes), cancel, native: native, notes: notes);
     }
 }
 
 internal static partial class OutboundPolicy
 {
     internal static Task<string> PythonCompletion(HttpClient client, PersonalityStore store, long version,
-        string prompt, string image, object[] tools, CancellationToken cancel, Action<int> usage)
+        string prompt, string image, object[] tools, CancellationToken cancel, Action<int> usage, bool usedNotes = false)
     {
         var settings = store.Data;
         var profile = store.Active;
-        if (profile == null || profile.Id != settings.Active || version != Version) throw Reject(OutboundUse.AgentLoop);
+        if (profile == null || profile.Id != settings.Active || version != Version || (usedNotes && !store.AllowPythonNotes))
+            throw Reject(OutboundUse.AgentLoop);
         bool attach = settings.DesktopScreenshot && !String.IsNullOrEmpty(image);
         object content = prompt;
         if (attach)
@@ -45,7 +48,7 @@ internal static partial class OutboundPolicy
             new { role = "user", content = content }
         };
         return CompleteRawAsync(client, settings, OutboundUse.AgentLoop, version, messages, cancel,
-            () => !attach || settings.DesktopScreenshot, tools, usage);
+            () => (!attach || settings.DesktopScreenshot) && (!usedNotes || store.AllowPythonNotes), tools, usage);
     }
 }
 

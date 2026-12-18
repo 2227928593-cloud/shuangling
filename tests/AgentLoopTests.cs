@@ -129,7 +129,54 @@ internal static class AgentLoopTests
         catch (PythonPlannerException error) { Assert(error.Message.Contains("超时"), "timeout not reported"); }
         Console.WriteLine("PASS: Python two-step feedback, denial, invalid plans, cancellation and timeout");
         await TestRuntime();
+        await TestPythonNotesAuthorization();
         PythonPlanner.Shutdown();
+    }
+
+    private static async Task TestPythonNotesAuthorization()
+    {
+        var dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "m5-py-auth-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new PersonalityStore(dir);
+            store.Data.Endpoint = "https://localhost:9999/v1/chat/completions";
+            store.Data.Model = "unit-test";
+            store.MemoryFor(store.Active.Id).AddNote("每天练习编程：M5_PYTHON_SECRET");
+
+            var mock = new MockPlannerHttp {
+                ResponseJson = "{\"choices\":[{\"message\":{\"content\":\"{\\\"done\\\":true,\\\"reply\\\":\\\"ok\\\"}\"}}]}"
+            };
+            var model = new PersonaModel(new HttpClient(mock));
+            var ctx = new AgentPlanContext("每天练习编程", AgentLoopRunner.BuildToolCatalogText(), "", null, 1, 6);
+
+            store.AllowPythonNotes = false;
+            bool rejected = false;
+            try { await model.PlanWithPythonAsync(store, ctx, false, CancellationToken.None, false, new[] { "每天练习编程：M5_PYTHON_SECRET" }); }
+            catch (OutboundDenied) { rejected = true; }
+            Assert(rejected && mock.LastBody == null, "M5-04: PlanWithPythonAsync must reject notes when AllowPythonNotes is false");
+
+            bool allow = true;
+            store.AllowPythonNotes = true;
+            var gateway = new PlanningGateway(model, store, true, false, false,
+                () => allow && store.AllowPythonNotes ? store.MemoryFor(store.Active.Id).Notes.ToArray() : new string[0]);
+            var plan1 = await gateway.PlanAsync(ctx, CancellationToken.None);
+            Assert(plan1.Done && mock.LastBody != null && mock.LastBody.Contains("M5_PYTHON_SECRET"),
+                "M5-04: PlanningGateway sends authorized note when AllowPythonNotes is true");
+
+            mock.LastBody = null;
+            allow = false;
+            store.AllowPythonNotes = false;
+            var plan2 = await gateway.PlanAsync(ctx, CancellationToken.None);
+            Assert(plan2.Done && mock.LastBody != null && !mock.LastBody.Contains("M5_PYTHON_SECRET"),
+                "M5-04: PlanningGateway stops sending notes immediately after revocation");
+            Console.WriteLine("PASS: M5-04 dynamic Python note authorization and revocation");
+        }
+        finally
+        {
+            foreach (var f in Directory.GetFiles(dir)) File.Delete(f);
+            Directory.Delete(dir);
+        }
     }
 
     private static async Task TestRuntime()

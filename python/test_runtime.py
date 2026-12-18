@@ -124,6 +124,19 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(semantic, "rank", side_effect=OSError):
             self.assertEqual(retrieve("购物单", notes), notes[1:])
 
+    def test_deleted_note_never_reappears(self):
+        sentinel = "M5_DELETED_SENTINEL"
+        notes = [f"{sentinel} 练习钢琴", "日常待办"]
+        with patch.object(semantic, "rank", side_effect=lambda g, ns: [0.95 if sentinel in n else 0.1 for n in ns]):
+            self.assertEqual(retrieve("练习钢琴", notes), [notes[0]])
+            remaining = [n for n in notes if sentinel not in n]
+            self.assertEqual(retrieve("练习钢琴", remaining), [])
+        with patch.object(semantic, "rank", side_effect=OSError):
+            self.assertEqual(retrieve(sentinel, notes), [notes[0]])
+            remaining = [n for n in notes if sentinel not in n]
+            self.assertEqual(retrieve(sentinel, remaining), [])
+        self.assertEqual(semantic.load.cache_info().maxsize, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,9 @@ internal sealed class PersonalityStore
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = MaxFileBytes };
     private readonly object saveLock = new object();
     private long saveRevision, writtenRevision;
-    internal bool AllowChatNotes { get; set; }
+    private volatile bool allowChatNotes, allowPythonNotes;
+    internal bool AllowChatNotes { get { return allowChatNotes; } set { allowChatNotes = value; } }
+    internal bool AllowPythonNotes { get { return allowPythonNotes; } set { allowPythonNotes = value; } }
     public PersonalityData Data { get; private set; }
 
     public PersonalityStore(string directory)

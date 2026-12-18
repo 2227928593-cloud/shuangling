@@ -38,6 +38,7 @@ internal static class PersonalityTests
             UpdateTodoModel(root).GetAwaiter().GetResult();
             LaunchPresetTests.Run(root).GetAwaiter().GetResult();
             FileToolTests.Run(root).GetAwaiter().GetResult();
+            MemoryGovernance(root).GetAwaiter().GetResult();
             Console.WriteLine("PASS: persona CRUD, JSON and isolation; policy guards and triggers; focus completion, persisted cooldown and isolated preferences; mood expiry; HTTP request and structured model responses; read-only tools and timeouts");
             return 0;
         }
@@ -730,6 +731,67 @@ internal static class PersonalityTests
         expiredApproval.Update(expiredPreview);
         Check(cancelled && (await tools.ExecuteAsync(expired, expiredPreview, expiredApproval.Confirm())).Status == ToolStatus.Denied &&
             (await store.ListAsync()).Single().Title == "PRIVATE_NEW", "timed-out rename proposal cannot write");
+    }
+
+    private static async Task MemoryGovernance(string root)
+    {
+        var dir = Path.Combine(root, "m5-store-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new PersonalityStore(dir);
+            var profileA = store.SaveProfile(new PetPersona { Name = "PersonaA", Prompt = "PromptA" }, null);
+            var profileB = store.SaveProfile(new PetPersona { Name = "PersonaB", Prompt = "PromptB" }, null);
+            store.Data.Endpoint = "https://localhost:9999/v1/chat/completions";
+            store.Data.Model = "unit-test";
+            store.MemoryFor(profileA.Id).AddNote("M5_NOTE_A");
+            store.MemoryFor(profileA.Id).AddTurn("user", "M5_TURN_A", Epoch);
+            store.MemoryFor(profileB.Id).AddNote("M5_NOTE_B");
+            store.MemoryFor(profileB.Id).AddTurn("user", "M5_TURN_B", Epoch);
+            store.Save();
+
+            var handler = new ModelProbe { Output = "{\"reply\":\"ok\",\"emotion\":\"calm\",\"action\":\"none\",\"initiate\":false}" };
+            var model = new PersonaModel(new HttpClient(handler));
+
+            // M5-01 & M5-03: cross-persona isolation & AllowChatNotes toggle
+            store.Data.Active = profileA.Id;
+            store.AllowChatNotes = true;
+            await model.ReplyAsync(store, null, false, CancellationToken.None);
+            Check(handler.Body.Contains("M5_NOTE_A") && handler.Body.Contains("M5_TURN_A") &&
+                !handler.Body.Contains("M5_NOTE_B") && !handler.Body.Contains("M5_TURN_B"),
+                "M5-01: Persona A chat outbound must isolate Persona B");
+
+            store.AllowChatNotes = false;
+            await model.ReplyAsync(store, null, false, CancellationToken.None);
+            Check(!handler.Body.Contains("M5_NOTE_A") && handler.Body.Contains("M5_TURN_A"),
+                "M5-03: revoking AllowChatNotes stops sending notes");
+
+            store.Data.Active = profileB.Id;
+            store.AllowChatNotes = true;
+            await model.ReplyAsync(store, null, false, CancellationToken.None);
+            Check(handler.Body.Contains("M5_NOTE_B") && handler.Body.Contains("M5_TURN_B") &&
+                !handler.Body.Contains("M5_NOTE_A") && !handler.Body.Contains("M5_TURN_A"),
+                "M5-01: Persona B chat outbound must isolate Persona A");
+
+            // M5-02: deleted note never reappears after reload
+            store.MemoryFor(profileA.Id).Notes.Remove("M5_NOTE_A");
+            store.Save();
+            var reloaded = new PersonalityStore(dir);
+            Check(!reloaded.MemoryFor(profileA.Id).Notes.Contains("M5_NOTE_A"),
+                "M5-02: deleted note stays absent after store reload");
+
+            // M5-06: deleting custom persona removes Data.Memory[id] across restarts
+            Check(reloaded.Delete(profileB.Id), "delete custom persona B");
+            reloaded.Save();
+            var afterDelete = new PersonalityStore(dir);
+            Check(!afterDelete.Data.Memory.ContainsKey(profileB.Id),
+                "M5-06: deleted persona memory does not survive reload");
+        }
+        finally
+        {
+            foreach (var file in Directory.GetFiles(dir)) File.Delete(file);
+            Directory.Delete(dir);
+        }
     }
 
     private sealed class ModelProbe : HttpMessageHandler

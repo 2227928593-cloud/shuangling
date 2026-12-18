@@ -13,25 +13,29 @@ internal sealed class PlanningGateway : IPlanner
     private readonly PersonaModel model;
     private readonly PersonalityStore store;
     private readonly bool python, native, screenshot;
-    private readonly string[] notes;
+    private readonly Func<string[]> readNotes;
     internal int Calls, Tokens, Reported;
 
     internal PlanningGateway(PersonaModel model, PersonalityStore store, bool python, bool native, bool screenshot, string[] notes)
+        : this(model, store, python, native, screenshot, () => notes ?? new string[0]) { }
+
+    internal PlanningGateway(PersonaModel model, PersonalityStore store, bool python, bool native, bool screenshot, Func<string[]> readNotes)
     {
         this.model = model;
         this.store = store;
         this.python = python;
         this.native = native;
         this.screenshot = screenshot;
-        this.notes = notes;
+        this.readNotes = readNotes;
     }
 
     public async Task<AgentStepPlan> PlanAsync(AgentPlanContext ctx, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         Calls++;
+        string[] currentNotes = python && readNotes != null ? (readNotes() ?? new string[0]) : new string[0];
         var decision = python
-            ? await model.PlanWithPythonAsync(store, ctx, screenshot, token, native, notes).ConfigureAwait(false)
+            ? await model.PlanWithPythonAsync(store, ctx, screenshot, token, native, currentNotes).ConfigureAwait(false)
             : await model.PlanAgentStepAsync(store, ctx.Goal, ctx.ToolCatalogText, ctx.HistoryText,
                 ctx.Snapshot == null ? "" : ctx.Snapshot.ToModelContextText(),
                 screenshot && ctx.Snapshot != null ? ctx.Snapshot.ScreenshotJpegBase64 : null,

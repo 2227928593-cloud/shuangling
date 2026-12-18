@@ -4,7 +4,7 @@
 
 ## 当前交接 · M4.7.4 验收已暂停，尚未放行
 
-**2026-12-18 14:00（北京时间）用户要求暂停。新版 UI 人工验收进度 2/4，恢复时从第三组接续。** 本次暂停仅指验收工作，未操作桌宠。当前计时、勿扰状态和第三组实际操作进度未知。用户明确继续后，先核对下表中的运行版本，再确认是否已有第三组结果。同一构建无需重做已通过的两组，换版后单列结果。
+**2026-12-18 晚更新：用户明确指示跳过剩余新版 UI 人工复核（第 3、4 组）与 M5 方案人工审阅，按既有自动化回归默认放行并直接实施 M5。** （下表保留 14:00 暂停前实际人工进度，未虚构人工操作记录；2026-12-18 14:00 原暂停记录见后。）
 
 | 组别 | 候选版 378C2C06 人工结果 |
 |---|---|
@@ -79,12 +79,21 @@ foreach ($state in 'completed','failed','interrupted') {
 - **M5 记忆治理评审**　已编写设计评审文档 [M5-plan.md](learning/M5-plan.md)，梳理四层数据清册、3 项待评审缺口（`PlanningGateway` 动态复核、内置人格 `Turns` 清空入口与范围披露）及 `M5-01`～`M5-08` 验收矩阵。本轮未修改 M5 生产代码。
 - **离线回归与哈希核对**　使用独立隔离构建（`stage3-verify` 临时副本 `87563B11`，测试后已清理）及候选版 `378C2C06` 通过：`test_codex_turn_probe.py`（11 项）、候选版与隔离构建各 4 组 `test-codex-turn-wpf.ps1`、`test-personality.ps1`、`test-todo.ps1`、`test-reminders.ps1`、`pip check`、`python` 单元测试（14 项）、`test-codex-watch.ps1 -Window`、`test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`、`test-safety-gaps-wpf.ps1`、`test-ui-navigation.ps1`、`test-read-tools-wpf.ps1`（含 `-M4` 与 `-M4Restart`）。未运行覆盖 `dist\大肥龙桌宠.exe` 的构建命令；复核 `M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`（`5B97AB76`）、`dist\大肥龙桌宠.exe`（`5B97AB76`）及 `tools\codex_turn_probe.py`（`D144D997`）均未改动。
 
+### 12 月 18 日晚 · M5 记忆治理已实现并通过离线自动化验收
+
+- **验收报告与构建**　详见 [M5.md](learning/M5.md)。独立隔离构建 `dist\m5-verify\大肥龙桌宠.exe` SHA-256 前缀 `C39526F4`（测试后已清理）。未替换日常版 `dist\大肥龙桌宠.exe`（`5B97AB76`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`、候选版 `M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）及 Windows 自启动项。
+- **核心改动**
+  - `M5-G1`（[PersonalityStore.cs](../src/PersonalityStore.cs)、[PersonalityUi.cs](../src/PersonalityUi.cs)、[AgentRuntime.cs](../src/AgentRuntime.cs)、[AgentLoopUi.cs](../src/AgentLoopUi.cs)、[PythonPlanner.cs](../src/PythonPlanner.cs)）：新增 `volatile` `AllowPythonNotes`，`PlanningGateway` 改为每次 `PlanAsync` 通过委托动态复核授权与人格一致性，`OutboundPolicy.PythonCompletion` 锁内再次拦截未授权笔记出网。
+  - `M5-G2 / M5-G3`（[PersonalityUi.cs](../src/PersonalityUi.cs)）：新增带二次确认、并发锁校验与保存失败回滚的 `ClearChatHistory`（「清空对话历史」按钮），并更新四层边界与不可追回说明。
+- **通过的全量离线回归**　`tests/test-personality.ps1`（含 M5 单元用例）、`tests/test-todo.ps1`、`tests/test-reminders.ps1`、`pip check`、`python -m unittest discover -s python`（15/15）、`tests/test_codex_turn_probe.py`（11/11）、`tests/test-codex-watch.ps1 -Window`、`tests/test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`、`tests/test-m5-memory-wpf.ps1`（M5-01～M5-08）、`tests/test-safety-gaps-wpf.ps1`、`tests/test-codex-turn-wpf.ps1`（4 组）、`tests/test-ui-navigation.ps1`、`tests/test-python-wpf.ps1`、`tests/test-read-tools-wpf.ps1`（常规 + `-M4` + `-M4Restart`）、`tests/test-reminders-wpf.ps1 -SkipMutexFixture`。
+- **受保护文件哈希核对（均未改动）**　`M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`（`5B97AB76`）、`dist\大肥龙桌宠.exe`（`5B97AB76`）、`tools\codex_turn_probe.py`（`D144D997`）。
+
 ### 下一步与验收标准
 
 1. 第五轮已确认收到一次，与采样一致。遇到自然任务在勿扰期间结束时，记录暂停期间是否静默、解除勿扰后是否仅提醒一次及恢复到提醒的耗时，单列实机结果。
 2. 补齐自然发生的失败 5 次、中断 3 次。逐轮核对候选版哈希、开始时间、绑定提示、实际终态、提醒类型、次数和延迟。正常监测目标为 6 秒内，误关联、错误完成和重复提醒均为零。不得为凑样本额外请求模型、制造服务故障或中断用户任务。
 3. 右键「AI 助手 → 任务监测 → 监测本地 Codex 轮次…」，选择项目根目录，按开始时间和短标识手动绑定。每轮新建独立证据目录，不复用旧 PID。用 [轮次采样](../tests/observe_codex_turn.py)、[气泡采样](../tests/observe-turn-bubble.ps1) 和 [窗口诊断](../tests/test-codex-watch-live.ps1) 的 `-Diagnose` 模式分别取证。轮次采样需在目标 Codex 会话的实验目录执行，参数依次为开始时间的 Unix 秒、窗口句柄、窗口进程号和采样次数。结束后核对错误输出，避免把采样中止当作未提醒。
-4. 等待审批 5 次及确认后继续 3 次独立待验，缺可信信号时维持关闭。M4.7.5 仍需新版 UI 人工复核、自然登录验收和单独升级决策。M5 记忆治理留待评审。真实模型评测仍暂停，历史 32,768 Token 预留未结算。
+4. 等待审批 5 次及确认后继续 3 次独立待验，缺可信信号时维持关闭。M5 记忆治理已完成实现与离线自动化验收（[M5.md](learning/M5.md)）；新版 UI 剩余人工复核已按用户指示跳过并默认放行，后续仅按需处理 M4.7.5 单独升级决策及自然登录核对。真实模型评测仍暂停，历史 32,768 Token 预留未结算。
 
 ## M4.7.3 历史记录 · 本地轮次入口接入隔离候选版
 

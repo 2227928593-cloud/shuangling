@@ -58,6 +58,7 @@ internal sealed partial class ShuanglingDesktop
             personalityWindow = null; personalityTabs = null;
             personalityStatus = null; activePersonaLabel = focusPreferenceStatus = null;
             identities.AllowChatNotes = false;
+            identities.AllowPythonNotes = false;
             OutboundPolicy.Invalidate();
             if (taskManager.Current != null) taskManager.Current.Cancellation.Cancel();
             socialHistory = noteEditor = null;
@@ -389,14 +390,18 @@ internal sealed partial class ShuanglingDesktop
             {
                 if (pythonMemoryOption.IsChecked == true && runningSession != null && socialRequest != null) socialRequest.Cancel();
                 pythonMemoryOption.IsChecked = false;
+                identities.AllowPythonNotes = false;
             }
             SocialStatus(enabled ? "下一次手动自主任务使用 Python，仍由 C# 检查权限和执行。" : "下一次自主任务使用 C#。");
         }));
         advanced.Children.Add(nativeToolsOption = Option("Python · 使用模型原生工具调用（需服务支持 tools）", false, delegate(bool v) { }));
         advanced.Children.Add(pythonMemoryOption = Option("Python · 允许每步向模型发送最多两条相关的当前人格笔记", false, delegate(bool v) {
+            identities.AllowPythonNotes = v;
             OutboundPolicy.Invalidate();
             if (!v && socialRequest != null) socialRequest.Cancel();
         }));
+        pythonMemoryOption.Checked += delegate { identities.AllowPythonNotes = true; };
+        pythonMemoryOption.Unchecked += delegate { identities.AllowPythonNotes = false; };
         nativeToolsOption.IsEnabled = pythonMemoryOption.IsEnabled = false;
         panel.Children.Add(desktopScreenshotOption = Option("读取桌面/执行任务时附带屏幕截图（供视觉模型分析）", identities.Data.DesktopScreenshot, delegate(bool v) {
             if (v && MessageBox.Show(personalityWindow,
@@ -437,7 +442,7 @@ internal sealed partial class ShuanglingDesktop
 
     private void AddMemorySettings()
     {
-        memoryPanel.Children.Add(Label("笔记由你手动保存，仅归当前人格。删除不会撤回已发送的内容，也不会清理聊天、任务库和旧日志。"));
+        memoryPanel.Children.Add(Label("普通聊天会发送当前人格设定与最近 8 条对话（每条截断 400 字）。手动笔记仅归当前人格且须勾选才出网；删除笔记或清空对话无法撤回已发送内容，也不会清理任务库、运行日志和审计日志。"));
         memoryPanel.Children.Add(chatNotesOption = Option("允许普通聊天发送当前人格最近 6 条笔记（仅本窗口）", false, delegate(bool enabled) {
             identities.AllowChatNotes = enabled;
             OutboundPolicy.Invalidate();
@@ -456,6 +461,9 @@ internal sealed partial class ShuanglingDesktop
         noteActions.Children.Add(FormButton("保存修改", delegate { EditNote("edit"); }));
         noteActions.Children.Add(FormButton("删除所选", delegate { EditNote("delete"); }));
         memoryPanel.Children.Add(noteActions);
+        var historyActions = new WrapPanel();
+        historyActions.Children.Add(FormButton("清空对话历史", delegate { ClearChatHistory(true); }));
+        memoryPanel.Children.Add(historyActions);
     }
 
     private void OpenAppFromStudy()
@@ -515,6 +523,35 @@ internal sealed partial class ShuanglingDesktop
         SocialStatus("本地记忆已更新。");
     }
 
+    private void ClearChatHistory(bool confirm = true)
+    {
+        if (socialRequest != null || noteOwner != identities.Active.Id) { SocialStatus("请等当前任务结束再编辑。"); return; }
+        var memory = identities.MemoryFor(noteOwner);
+        if (memory.Turns.Count == 0 && memory.Topics.Count == 0 && !memory.AwaitingReply)
+        { SocialStatus("当前人格暂无对话历史。"); return; }
+        if (confirm && MessageBox.Show(personalityWindow, "清空当前人格的对话历史？\n不会删除手动笔记与本地偏好，也无法撤回已发送内容。", "清空对话历史",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (socialRequest != null || noteOwner != identities.Active.Id || memory != identities.MemoryFor(noteOwner)) return;
+        var oldTurns = memory.Turns.ToArray();
+        var oldTopics = memory.Topics.ToArray();
+        bool oldAwaiting = memory.AwaitingReply;
+        memory.Turns.Clear();
+        memory.Topics.Clear();
+        memory.AwaitingReply = false;
+        OutboundPolicy.Invalidate();
+        if (!SavePersonality())
+        {
+            memory.Turns.Clear();
+            memory.Turns.AddRange(oldTurns);
+            memory.Topics.Clear();
+            memory.Topics.AddRange(oldTopics);
+            memory.AwaitingReply = oldAwaiting;
+            return;
+        }
+        RefreshSocialHistory();
+        SocialStatus("已清空当前人格对话历史。");
+    }
+
     private void RefreshSocialHistory()
     {
         if (activePersonaLabel == null) return;
@@ -530,6 +567,7 @@ internal sealed partial class ShuanglingDesktop
             noteOwner = profile.Id;
             if (recoveryList != null) recoveryList.ItemsSource = null;
             identities.AllowChatNotes = false;
+            identities.AllowPythonNotes = false;
             if (chatNotesOption != null) chatNotesOption.IsChecked = false;
             if (pythonMemoryOption != null) pythonMemoryOption.IsChecked = false;
         }

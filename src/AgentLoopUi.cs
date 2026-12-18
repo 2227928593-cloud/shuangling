@@ -298,15 +298,21 @@ internal sealed partial class ShuanglingDesktop
             suggestion ? RunSource.Suggestion : RunSource.Manual, trimmed, profile.Id, request, usePython ? 10 : 6,
             session == null ? null : session.State.id, saved == null ? 0 : saved.next - 1);
         bool native = usePython && nativeToolsOption.IsChecked == true;
-        var notes = usePython && pythonMemoryOption.IsChecked == true
-            ? identities.MemoryFor(profile.Id).Notes.ToArray() : new string[0];
+        identities.AllowPythonNotes = usePython && pythonMemoryOption != null && pythonMemoryOption.IsChecked == true;
+        string boundPersonaId = profile.Id;
+        int boundVersion = revision;
+        Func<string[]> readNotes = () => {
+            if (!usePython || !identities.AllowPythonNotes || identities.Data.Active != boundPersonaId || personalityVersion != boundVersion)
+                return new string[0];
+            return identities.MemoryFor(boundPersonaId).Notes.ToArray();
+        };
         if (usePython)
         {
             request.CancelAfter(TimeSpan.FromSeconds(120));
             runName = "[Python] " + runName;
         }
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        var gateway = new PlanningGateway(personaModel, identities, usePython, native, includeShot, notes);
+        var gateway = new PlanningGateway(personaModel, identities, usePython, native, includeShot, readNotes);
         Func<string> metrics = () => "本次用时 " + elapsed.Elapsed.TotalSeconds.ToString("0.0") +
             " 秒 · 规划 " + gateway.Calls + " 次 · Token " + (gateway.Reported == 0 ? "未报告" :
             gateway.Tokens + (gateway.Reported == gateway.Calls ? "" : "（部分）"));
