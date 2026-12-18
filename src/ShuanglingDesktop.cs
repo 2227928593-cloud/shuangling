@@ -129,7 +129,15 @@ internal sealed partial class ShuanglingDesktop : Window
     [STAThread]
     private static void Main(string[] args)
     {
+        EnablePerMonitorDpiAwareness();
         RunPetWithShell(args);
+    }
+
+    private static void EnablePerMonitorDpiAwareness()
+    {
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { }
     }
 
     private ShuanglingDesktop()
@@ -205,6 +213,7 @@ internal sealed partial class ShuanglingDesktop : Window
             UnregisterEmergencyStopHotkey();
             UnregisterCaptureHotkey();
             CloseAllPinWindows();
+            RapidOcrLocalImageOcr.Shutdown();
             InvalidateReminder();
             timer.Stop();
             CancelToy();
@@ -1579,4 +1588,5 @@ internal sealed partial class ShuanglingDesktop : Window
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out ScreenRect bounds, int size);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 }

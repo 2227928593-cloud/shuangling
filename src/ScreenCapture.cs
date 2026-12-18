@@ -15,7 +15,6 @@ internal enum CaptureAction
 {
     Cancel,
     Pin,
-    PinAndOcr,
     CopyImage,
     SavePng
 }
@@ -39,20 +38,47 @@ internal static class ScreenCapture
     public static BitmapSource ToBitmapSource(Bitmap bitmap)
     {
         if (bitmap == null) throw new ArgumentNullException("bitmap");
-        IntPtr hBitmap = bitmap.GetHbitmap();
+        Bitmap normalized = null;
+        Bitmap source = bitmap;
+        if (bitmap.PixelFormat != System.Drawing.Imaging.PixelFormat.Format32bppRgb &&
+            bitmap.PixelFormat != System.Drawing.Imaging.PixelFormat.Format32bppArgb &&
+            bitmap.PixelFormat != System.Drawing.Imaging.PixelFormat.Format32bppPArgb)
+        {
+            normalized = CopyTo32BppArgb(bitmap);
+            source = normalized;
+        }
         try
         {
-            var source = Imaging.CreateBitmapSourceFromHBitmap(
-                hBitmap,
-                IntPtr.Zero,
-                Int32Rect.Empty,
-                BitmapSizeOptions.FromEmptyOptions());
-            source.Freeze();
-            return source;
+            var rect = new Rectangle(0, 0, source.Width, source.Height);
+            var data = source.LockBits(rect, ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+            try
+            {
+                int stride = source.Width * 4;
+                var buffer = new byte[stride * source.Height];
+                for (int y = 0; y < source.Height; y++)
+                {
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), buffer, y * stride, stride);
+                }
+                var bmpSource = BitmapSource.Create(
+                    source.Width,
+                    source.Height,
+                    96.0,
+                    96.0,
+                    PixelFormats.Bgr32,
+                    null,
+                    buffer,
+                    stride);
+                bmpSource.Freeze();
+                return bmpSource;
+            }
+            finally
+            {
+                source.UnlockBits(data);
+            }
         }
         finally
         {
-            DeleteObject(hBitmap);
+            if (normalized != null) normalized.Dispose();
         }
     }
 
@@ -146,9 +172,6 @@ internal static class ScreenCapture
         }
         return copy;
     }
-
-    [DllImport("gdi32.dll")]
-    private static extern bool DeleteObject(IntPtr hObject);
 }
 
 internal sealed class ScreenCaptureOverlay : Window
@@ -183,13 +206,17 @@ internal sealed class ScreenCaptureOverlay : Window
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         Topmost = true;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
         Cursor = Cursors.Cross;
 
         var bgImage = new System.Windows.Controls.Image
         {
             Source = ScreenCapture.ToBitmapSource(screenBitmap),
-            Stretch = Stretch.Fill
+            Stretch = Stretch.Fill,
+            SnapsToDevicePixels = true
         };
+        RenderOptions.SetBitmapScalingMode(bgImage, BitmapScalingMode.NearestNeighbor);
 
         maskPath = new System.Windows.Shapes.Path
         {
@@ -222,7 +249,6 @@ internal sealed class ScreenCaptureOverlay : Window
 
         var barStack = new StackPanel { Orientation = Orientation.Horizontal };
         barStack.Children.Add(BarButton("贴到桌面", delegate { Finish(CaptureAction.Pin); }));
-        barStack.Children.Add(BarButton("贴图并识字", delegate { Finish(CaptureAction.PinAndOcr); }));
         barStack.Children.Add(BarButton("复制图片", delegate { Finish(CaptureAction.CopyImage); }));
         barStack.Children.Add(BarButton("保存 PNG", delegate { Finish(CaptureAction.SavePng); }));
         barStack.Children.Add(BarButton("取消", delegate { Finish(CaptureAction.Cancel); }));

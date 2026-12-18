@@ -61,22 +61,22 @@ try {
     Invoke-Pet 'SetCaptureHotkeyEnabled' @($true)
     Assert-Case (!(Test-Path -LiteralPath $offFlag) -and (Field 'captureHotkeyEnabled')) 'Enabling capture hotkey did not clear flag.'
 
-    # 3. Create synthetic image with clear Chinese + English text and pin it
-    $bmp = New-Object System.Drawing.Bitmap(580, 200, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    # 3. Create synthetic image with mixed Chinese/English + confusable chars and pin it
+    $bmp = New-Object System.Drawing.Bitmap(740, 200, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     try {
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         $g.Clear([System.Drawing.Color]::White)
         $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
         $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-        $font = New-Object System.Drawing.Font('Microsoft YaHei', 28, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-        $enFont = New-Object System.Drawing.Font('Segoe UI', 28, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-        $g.DrawString('霜铃贴图测试', $font, [System.Drawing.Brushes]::Black, 30, 30)
-        $g.DrawString('Test 2026', $enFont, [System.Drawing.Brushes]::Black, 30, 102)
+        $font = New-Object System.Drawing.Font('Microsoft YaHei', 26, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        $enFont = New-Object System.Drawing.Font('Segoe UI', 24, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        $g.DrawString('霜铃 Personal Agent', $font, [System.Drawing.Brushes]::Black, 24, 24)
+        $g.DrawString('B8 O0 HelloWorld_2026', $enFont, [System.Drawing.Brushes]::Black, 24, 102)
         $enFont.Dispose()
         $font.Dispose()
         $g.Dispose()
 
-        $pin = Invoke-Pet 'ShowPinWindow' @($bmp.PSObject.BaseObject, $null, $false)
+        $pin = Invoke-Pet 'ShowPinWindow' @($bmp.PSObject.BaseObject, $null)
     } finally {
         $bmp.Dispose()
     }
@@ -86,8 +86,16 @@ try {
     Invoke-Pet 'RefreshPetMenu' @()
     Assert-Case ($closeAllItem.IsEnabled) 'Close all pins menu should be enabled when a pin window is open.'
 
-    # 4. Toggle topmost & scale
     $pinType = $pin.GetType()
+
+    # 4. Verify rendering sharpness guarantees: no parent DropShadowEffect on Image, 1px integer border, 1:1 NearestNeighbor
+    Assert-Case (-not $pinType.GetProperty('HasParentDropShadowOnImage', $flags).GetValue($pin, $null)) 'Image ancestor chain must not contain DropShadowEffect.'
+    $borderThickness = $pinType.GetProperty('BorderPixelThickness', $flags).GetValue($pin, $null)
+    Assert-Case ($borderThickness.Left -eq 1.0 -and $borderThickness.Top -eq 1.0) "Expected 1px integer border, got $($borderThickness.Left)."
+    $scaling1x = $pinType.GetProperty('CurrentBitmapScalingMode', $flags).GetValue($pin, $null)
+    Assert-Case ($scaling1x -eq [Windows.Media.BitmapScalingMode]::NearestNeighbor) "Expected NearestNeighbor at 1:1 scale, got $scaling1x."
+
+    # Verify topmost & scale switching to HighQuality and back to NearestNeighbor
     $pinType.GetMethod('SetPinnedTopmost', $flags).Invoke($pin, @($false))
     Assert-Case (!$pin.Topmost) 'Failed to unpin topmost.'
     $pinType.GetMethod('SetPinnedTopmost', $flags).Invoke($pin, @($true))
@@ -96,38 +104,52 @@ try {
     $wBefore = $pin.Width
     $pinType.GetMethod('SetScale', $flags).Invoke($pin, @([double]1.5))
     Assert-Case ($pin.Width -gt $wBefore) 'Pin window did not scale.'
+    $scaling15 = $pinType.GetProperty('CurrentBitmapScalingMode', $flags).GetValue($pin, $null)
+    Assert-Case ($scaling15 -eq [Windows.Media.BitmapScalingMode]::HighQuality) "Expected HighQuality when scaled, got $scaling15."
+    $pinType.GetMethod('SetScale', $flags).Invoke($pin, @([double]1.0))
+    $scalingBack = $pinType.GetProperty('CurrentBitmapScalingMode', $flags).GetValue($pin, $null)
+    Assert-Case ($scalingBack -eq [Windows.Media.BitmapScalingMode]::NearestNeighbor) "Expected NearestNeighbor after resetting scale, got $scalingBack."
 
-    # 5. Enter text-selection mode, run real offline Windows OCR, select & extract text
-    $ocrTask = $pinType.GetMethod('ToggleTextSelectionAsync', $flags).Invoke($pin, @())
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    # 5. Wait for automatic background OCR without toggling any mode switch
+    [void]$pinType.GetMethod('EnsureBackgroundOcrStarted', $flags).Invoke($pin, @())
+    $ocrTask = $pinType.GetProperty('OcrReadyTask', $flags).GetValue($pin, $null)
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
     while (!$ocrTask.IsCompleted -and [DateTime]::UtcNow -lt $deadline) {
         [void]$app.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Background, [Action]{})
-        Start-Sleep -Milliseconds 20
+        Start-Sleep -Milliseconds 25
     }
-    Assert-Case ($ocrTask.IsCompleted) 'Timed out waiting for local OCR task.'
+    Assert-Case ($ocrTask.IsCompleted) 'Timed out waiting for automatic background OCR.'
     $ocrTask.GetAwaiter().GetResult()
 
-    $isText = $pinType.GetProperty('IsTextMode', $flags).GetValue($pin, $null)
     $words = $pinType.GetProperty('Words', $flags).GetValue($pin, $null)
-    Assert-Case ($isText -and $words.Length -gt 0) 'Pin window OCR produced zero words.'
+    $engineTag = $pinType.GetProperty('OcrEngineTag', $flags).GetValue($pin, $null)
+    Assert-Case ($words.Length -gt 0 -and $engineTag.Contains('rapidocr')) "Expected RapidOCR words, got count=$($words.Length), tag=$engineTag."
 
+    # Unselected state must keep canvas completely clean (0 overlay boxes)
+    $overlay = $pinType.GetProperty('SelectionCanvasOverlay', $flags).GetValue($pin, $null)
+    Assert-Case ($overlay.Children.Count -eq 0) "Expected clean image with 0 boxes before selection, got $($overlay.Children.Count)."
+
+    # Direct selection without mode switching
     $pinType.GetMethod('SelectByImagePoints', $flags).Invoke($pin, @(
         [Windows.Point]::new(10, 10),
-        [Windows.Point]::new(560, 190)
+        [Windows.Point]::new(720, 190)
     ))
-    $selected = $pinType.GetMethod('GetSelectedText', $flags).Invoke($pin, @())
-    Assert-Case ($selected.Contains('霜铃') -and $selected.Contains('Test') -and $selected.Contains('2026')) "Unexpected selected OCR text: $selected"
+    Assert-Case ($pinType.GetProperty('HasSelection', $flags).GetValue($pin, $null)) 'Selection flag was not set.'
+    Assert-Case ($overlay.Children.Count -gt 0) 'Selected words should render highlight boxes.'
 
-    # Exit text mode
-    $exitTask = $pinType.GetMethod('ToggleTextSelectionAsync', $flags).Invoke($pin, @())
-    $exitTask.GetAwaiter().GetResult()
-    Assert-Case (!($pinType.GetProperty('IsTextMode', $flags).GetValue($pin, $null))) 'Failed to exit text selection mode.'
+    $selected = $pinType.GetMethod('GetSelectedText', $flags).Invoke($pin, @())
+    Assert-Case ($selected.Contains('霜铃') -and $selected.Contains('Personal') -and $selected.Contains('B8') -and $selected.Contains('O0') -and $selected.Contains('HelloWorld_2026')) "Unexpected selected OCR text: $selected"
+
+    # Clear selection returns overlay to clean state
+    $pinType.GetMethod('ClearSelection', $flags).Invoke($pin, @())
+    Assert-Case (-not $pinType.GetProperty('HasSelection', $flags).GetValue($pin, $null)) 'Selection should be cleared.'
+    Assert-Case ($overlay.Children.Count -eq 0) 'Overlay boxes should be cleared after ClearSelection.'
 
     # 6. Close all pins cleanly
     Invoke-Pet 'CloseAllPinWindows' @()
     Assert-Case ((Field 'pinWindows').Count -eq 0 -and !$pin.IsVisible) 'CloseAllPinWindows left pin window open.'
 
-    Write-Output 'PASS: Alt+S hotkey flag, 9-item menu + capture submenu, topmost/scale pin window, real offline Windows OCR selection and teardown'
+    Write-Output "PASS: Lossless 1:1 pin rendering, automatic background RapidOCR ($engineTag), mode-free selection, and teardown"
 } finally {
     Invoke-Pet 'CloseAllPinWindows' @()
     $pet.Close()

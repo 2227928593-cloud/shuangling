@@ -5,7 +5,7 @@ $dir = Join-Path $root ('dist\pin-ocr-tests-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($dir)
 try {
     $output = Join-Path $dir 'PinOcrTests.exe'
-    $refs = @('System.Xaml.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Runtime.dll',
+    $refs = @('System.Xaml.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Web.Extensions.dll','System.Runtime.dll',
         'System.Runtime.WindowsRuntime.dll','System.Runtime.InteropServices.WindowsRuntime.dll',
         'WPF\PresentationCore.dll','WPF\PresentationFramework.dll','WPF\WindowsBase.dll') |
         ForEach-Object { "/reference:$(Join-Path $framework $_)" }

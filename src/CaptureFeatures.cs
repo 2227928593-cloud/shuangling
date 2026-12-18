@@ -18,7 +18,7 @@ internal sealed partial class ShuanglingDesktop
     private readonly string captureHotkeyOffFile = Path.Combine(
         Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.capture-hotkey-off");
     private readonly List<PinImageWindow> pinWindows = new List<PinImageWindow>();
-    internal ILocalImageOcr imageOcr = new WindowsLocalImageOcr();
+    internal ILocalImageOcr imageOcr = new HybridLocalImageOcr();
 
     private CheckBox captureHotkeyOption;
     private MenuItem closeAllPinsMenu;
@@ -93,9 +93,9 @@ internal sealed partial class ShuanglingDesktop
                 if (crop == null) return;
                 try
                 {
-                    if (action == CaptureAction.Pin || action == CaptureAction.PinAndOcr)
+                    if (action == CaptureAction.Pin)
                     {
-                        ShowPinWindow(crop, location, action == CaptureAction.PinAndOcr);
+                        ShowPinWindow(crop, location);
                     }
                     else if (action == CaptureAction.CopyImage)
                     {
@@ -133,7 +133,7 @@ internal sealed partial class ShuanglingDesktop
         }
         try
         {
-            ShowPinWindow(bmp, null, false);
+            ShowPinWindow(bmp, null);
         }
         finally
         {
@@ -141,9 +141,9 @@ internal sealed partial class ShuanglingDesktop
         }
     }
 
-    internal PinImageWindow ShowPinWindow(Bitmap bitmap, System.Windows.Point? locationDip, bool autoSelectText)
+    internal PinImageWindow ShowPinWindow(Bitmap bitmap, System.Windows.Point? locationDip)
     {
-        var pin = new PinImageWindow(bitmap, locationDip, imageOcr, CloseAllPinWindows, autoSelectText);
+        var pin = new PinImageWindow(bitmap, locationDip, imageOcr, CloseAllPinWindows);
         pinWindows.Add(pin);
         pin.Closed += delegate { pinWindows.Remove(pin); };
         pin.Show();

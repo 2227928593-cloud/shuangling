@@ -2,42 +2,45 @@
 
 2026-12-18 · Windows · 面向下一位开发者或 Codex · 以 `shuangling-python-v2` 实验工作区为准
 
-## 当前交接 · 2026-12-18 晚（`2F2152AB` 已上线自启）
+## 当前交接 · 2026-12-18 晚（`FE264BB0` 已上线自启）
 
 ### 1. 现阶段做了什么
 
-2026-12-18 晚间在 `shuangling-python-v2`（分支 `experiment/python-agent-v2`）连续完成了 5 项交付并均已本地提交（未推送远端）：
+2026-12-18 晚间在 `shuangling-python-v2`（分支 `experiment/python-agent-v2`）完成 6 项交付并均已本地提交（未推送远端）：
 
 1. **工作区保全与版本收口（`9c168b2`）**：在 `.gitignore` 追加屏蔽 `multi-test-*/`，将原 124 条未提交/未跟踪的 M3～M4.7 研发源码、测试与文档全部纳入 Git 版本追踪（不含 `dist/`、临时测试目录或个人配置）。
 2. **安全契约 P1 缺口核查与补测（`d1ba9e5`）**：源码核实 `F-001`～`F-004` 均已存在实现，补齐隔离 WPF 测试 [test-safety-gaps-wpf.ps1](../tests/test-safety-gaps-wpf.ps1)（`F-001` / `U-009` 与 `F-002`）、[TodoTests.cs](../tests/TodoTests.cs)（`U-011` 全写操作发布前失效及全新 `AgentAudit` 队满回调）、[LaunchPresetTests.cs](../tests/LaunchPresetTests.cs) 与 [FileToolTests.cs](../tests/FileToolTests.cs)（`U-012` 恢复原字节及 `LastWriteTimeUtc` 后仍凭 `ChangeTime` 拒绝）。
 3. **M5 记忆治理完整实施与自动化验收（`2964465`，详见 [M5.md](learning/M5.md)）**：实现 `M5-G1`（`volatile` `AllowPythonNotes` + `PlanningGateway` 动态复核 + `OutboundPolicy` 锁内拦截）、`M5-G2`（`ClearChatHistory` 清空当前人格对话历史及失败回滚）、`M5-G3`（四层边界与不可追回披露），新增 `M5-01`～`M5-08` 全套测试（[test-m5-memory-wpf.ps1](../tests/test-m5-memory-wpf.ps1) 等）。
-4. **快捷键截图（`Alt+S`）+ 桌面可拖动置顶贴图 + 本地离线图上划词 OCR（`542e79d`）**：实现 [LocalImageOcr.cs](../src/LocalImageOcr.cs)（原生 `Windows.Media.Ocr` 零依赖离线识别 + 小图 2x 放大 + 中英混排智能拼接）、[ScreenCapture.cs](../src/ScreenCapture.cs)（多屏高 DPI 全屏框选 + 剪贴板读图）、[PinImageWindow.cs](../src/PinImageWindow.cs)（默认左键拖动置顶、滚轮缩放、方案 A 按 `T`/点「选字」图上划词复制）与 [CaptureFeatures.cs](../src/CaptureFeatures.cs)（`Alt+S` 热键、设置开关及「AI 助手 → 截图贴图」二级子菜单），新增 [test-pin-ocr.ps1](../tests/test-pin-ocr.ps1) 与 [test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1)。
-5. **新版发布上线与开机自启切换（`b4a19eb`）**：从 `542e79d` 编译版本化程序 `dist\大肥龙桌宠-V2-2F2152AB.exe` 并启动单实例运行（PID 50028），将 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 替换为该新版 `--login` 命令，移除旧 `5B97AB76` 开机自启。
+4. **快捷键截图（`Alt+S`）+ 桌面可拖动置顶贴图 + 本地离线图上划词 OCR（`542e79d`）**：实现 [LocalImageOcr.cs](../src/LocalImageOcr.cs)、[ScreenCapture.cs](../src/ScreenCapture.cs)、[PinImageWindow.cs](../src/PinImageWindow.cs) 与 [CaptureFeatures.cs](../src/CaptureFeatures.cs)，新增 [test-pin-ocr.ps1](../tests/test-pin-ocr.ps1) 与 [test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1)。
+5. **截图贴图清晰度修复 + 去模式化默认直接选字 + 本地离线 RapidOCR 升级（本轮交付）**：
+   - **清晰度与 DPI 修复**：在 [ShuanglingDesktop.cs](../src/ShuanglingDesktop.cs) `Main` 启用 Per-Monitor V2 DPI 感知；[ScreenCapture.cs](../src/ScreenCapture.cs) 改用 `PixelFormats.Bgr32` 内存直拷消除透明窗口混底发灰；[PinImageWindow.cs](../src/PinImageWindow.cs) 将 `DropShadowEffect` 拆分到独立底层兄弟容器 `shadowBorder`，改为 `1px` 整数边框、`UseLayoutRounding` + `SnapsToDevicePixels`、且 `1:1` 缩放时使用 `BitmapScalingMode.NearestNeighbor` 点对点直出。
+   - **默认直接可选字，无需模式开关**：移除「贴图并识字」、「选字」按钮、`T` 快捷键模式切换与未选中底框；贴图打开后后台静默识字，悬停文字自动变为 `IBeam` 直接左键拖选（双击选中整行）、悬停空白/四周 `6px` 抓手边缘/按 `Alt` 直接拖动移动窗口、`Esc` 优先清空选区再关闭、`Ctrl+C` 有选字复制文字/无选字复制图片。
+   - **高精度本地离线 OCR**：在 `.venv` 安装 `rapidocr==3.10.1`（内置离线 PP-OCRv6 ONNX 模型，100% 断网可运行），新增常驻本地 worker [local_ocr.py](../python/local_ocr.py)（含 2x 小图放大、边缘自适应留白、词距映射与行分组排序）及单测 [test_local_ocr.py](../python/test_local_ocr.py)；[LocalImageOcr.cs](../src/LocalImageOcr.cs) 新增 `RapidOcrLocalImageOcr` + `HybridLocalImageOcr`（保留暗底反色与双语交叉择优后的 `WindowsLocalImageOcr` 作零依赖兜底）。
+6. **新版发布上线与开机自启切换**：从本轮源码编译版本化程序 `dist\大肥龙桌宠-V2-FE264BB0.exe`（完整 SHA-256 `FE264BB0C2D014DC08D337EFA0644AF17CF48A3A6017443AED8F07457756AC0C`），已关闭原 `2F2152AB` 并通过桌面 Shell 持久启动新版单实例运行（PID `7176`），将 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 更新为 `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-FE264BB0.exe" --login` 并跨命令验证存活与回读一致。
 
 ### 2. 做到什么地步
 
 | 维度 | 当前已核实状态 |
 |---|---|
 | 代码与 Git 状态 | `experiment/python-agent-v2` 工作区干净（0 条未提交改动），所有改动均已本地提交，未推送远端 |
-| 当前运行与自启动 | `shuangling-python-v2\dist\大肥龙桌宠-V2-2F2152AB.exe`（完整 SHA-256 `2F2152AB8B2041BB2FA79844B94E88BF8F4AAE0DCCDD516002545890CB3232EB`，启动快照 PID 50028），已设为唯一登录自启项；`dist\` 个人配置保留完好；旧版 `5B97AB76` 与 `M47-candidate`（`378C2C06`）保留于磁盘作回退 |
-| 离线自动化回归 | 覆盖 M0～M5、M4.6/M4.7、安全契约 P1 缺口、9 项菜单导航、剪贴板/记忆治理及 `Alt+S` 截图贴图 + 真实本地 Windows OCR 全部绿灯通过（见下文各节记录） |
+| 当前运行与自启动 | `shuangling-python-v2\dist\大肥龙桌宠-V2-FE264BB0.exe`（完整 SHA-256 `FE264BB0C2D014DC08D337EFA0644AF17CF48A3A6017443AED8F07457756AC0C`，跨命令核实存活 PID `7176`），已设为唯一登录自启项；`dist\` 个人配置保留完好；旧版 `2F2152AB`、`5B97AB76` 与 `M47-candidate`（`378C2C06`）保留于磁盘作回退 |
+| 离线自动化回归 | 全量通过：`pip check`（0 冲突）、Python 单元测试（18/18，含 `test_local_ocr.py`）、`test_codex_turn_probe.py`（11/11）、`test-pin-ocr.ps1`、`test-pin-ocr-wpf.ps1`（验证无父级阴影、1px 边框、`NearestNeighbor` 1:1、静默 `rapidocr-ppocrv6` 与无模式直接选字）、`test-codex-watch.ps1 -Window`、`test-personality.ps1`、`test-todo.ps1`、`test-reminders.ps1`、`test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`、以及隔离构建下的 `test-m5-memory-wpf.ps1`、`test-safety-gaps-wpf.ps1`、`test-codex-turn-wpf.ps1`（4 组）、`test-ui-navigation.ps1`、`test-reminders-wpf.ps1 -SkipMutexFixture`、`test-read-tools-wpf.ps1`（常规/`-M4`/`-M4Restart`）与 `test-python-wpf.ps1` |
 | 人工验收口径 | 用户已于 2026-12-18 晚明确指示跳过新版 UI 第 3、4 组人工复核与 M5 设计稿人工审阅，按自动化回归默认放行（不虚构人工操作记录；14:00 暂停前实际进度第 1、2 组已通过） |
 
 ### 3. 还差什么
 
-1. **新功能实机手测**：`2F2152AB` 的 `Alt+S` 全局热键、多屏/高 DPI 实际框选截图、贴图拖动/置顶、真实复杂截图的中文/代码 OCR 划词精度、以及「清空对话历史」按钮尚未由用户在日常桌面亲自体验反馈。
-2. **自然登录验证**：新的 `Run` 启动项（`2F2152AB --login`）已回读生效，尚未经过一次真实 Windows 重启/注销重新登录核对单实例与问候。
+1. **新功能实机手测**：`FE264BB0` 的 `Alt+S` 框选贴图清晰度、文字上直接划选 vs 空白/边缘拖动交互、以及真实复杂截图（深色代码/表格/中英混排）的 RapidOCR 识别效果，待用户在日常桌面亲自体验确认。
+2. **自然登录验证**：新的 `Run` 启动项（`FE264BB0 --login`）已回读生效，尚未经过一次真实 Windows 重启/注销重新登录核对单实例与问候。
 3. **M4.7.4 真实自然样本与审批信号**：本地 Codex 轮次监测已完成 30 分钟稳定性与自然结束 `5/5`（均在 6 秒内，均值 4.04 秒），仍缺自然发生的**失败 5 次（0/5）**、**中断 3 次（0/3）**及**勿扰期间任务自然结束**的实机样本；审批提醒因本机 SQLite 无可信轮次级信号，继续保持关闭。
 4. **环境/权限受限未验项**：`U-005`～`U-008`（真实映射盘与真实文件符号链接/junction，沙箱内创建测试 junction 报 `Access is denied` 保持未验）；真实 Windows 高对比度与系统多档 DPI 缩放外观肉眼复核；正式 M2 的真实睡眠/休眠与音频实听。
 5. **真实模型评测与远端推送**：真实付费模型评测仍暂停（历史 B 方案 32,768 Token 预留未结算）；`experiment/python-agent-v2` 近期本地提交尚未推送至远端 Git 仓库。
 
 ### 4. 下一步是什么
 
-1. **P0 · 日常实机体验与快速修缮**：用户在当前运行的 `2F2152AB` 上直接按 `Alt+S` 实测截图贴图、图上划词复制与剪贴板贴图，并顺手核对「设置中心 → 常规设置」热键开关与「人格与记忆」清空对话历史；如有交互手感或小字 OCR 精度问题，直接基于当前干净分支做最小修复并重建版本化 exe。
-2. **P0 · 下次自然登录核对**：下次重启/重新登录 Windows 后，确认仅运行 1 个 `大肥龙桌宠-V2-2F2152AB.exe` 实例，无旧版残留。
+1. **P0 · 日常实机体验与快速修缮**：用户在当前运行的 `FE264BB0`（PID `7176`）上直接按 `Alt+S` 实测贴图清晰度、默认直接划选与本地 RapidOCR 精度；如有细节微调需求，基于当前分支做最小修复。
+2. **P0 · 下次自然登录核对**：下次重启/重新登录 Windows 后，确认仅运行 1 个 `大肥龙桌宠-V2-FE264BB0.exe` 实例，无旧版残留。
 3. **P1 · 随自然使用补齐 M4.7.4 样本**：日常使用 Codex 若自然出现失败、中断或勿扰期完成，按取证脚本记录匿名延迟与提醒次数（不额外请求模型、不人为造错）。
 4. **P1 · 视需求推进的可选扩展**：
-   - 若真实复杂图片/小字代码截图下 Windows 原生 OCR 精度不够，可沿 `ILocalImageOcr` 接口接入 `.venv` 已有 `onnxruntime` 的离线 RapidOCR 后端；
    - 如需远端备份代码，评审后推送 `experiment/python-agent-v2`；
    - 若需恢复真实模型评测，须先由用户明确新预算、旧 32,768 Token 预留口径与单独授权。
 
@@ -48,10 +51,10 @@
 | 用途 | 核实结果 | 操作边界 |
 |---|---|---|
 | 开发 | `shuangling-python-v2` | 在此保留源码和测试。原版 `shuangling` 不动。`M47-baseline-20261218` 为 M4.7 前只读基线备份 |
-| 当前运行 | `shuangling-python-v2\dist\大肥龙桌宠-V2-2F2152AB.exe`，SHA-256 前缀 `2F2152AB`（完整 `2F2152AB8B2041BB2FA79844B94E88BF8F4AAE0DCCDD516002545890CB3232EB`），启动快照 PID 50028 | 2026-12-18 22:30 从 `542e79d` 构建并启动新版（含 M4.7、M5 及 `Alt+S` 截图贴图与离线 OCR），直接读写 `dist` 个人配置，`.venv` 与 `tools` 位于上一级目录 |
-| 登录启动 | `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-2F2152AB.exe" --login`，哈希前缀 `2F2152AB` | 已替换 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 并回读一致，StartupApproved 未禁用，启动文件夹无旧快捷方式；原 `5B97AB76` 与 `M47-candidate` (`378C2C06`) 文件保留作回退备份 |
+| 当前运行 | `shuangling-python-v2\dist\大肥龙桌宠-V2-FE264BB0.exe`，SHA-256 前缀 `FE264BB0`（完整 `FE264BB0C2D014DC08D337EFA0644AF17CF48A3A6017443AED8F07457756AC0C`），PID `7176` | 2026-12-18 晚构建并启动新版（含 1:1 清晰贴图、去模式直接选字与本地 PP-OCRv6 RapidOCR），直接读写 `dist` 个人配置，`.venv`、`python` 与 `tools` 位于上一级目录 |
+| 登录启动 | `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-FE264BB0.exe" --login`，哈希前缀 `FE264BB0` | 已替换 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 并回读一致，StartupApproved 未禁用，启动文件夹无旧快捷方式；原 `2F2152AB`、`5B97AB76` 与 `M47-candidate` (`378C2C06`) 文件保留作回退备份 |
 
-如需回退旧版，先从托盘退出当前 `2F2152AB`，再恢复 `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-5B97AB76.exe" --login`。日常 `dist` 含个人数据，勿清空、覆盖、复制到测试目录或随源码发布。所有构建与回归测试须使用 `build.ps1 -OutFile` 另建隔离目录，勿覆盖正在运行的程序。
+如需回退旧版，先从托盘退出当前 `FE264BB0`，再恢复 `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-2F2152AB.exe" --login`（或 `5B97AB76`）。日常 `dist` 含个人数据，勿清空、覆盖、复制到测试目录或随源码发布。所有构建与回归测试须使用 `build.ps1 -OutFile` 另建隔离目录，勿覆盖正在运行的程序。
 
 ### 五轮真实结束提醒
 

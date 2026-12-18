@@ -14,19 +14,23 @@ using Microsoft.Win32;
 
 internal sealed class PinImageWindow : Window
 {
+    private const double OuterMargin = 8.0;
+    private const double FrameThickness = 1.0;
+    private const double EdgeDragMargin = 6.0;
+
     private readonly Bitmap bitmap;
     private readonly BitmapSource imageSource;
     private readonly ILocalImageOcr ocr;
     private readonly Action closeAllAction;
+    private readonly System.Windows.Point? initialLocationDip;
     private readonly System.Windows.Controls.Image imageView;
     private readonly Canvas selectionCanvas;
+    private readonly Border shadowBorder;
     private readonly Border frameBorder;
     private readonly Border toolbarBorder;
     private readonly Border toastBorder;
     private readonly TextBlock toastText;
-    private readonly Button selectButton;
     private readonly Button pinButton;
-    private readonly MenuItem selectMenuItem;
     private readonly MenuItem topMenuItem;
     private readonly MenuItem copySelectedMenuItem;
     private readonly MenuItem copyAllMenuItem;
@@ -35,27 +39,47 @@ internal sealed class PinImageWindow : Window
     private double dpiScaleX = 1.0;
     private double dpiScaleY = 1.0;
     private double scale = 1.0;
-    private bool textMode;
+    private bool ocrStarted;
     private bool ocrBusy;
     private bool draggingText;
     private System.Windows.Point dragStartPx;
     private OcrRecognitionResult ocrResult;
+    private Task ocrReadyTask = Task.FromResult(0);
     private HashSet<int> selectedIndices = new HashSet<int>();
-    private bool autoSelectOnLoad;
 
-    internal bool IsTextMode { get { return textMode; } }
     internal double CurrentScale { get { return scale; } }
     internal OcrWordBox[] Words { get { return ocrResult == null ? new OcrWordBox[0] : ocrResult.Words; } }
+    internal Task OcrReadyTask { get { return ocrReadyTask; } }
+    internal string OcrEngineTag { get { return ocrResult == null ? "" : ocrResult.LanguageTag; } }
+    internal bool HasSelection { get { return selectedIndices.Count > 0; } }
+    internal Thickness BorderPixelThickness { get { return frameBorder.BorderThickness; } }
+    internal BitmapScalingMode CurrentBitmapScalingMode { get { return RenderOptions.GetBitmapScalingMode(imageView); } }
+    internal Canvas SelectionCanvasOverlay { get { return selectionCanvas; } }
+
+    internal bool HasParentDropShadowOnImage
+    {
+        get
+        {
+            DependencyObject current = imageView;
+            while (current != null)
+            {
+                var ui = current as UIElement;
+                if (ui != null && ui.Effect is DropShadowEffect) return true;
+                current = LogicalTreeHelper.GetParent(current) ?? VisualTreeHelper.GetParent(current);
+            }
+            return false;
+        }
+    }
 
     public PinImageWindow(Bitmap sourceBitmap, System.Windows.Point? locationDip, ILocalImageOcr ocrEngine,
-        Action onCloseAll, bool autoSelectText)
+        Action onCloseAll)
     {
         if (sourceBitmap == null) throw new ArgumentNullException("sourceBitmap");
         bitmap = new Bitmap(sourceBitmap);
         imageSource = ScreenCapture.ToBitmapSource(bitmap);
-        ocr = ocrEngine ?? new WindowsLocalImageOcr();
+        ocr = ocrEngine ?? new HybridLocalImageOcr();
         closeAllAction = onCloseAll;
-        autoSelectOnLoad = autoSelectText;
+        initialLocationDip = locationDip;
 
         Title = "霜铃贴图";
         WindowStyle = WindowStyle.None;
@@ -65,18 +89,21 @@ internal sealed class PinImageWindow : Window
         Topmost = true;
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.Manual;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
 
         imageView = new System.Windows.Controls.Image
         {
             Source = imageSource,
-            Stretch = Stretch.Fill
+            Stretch = Stretch.Fill,
+            SnapsToDevicePixels = true
         };
-        RenderOptions.SetBitmapScalingMode(imageView, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(imageView, BitmapScalingMode.NearestNeighbor);
 
         selectionCanvas = new Canvas
         {
             Background = System.Windows.Media.Brushes.Transparent,
-            IsHitTestVisible = false,
+            IsHitTestVisible = true,
             ClipToBounds = true
         };
         selectionCanvas.MouseLeftButtonDown += OnSelectionMouseDown;
@@ -84,7 +111,7 @@ internal sealed class PinImageWindow : Window
         selectionCanvas.MouseLeftButtonUp += OnSelectionMouseUp;
         selectionCanvas.LostMouseCapture += delegate { draggingText = false; };
 
-        var mediaGrid = new Grid { ClipToBounds = true };
+        var mediaGrid = new Grid { ClipToBounds = true, SnapsToDevicePixels = true };
         mediaGrid.Children.Add(imageView);
         mediaGrid.Children.Add(selectionCanvas);
 
@@ -96,7 +123,7 @@ internal sealed class PinImageWindow : Window
         };
         toastBorder = new Border
         {
-            Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(208, 30, 32, 42)),
+            Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(215, 24, 26, 36)),
             CornerRadius = new CornerRadius(5),
             Padding = new Thickness(8, 3, 8, 3),
             Margin = new Thickness(8, 8, 8, 0),
@@ -107,15 +134,18 @@ internal sealed class PinImageWindow : Window
             Child = toastText
         };
 
-        selectButton = MiniButton("选字", "选取图中文字 (T)", async delegate { await ToggleTextSelectionAsync(); });
         pinButton = MiniButton("置顶", "切换窗口置顶", delegate { SetPinnedTopmost(!Topmost); });
-        var copyImgButton = MiniButton("复制", "复制图片到剪贴板", delegate { CopyImage(); });
+        var copyImgButton = MiniButton("复制图", "复制图片到剪贴板", delegate { CopyImage(); });
+        var copyTextButton = MiniButton("复制字", "复制选中文字（未选字时复制全部文字）", async delegate {
+            if (selectedIndices.Count > 0) CopySelectedText();
+            else await CopyAllTextAsync();
+        });
         var closeButton = MiniButton("×", "关闭贴图 (Esc)", delegate { Close(); });
 
         var toolStack = new StackPanel { Orientation = Orientation.Horizontal };
-        toolStack.Children.Add(selectButton);
         toolStack.Children.Add(pinButton);
         toolStack.Children.Add(copyImgButton);
+        toolStack.Children.Add(copyTextButton);
         toolStack.Children.Add(closeButton);
 
         toolbarBorder = new Border
@@ -132,35 +162,47 @@ internal sealed class PinImageWindow : Window
             Child = toolStack
         };
 
-        var rootGrid = new Grid();
+        var rootGrid = new Grid { SnapsToDevicePixels = true };
         rootGrid.Children.Add(mediaGrid);
         rootGrid.Children.Add(toastBorder);
         rootGrid.Children.Add(toolbarBorder);
         rootGrid.MouseLeftButtonDown += OnRootMouseDown;
 
-        frameBorder = new Border
+        shadowBorder = new Border
         {
-            BorderThickness = new Thickness(1.5),
-            BorderBrush = SystemParameters.HighContrast
-                ? System.Windows.SystemColors.HighlightBrush
-                : new SolidColorBrush(System.Windows.Media.Color.FromRgb(109, 93, 246)),
-            Background = System.Windows.Media.Brushes.Transparent,
-            Padding = new Thickness(0),
-            Margin = new Thickness(8),
+            Margin = new Thickness(OuterMargin),
+            Background = SystemParameters.HighContrast
+                ? System.Windows.SystemColors.WindowBrush
+                : System.Windows.Media.Brushes.White,
+            IsHitTestVisible = false,
             Effect = SystemParameters.HighContrast ? null : new DropShadowEffect
             {
                 Color = System.Windows.Media.Colors.Black,
                 BlurRadius = 10,
                 ShadowDepth = 2,
                 Opacity = 0.35
-            },
+            }
+        };
+
+        frameBorder = new Border
+        {
+            BorderThickness = new Thickness(FrameThickness),
+            BorderBrush = SystemParameters.HighContrast
+                ? System.Windows.SystemColors.HighlightBrush
+                : new SolidColorBrush(System.Windows.Media.Color.FromRgb(109, 93, 246)),
+            Background = System.Windows.Media.Brushes.Transparent,
+            Padding = new Thickness(0),
+            Margin = new Thickness(OuterMargin),
+            SnapsToDevicePixels = true,
             Child = rootGrid
         };
-        Content = frameBorder;
+
+        var shellGrid = new Grid();
+        shellGrid.Children.Add(shadowBorder);
+        shellGrid.Children.Add(frameBorder);
+        Content = shellGrid;
 
         var menu = new ContextMenu();
-        selectMenuItem = new MenuItem { Header = "选取文字 (T)", IsCheckable = true };
-        selectMenuItem.Click += async delegate { await ToggleTextSelectionAsync(); };
         topMenuItem = new MenuItem { Header = "始终置顶", IsCheckable = true, IsChecked = true };
         topMenuItem.Click += delegate { SetPinnedTopmost(!Topmost); };
         copySelectedMenuItem = new MenuItem { Header = "复制选中文字 (Ctrl+C)" };
@@ -178,7 +220,6 @@ internal sealed class PinImageWindow : Window
         var closeAllItem = new MenuItem { Header = "关闭全部贴图" };
         closeAllItem.Click += delegate { if (closeAllAction != null) closeAllAction(); else Close(); };
 
-        menu.Items.Add(selectMenuItem);
         menu.Items.Add(topMenuItem);
         menu.Items.Add(new Separator());
         menu.Items.Add(copySelectedMenuItem);
@@ -195,16 +236,15 @@ internal sealed class PinImageWindow : Window
         toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.8) };
         toastTimer.Tick += delegate {
             toastTimer.Stop();
-            if (!textMode && !ocrBusy) toastBorder.Visibility = Visibility.Collapsed;
-            else if (textMode && !ocrBusy) UpdateTextModeBanner();
+            toastBorder.Visibility = Visibility.Collapsed;
         };
 
         MouseEnter += delegate { toolbarBorder.Visibility = Visibility.Visible; };
-        MouseLeave += delegate { if (!textMode) toolbarBorder.Visibility = Visibility.Collapsed; };
+        MouseLeave += delegate { toolbarBorder.Visibility = Visibility.Collapsed; };
         MouseWheel += OnPinMouseWheel;
         KeyDown += OnPinKeyDown;
 
-        ApplyInitialBounds(locationDip);
+        ApplyInitialBounds();
         RefreshTopButton();
 
         SourceInitialized += delegate {
@@ -216,18 +256,12 @@ internal sealed class PinImageWindow : Window
                 {
                     dpiScaleX = 1.0 / m.M11;
                     dpiScaleY = 1.0 / m.M22;
-                    ApplyScaleGeometry();
+                    ApplyInitialBounds();
                 }
             }
         };
 
-        Loaded += async delegate {
-            if (autoSelectOnLoad)
-            {
-                autoSelectOnLoad = false;
-                await EnterTextModeAsync();
-            }
-        };
+        Loaded += delegate { EnsureBackgroundOcrStarted(); };
 
         Closed += delegate {
             toastTimer.Stop();
@@ -235,14 +269,47 @@ internal sealed class PinImageWindow : Window
         };
     }
 
-    private void ApplyInitialBounds(System.Windows.Point? locationDip)
+    internal Task EnsureBackgroundOcrStarted()
+    {
+        if (!ocrStarted)
+        {
+            ocrStarted = true;
+            ocrReadyTask = RunBackgroundOcrAsync();
+        }
+        return ocrReadyTask;
+    }
+
+    private async Task RunBackgroundOcrAsync()
+    {
+        if (ocrResult != null || ocrBusy) return;
+        ocrBusy = true;
+        try
+        {
+            var result = await ocr.RecognizeAsync(bitmap);
+            ocrResult = result;
+            if (result != null && !string.IsNullOrEmpty(result.ErrorMessage))
+            {
+                ShowToast(result.ErrorMessage);
+            }
+        }
+        catch (Exception)
+        {
+            ocrResult = new OcrRecognitionResult(new OcrWordBox[0], "", "本地文字识别失败，请重试。");
+        }
+        finally
+        {
+            ocrBusy = false;
+        }
+    }
+
+    private void ApplyInitialBounds()
     {
         var area = SystemParameters.WorkArea;
         double baseW = bitmap.Width / dpiScaleX;
         double baseH = bitmap.Height / dpiScaleY;
         double fit = 1.0;
-        double maxW = Math.Max(120.0, area.Width * 0.82);
-        double maxH = Math.Max(120.0, area.Height * 0.82);
+        double maxW = Math.Max(120.0, area.Width * 0.85);
+        double maxH = Math.Max(120.0, area.Height * 0.85);
         if (baseW > maxW || baseH > maxH)
         {
             fit = Math.Max(0.25, Math.Min(maxW / baseW, maxH / baseH));
@@ -250,16 +317,16 @@ internal sealed class PinImageWindow : Window
         scale = fit;
         ApplyScaleGeometry();
 
-        if (locationDip.HasValue)
-        {
-            Left = locationDip.Value.X - 8.0;
-            Top = locationDip.Value.Y - 8.0;
-        }
-        else
-        {
-            Left = area.Left + Math.Max(12.0, (area.Width - Width) * 0.5);
-            Top = area.Top + Math.Max(12.0, (area.Height - Height) * 0.5);
-        }
+        double offset = OuterMargin + FrameThickness;
+        double rawLeft = initialLocationDip.HasValue
+            ? initialLocationDip.Value.X - offset
+            : area.Left + Math.Max(12.0, (area.Width - Width) * 0.5);
+        double rawTop = initialLocationDip.HasValue
+            ? initialLocationDip.Value.Y - offset
+            : area.Top + Math.Max(12.0, (area.Height - Height) * 0.5);
+
+        Left = Math.Round(rawLeft * dpiScaleX) / dpiScaleX;
+        Top = Math.Round(rawTop * dpiScaleY) / dpiScaleY;
     }
 
     internal void SetScale(double nextScale)
@@ -277,8 +344,12 @@ internal sealed class PinImageWindow : Window
         imageView.Height = h;
         selectionCanvas.Width = w;
         selectionCanvas.Height = h;
-        Width = w + 19.0;
-        Height = h + 19.0;
+        double chrome = (OuterMargin + FrameThickness) * 2.0;
+        Width = w + chrome;
+        Height = h + chrome;
+        RenderOptions.SetBitmapScalingMode(
+            imageView,
+            Math.Abs(scale - 1.0) < 0.001 ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
     }
 
     internal void SetPinnedTopmost(bool pinned)
@@ -298,82 +369,21 @@ internal sealed class PinImageWindow : Window
 
     private void RefreshMenuStates()
     {
-        selectMenuItem.IsChecked = textMode;
         topMenuItem.IsChecked = Topmost;
         copySelectedMenuItem.IsEnabled = selectedIndices.Count > 0;
         copyAllMenuItem.IsEnabled = ocrResult == null || ocrResult.Words.Length > 0;
     }
 
-    internal async Task ToggleTextSelectionAsync()
-    {
-        if (textMode)
-        {
-            ExitTextMode();
-            return;
-        }
-        await EnterTextModeAsync();
-    }
-
-    private async Task EnterTextModeAsync()
-    {
-        if (ocrBusy) return;
-        textMode = true;
-        selectMenuItem.IsChecked = true;
-        selectButton.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(165, 180, 252));
-        toolbarBorder.Visibility = Visibility.Visible;
-        selectionCanvas.IsHitTestVisible = true;
-
-        if (ocrResult == null)
-        {
-            ocrBusy = true;
-            ShowToast("正在本地识字…");
-            try
-            {
-                ocrResult = await ocr.RecognizeAsync(bitmap);
-            }
-            finally
-            {
-                ocrBusy = false;
-            }
-        }
-
-        if (!textMode) return;
-        if (!string.IsNullOrEmpty(ocrResult.ErrorMessage))
-        {
-            ShowToast(ocrResult.ErrorMessage);
-        }
-        else
-        {
-            UpdateTextModeBanner();
-        }
-        RedrawOverlay();
-    }
-
-    private void ExitTextMode()
-    {
-        textMode = false;
-        draggingText = false;
-        selectedIndices.Clear();
-        selectMenuItem.IsChecked = false;
-        selectButton.Foreground = System.Windows.Media.Brushes.White;
-        selectionCanvas.IsHitTestVisible = false;
-        selectionCanvas.Cursor = Cursors.Arrow;
-        selectionCanvas.Children.Clear();
-        toastBorder.Visibility = Visibility.Collapsed;
-    }
-
-    private void UpdateTextModeBanner()
-    {
-        int count = Words.Length;
-        toastText.Text = count == 0
-            ? "未识别到清晰文字 · 按 Esc 退出"
-            : "选字模式：拖动选字 · Ctrl+C 复制 · Alt+拖动挪位 · Esc 退出";
-        toastBorder.Visibility = Visibility.Visible;
-    }
-
     internal void SelectByImagePoints(System.Windows.Point startInImagePx, System.Windows.Point endInImagePx)
     {
         selectedIndices = LocalImageOcr.ComputeSelection(Words, startInImagePx, endInImagePx);
+        RedrawOverlay();
+    }
+
+    internal void ClearSelection()
+    {
+        if (selectedIndices.Count == 0) return;
+        selectedIndices.Clear();
         RedrawOverlay();
     }
 
@@ -392,27 +402,21 @@ internal sealed class PinImageWindow : Window
     private void RedrawOverlay()
     {
         selectionCanvas.Children.Clear();
-        if (!textMode || Words.Length == 0) return;
+        if (selectedIndices.Count == 0 || Words.Length == 0) return;
 
         double sx = selectionCanvas.Width / Math.Max(1.0, (double)bitmap.Width);
         double sy = selectionCanvas.Height / Math.Max(1.0, (double)bitmap.Height);
+        var selFill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(95, 59, 130, 246));
 
-        var wordStroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(48, 255, 255, 255));
-        var wordFill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(18, 109, 93, 246));
-        var selFill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(115, 79, 140, 255));
-        var selStroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(200, 147, 197, 253));
-
-        for (int i = 0; i < Words.Length; i++)
+        foreach (int idx in selectedIndices)
         {
-            var mapped = LocalImageOcr.MapRect(Words[i].Bounds, sx, sy);
-            bool selected = selectedIndices.Contains(i);
+            if (idx < 0 || idx >= Words.Length) continue;
+            var mapped = LocalImageOcr.MapRect(Words[idx].Bounds, sx, sy);
             var box = new Border
             {
                 Width = Math.Max(2.0, mapped.Width),
                 Height = Math.Max(2.0, mapped.Height),
-                Background = selected ? selFill : wordFill,
-                BorderBrush = selected ? selStroke : wordStroke,
-                BorderThickness = new Thickness(selected ? 1.0 : 0.5),
+                Background = selFill,
                 CornerRadius = new CornerRadius(2),
                 IsHitTestVisible = false
             };
@@ -420,6 +424,16 @@ internal sealed class PinImageWindow : Window
             Canvas.SetTop(box, mapped.Y);
             selectionCanvas.Children.Add(box);
         }
+    }
+
+    private bool IsInEdgeDragZone(System.Windows.Point dip)
+    {
+        if (selectionCanvas.Width < EdgeDragMargin * 3.0 || selectionCanvas.Height < EdgeDragMargin * 3.0)
+            return false;
+        return dip.X < EdgeDragMargin ||
+               dip.Y < EdgeDragMargin ||
+               dip.X > selectionCanvas.Width - EdgeDragMargin ||
+               dip.Y > selectionCanvas.Height - EdgeDragMargin;
     }
 
     private System.Windows.Point DipToImagePx(System.Windows.Point dip)
@@ -434,9 +448,29 @@ internal sealed class PinImageWindow : Window
     private void OnRootMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left) return;
-        if (!textMode || (Keyboard.Modifiers & ModifierKeys.Alt) != 0)
+        if (e.ClickCount == 2 && (Keyboard.Modifiers & ModifierKeys.Alt) == 0)
         {
-            if (e.ClickCount == 2 && !textMode)
+            Close();
+            e.Handled = true;
+            return;
+        }
+        try { DragMove(); }
+        catch (InvalidOperationException) { }
+        e.Handled = true;
+    }
+
+    private void OnSelectionMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        var dip = e.GetPosition(selectionCanvas);
+        var posPx = DipToImagePx(dip);
+        bool altDown = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+        int hit = altDown || IsInEdgeDragZone(dip) ? -1 : LocalImageOcr.HitWord(Words, posPx, 3.0);
+
+        if (hit < 0)
+        {
+            ClearSelection();
+            if (e.ClickCount == 2 && !altDown)
             {
                 Close();
                 e.Handled = true;
@@ -445,21 +479,27 @@ internal sealed class PinImageWindow : Window
             try { DragMove(); }
             catch (InvalidOperationException) { }
             e.Handled = true;
+            return;
         }
-    }
 
-    private void OnSelectionMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ChangedButton != MouseButton.Left) return;
-        if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0)
+        if (e.ClickCount == 2)
         {
-            try { DragMove(); }
-            catch (InvalidOperationException) { }
+            selectedIndices.Clear();
+            int targetLine = Words[hit].LineIndex;
+            for (int i = 0; i < Words.Length; i++)
+            {
+                if (Words[i].LineIndex == targetLine) selectedIndices.Add(i);
+            }
+            RedrawOverlay();
+            string lineText = GetSelectedText();
+            if (!string.IsNullOrEmpty(lineText))
+                ShowToast("已选中本行 " + lineText.Length + " 字 · Ctrl+C 复制");
             e.Handled = true;
             return;
         }
+
         draggingText = true;
-        dragStartPx = DipToImagePx(e.GetPosition(selectionCanvas));
+        dragStartPx = posPx;
         selectionCanvas.CaptureMouse();
         SelectByImagePoints(dragStartPx, dragStartPx);
         e.Handled = true;
@@ -467,13 +507,15 @@ internal sealed class PinImageWindow : Window
 
     private void OnSelectionMouseMove(object sender, MouseEventArgs e)
     {
-        var posPx = DipToImagePx(e.GetPosition(selectionCanvas));
+        var dip = e.GetPosition(selectionCanvas);
+        var posPx = DipToImagePx(dip);
         if (draggingText)
         {
             SelectByImagePoints(dragStartPx, posPx);
             return;
         }
-        selectionCanvas.Cursor = LocalImageOcr.HitWord(Words, posPx, 4.0) >= 0 ? Cursors.IBeam : Cursors.Arrow;
+        bool overText = !IsInEdgeDragZone(dip) && LocalImageOcr.HitWord(Words, posPx, 3.0) >= 0;
+        selectionCanvas.Cursor = overText ? Cursors.IBeam : Cursors.Arrow;
     }
 
     private void OnSelectionMouseUp(object sender, MouseButtonEventArgs e)
@@ -482,6 +524,11 @@ internal sealed class PinImageWindow : Window
         draggingText = false;
         if (selectionCanvas.IsMouseCaptured) selectionCanvas.ReleaseMouseCapture();
         SelectByImagePoints(dragStartPx, DipToImagePx(e.GetPosition(selectionCanvas)));
+        string selected = GetSelectedText();
+        if (!string.IsNullOrEmpty(selected))
+        {
+            ShowToast("已选中 " + selected.Length + " 字 · Ctrl+C 复制");
+        }
         e.Handled = true;
     }
 
@@ -504,30 +551,28 @@ internal sealed class PinImageWindow : Window
 
     private async void OnPinKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.T)
+        if (e.Key == Key.Escape)
         {
-            await ToggleTextSelectionAsync();
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Escape)
-        {
-            if (textMode) ExitTextMode();
+            if (selectedIndices.Count > 0) ClearSelection();
             else Close();
             e.Handled = true;
         }
         else if (e.Key == Key.C && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
             if (selectedIndices.Count > 0) CopySelectedText();
-            else if (textMode) await CopyAllTextAsync();
             else CopyImage();
             e.Handled = true;
         }
-        else if (e.Key == Key.A && (Keyboard.Modifiers & ModifierKeys.Control) != 0 && textMode && Words.Length > 0)
+        else if (e.Key == Key.A && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
-            selectedIndices.Clear();
-            for (int i = 0; i < Words.Length; i++) selectedIndices.Add(i);
-            RedrawOverlay();
-            ShowToast("已全选 " + Words.Length + " 处");
+            await EnsureBackgroundOcrStarted();
+            if (Words.Length > 0)
+            {
+                selectedIndices.Clear();
+                for (int i = 0; i < Words.Length; i++) selectedIndices.Add(i);
+                RedrawOverlay();
+                ShowToast("已全选 " + Words.Length + " 处");
+            }
             e.Handled = true;
         }
     }
@@ -542,14 +587,12 @@ internal sealed class PinImageWindow : Window
 
     private async Task CopyAllTextAsync()
     {
-        if (ocrResult == null)
+        await EnsureBackgroundOcrStarted();
+        if (ocrResult != null && !string.IsNullOrEmpty(ocrResult.ErrorMessage))
         {
-            ocrBusy = true;
-            ShowToast("正在本地识字…");
-            try { ocrResult = await ocr.RecognizeAsync(bitmap); }
-            finally { ocrBusy = false; }
+            ShowToast(ocrResult.ErrorMessage);
+            return;
         }
-        if (!string.IsNullOrEmpty(ocrResult.ErrorMessage)) { ShowToast(ocrResult.ErrorMessage); return; }
         string text = GetAllText();
         if (string.IsNullOrEmpty(text)) { ShowToast("未识别到文字"); return; }
         if (ScreenCapture.CopyTextToClipboard(text)) ShowToast("已复制全部 " + text.Length + " 字");
