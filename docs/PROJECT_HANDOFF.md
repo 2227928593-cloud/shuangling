@@ -28,8 +28,8 @@
 | 用途 | 核实结果 | 操作边界 |
 |---|---|---|
 | 开发 | `shuangling-python-v2` | 在此保留源码和测试。原版 `shuangling` 不动。开发前备份 `M47-baseline-20261218` 不含后来新增的 M4.7 功能 |
-| 当前运行 | `M47-candidate\dist\大肥龙桌宠.exe`，SHA-256 前缀 `378C2C06`，采样时 PID 43504 | 使用该目录上一级的 `.venv` 与 `tools`。探针与开发目录哈希一致，前缀 `D144D997`。进程号仅为本次快照 |
-| 登录启动 | `shuangling-python-v2\dist\大肥龙桌宠-V2-5B97AB76.exe --login`，哈希前缀 `5B97AB76` | 已回读当前用户 Run 项。日常版已由用户从托盘退出，未自动切回。两个版本共享单实例，配置目录分开 |
+| 当前运行 | `shuangling-python-v2\dist\大肥龙桌宠-V2-2F2152AB.exe`，SHA-256 前缀 `2F2152AB`（完整 `2F2152AB8B2041BB2FA79844B94E88BF8F4AAE0DCCDD516002545890CB3232EB`），启动快照 PID 50028 | 2026-12-18 22:30 按用户指示从 `542e79d` 构建并启动新版（含 M4.7、M5 及 `Alt+S` 截图贴图与离线 OCR），直接读写 `dist` 个人配置，`.venv` 与 `tools` 位于上一级目录 |
+| 登录启动 | `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-2F2152AB.exe" --login`，哈希前缀 `2F2152AB` | 已替换 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 并回读一致，StartupApproved 未禁用，启动文件夹无旧快捷方式；原 `5B97AB76` 与 `M47-candidate` (`378C2C06`) 文件保留作回退备份 |
 
 如需恢复日常使用，先从托盘退出候选版，再打开上表日常版 exe，无需更改启动项。日常 dist 含个人数据，勿清空、覆盖、复制到测试目录或随源码发布。回归使用另建的隔离构建，勿覆盖运行中的候选程序。
 
@@ -98,6 +98,11 @@ foreach ($state in 'completed','failed','interrupted') {
   - [CaptureFeatures.cs](../src/CaptureFeatures.cs)、[ShuanglingDesktop.cs](../src/ShuanglingDesktop.cs)、[PetMenu.cs](../src/PetMenu.cs)、[WorkspaceUi.cs](../src/WorkspaceUi.cs)、[PersonalityUi.cs](../src/PersonalityUi.cs)：接入 `Alt+S` 全局热键与 `desktop-pet.capture-hotkey-off` 开关、设置中心开关、剪贴板图片贴图及「AI 助手 → 截图贴图」二级子菜单（顶层保持 9 项）。
 - **自动化验证结果**　新增并全部通过：[PinOcrTests.cs](../tests/PinOcrTests.cs) / [test-pin-ocr.ps1](../tests/test-pin-ocr.ps1)（拼接、选区、裁剪与合成图真实本地 `WindowsLocalImageOcr` 识别）、[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1)（菜单/热键开关/置顶/缩放/WPF 真实 OCR 选字提取/全部关闭）。在 `9B942461` 上全量复跑通过：`test-ui-navigation.ps1`、`test-codex-watch.ps1 -Window`、`test-reminders-wpf.ps1 -SkipMutexFixture`、`test-m5-memory-wpf.ps1`、`test-safety-gaps-wpf.ps1`、`test-codex-turn-wpf.ps1`（4 组）、`test-read-tools-wpf.ps1`（常规 + `-M4` + `-M4Restart`）、`test-python-wpf.ps1`、`test-personality.ps1`、`test-todo.ps1`、`test-reminders.ps1`、`python` 单元测试（15/15）、`test_codex_turn_probe.py`（11/11）、`test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`。
 - **受保护文件哈希核对（均未改动）**　`M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`（`5B97AB76`）、`dist\大肥龙桌宠.exe`（`5B97AB76`）、`tools\codex_turn_probe.py`（`D144D997`）。
+
+### 12 月 18 日晚 · 新版 `2F2152AB` 已启动并切换为开机自启
+
+- **发布与运行**：按用户要求从 `542e79d` 编译版本化程序 `dist\大肥龙桌宠-V2-2F2152AB.exe`（完整 SHA-256 `2F2152AB8B2041BB2FA79844B94E88BF8F4AAE0DCCDD516002545890CB3232EB`），已启动单实例运行（PID 50028）。
+- **开机自启切换**：已更新 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 为 `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-2F2152AB.exe" --login` 并回读确认，旧的 `5B97AB76` 自启命令已替换。若需回退，可从托盘退出新版后恢复 `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-5B97AB76.exe" --login`。
 
 ### 下一步与验收标准
 
