@@ -153,6 +153,24 @@ internal static class FileToolTests
         bool displayed = false;
         Check(staleList.Status == ToolStatus.Success && !files.TryPublish(dir, true, () => displayed = true) && !displayed,
             "config changes suppress a successfully completed result");
+
+        // U-012: restoring identical file-roots.json bytes and LastWriteTimeUtc keeps old root session invalid (ChangeTime)
+        var freshRoots = await roots.LoadAsync();
+        var freshScope = new FileTools.Location(freshRoots.Roots[0]);
+        var freshDir = new FileTools.Operation(freshScope, CancellationToken.None, () => true);
+        var freshResult = await execute(freshDir);
+        Check(freshResult.Status == ToolStatus.Success, "fresh root listing succeeds before restore test");
+        var cfgBytes = File.ReadAllBytes(config);
+        var cfgTime = File.GetLastWriteTimeUtc(config);
+        File.WriteAllText(config, "{\"roots\":[]}");
+        File.WriteAllBytes(config, cfgBytes);
+        File.SetLastWriteTimeUtc(config, cfgTime);
+        bool openThrew = false;
+        try { using (roots.OpenCurrentConfig(freshRoots.Roots[0])) { } }
+        catch (IOException) { openThrew = true; }
+        bool restoredDisplayed = false;
+        Check(openThrew && !files.TryPublish(freshDir, true, () => restoredDisplayed = true) && !restoredDisplayed,
+            "U-012: restoring file-roots.json bytes and LastWriteTimeUtc still invalidates prior root session");
         Console.WriteLine("PASS: file roots, native metadata, containment and selection IDs, 500 item cancellation, UTF-8/security and byte caps");
     }
 

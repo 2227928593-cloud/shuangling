@@ -68,6 +68,17 @@ foreach ($state in 'completed','failed','interrupted') {
 }
 ```
 
+### 12 月 18 日晚 · 阶段 3 离线工程进展
+
+- **工作区保全**　在 `.gitignore` 追加屏蔽 `multi-test-*/` 后，已将原 124 条未提交/未跟踪研发源码、测试与文档提交至 `experiment/python-agent-v2` 本地基线快照 `9c168b2`，未包含 `dist/`、临时测试目录与个人配置，未执行推送。
+- **安全契约 P1 缺口复核与补测**　源码核对确认 `F-001`（[TodoUi.cs](../src/TodoUi.cs#L195-L196) `TryPresent`）、`F-002`（[AgentAudit.cs](../src/AgentAudit.cs#L21-L29) 与 [PersonalityRuntime.cs](../src/PersonalityRuntime.cs#L31) `OnFailure`）、`F-003`（`RegisterCommitWrite` + `commit(publish)`）及 `F-004`（[LocalFileHandles.Revision](../src/LocalFileHandles.cs#L179-L189)）均已存在实现。本轮新增并验证了以下离线测试：
+  - `F-001` / `U-009` 与 `F-002`：新增隔离 WPF 测试 [test-safety-gaps-wpf.ps1](../tests/test-safety-gaps-wpf.ps1)，验证 `create_todo` 落盘提交后、展示前切换工具启用版本时保留写入并抑制旧结果展示，以及审计文件被锁写失败时本地查询业务继续且状态栏提示不含正文。
+  - `F-002` / `F-003` / `U-011`：在 [TodoTests.cs](../tests/TodoTests.cs) 补齐 `CompleteTodo`、`UpdateTodo` 发布前失效拦截与发布后不宣称撤销、全新 `AgentAudit` 实例队满触发 `OnFailure`。
+  - `F-004` / `U-012`：在 [LaunchPresetTests.cs](../tests/LaunchPresetTests.cs) 与 [FileToolTests.cs](../tests/FileToolTests.cs) 补齐配置/可执行文件修改后恢复原字节与 `LastWriteTimeUtc` 仍凭 `ChangeTime` 拒绝旧批准或旧会话。
+  - `U-005`～`U-008`：沙箱内执行 [test-launch-presets-wpf.ps1](../tests/test-launch-presets-wpf.ps1) 在创建测试 junction 时遇系统 `Access is denied` 权限限制，`U-005`～`U-008`（真实映射盘与符号链接）保持未验证，未绕过权限限制。
+- **M5 记忆治理评审**　已编写设计评审文档 [M5-plan.md](learning/M5-plan.md)，梳理四层数据清册、3 项待评审缺口（`PlanningGateway` 动态复核、内置人格 `Turns` 清空入口与范围披露）及 `M5-01`～`M5-08` 验收矩阵。本轮未修改 M5 生产代码。
+- **离线回归与哈希核对**　使用独立隔离构建（`stage3-verify` 临时副本 `87563B11`，测试后已清理）及候选版 `378C2C06` 通过：`test_codex_turn_probe.py`（11 项）、候选版与隔离构建各 4 组 `test-codex-turn-wpf.ps1`、`test-personality.ps1`、`test-todo.ps1`、`test-reminders.ps1`、`pip check`、`python` 单元测试（14 项）、`test-codex-watch.ps1 -Window`、`test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`、`test-safety-gaps-wpf.ps1`、`test-ui-navigation.ps1`、`test-read-tools-wpf.ps1`（含 `-M4` 与 `-M4Restart`）。未运行覆盖 `dist\大肥龙桌宠.exe` 的构建命令；复核 `M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`（`5B97AB76`）、`dist\大肥龙桌宠.exe`（`5B97AB76`）及 `tools\codex_turn_probe.py`（`D144D997`）均未改动。
+
 ### 下一步与验收标准
 
 1. 第五轮已确认收到一次，与采样一致。遇到自然任务在勿扰期间结束时，记录暂停期间是否静默、解除勿扰后是否仅提醒一次及恢复到提醒的耗时，单列实机结果。

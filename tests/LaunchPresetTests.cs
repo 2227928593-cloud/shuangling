@@ -164,6 +164,37 @@ internal static class LaunchPresetTests
         Check((await Run(tools, ToolIntent.OpenApp, application)).Text.Contains("重新预览") && calls.Count == 4,
             "missing executable never reaches launcher");
 
+        // U-012: restoring identical config bytes and LastWriteTimeUtc must keep prior approvals invalid (ChangeTime)
+        File.WriteAllText(app, "fixture for U-012 restore");
+        write(new object[] { goodUrl }, new object[] { goodApp });
+        var u12ConfigBytes = File.ReadAllBytes(config);
+        var u12ConfigTime = File.GetLastWriteTimeUtc(config);
+        catalog = await presets.LoadAsync();
+        var u12UrlPreview = catalog.Entries[0].Preview(catalog.Version);
+        var u12AppPreview = catalog.Entries[1].Preview(catalog.Version);
+        var u12UrlReq = tools.BeginRequest(ToolIntent.OpenUrl);
+        var u12AppReq = tools.BeginRequest(ToolIntent.OpenApp);
+        var u12UrlGrant = Approve(u12UrlReq, u12UrlPreview);
+        var u12AppGrant = Approve(u12AppReq, u12AppPreview);
+        File.WriteAllText(config, "{}");
+        File.WriteAllBytes(config, u12ConfigBytes);
+        File.SetLastWriteTimeUtc(config, u12ConfigTime);
+        Check((await tools.ExecuteAsync(u12UrlReq, u12UrlPreview, u12UrlGrant)).Text.Contains("重新预览") &&
+            (await tools.ExecuteAsync(u12AppReq, u12AppPreview, u12AppGrant)).Text.Contains("重新预览") && calls.Count == 4,
+            "U-012: restoring config bytes and LastWriteTimeUtc still invalidates prior URL and app approvals");
+
+        // U-012: replacing regular executable at same path and restoring LastWriteTimeUtc invalidates prior app approval
+        var u12ExeBytes = File.ReadAllBytes(app);
+        var u12ExeTime = File.GetLastWriteTimeUtc(app);
+        catalog = await presets.LoadAsync();
+        var u12ExePreview = catalog.Entries[1].Preview(catalog.Version);
+        var u12ExeReq = tools.BeginRequest(ToolIntent.OpenApp);
+        var u12ExeGrant = Approve(u12ExeReq, u12ExePreview);
+        File.WriteAllText(app, new string('X', u12ExeBytes.Length));
+        File.SetLastWriteTimeUtc(app, u12ExeTime);
+        Check((await tools.ExecuteAsync(u12ExeReq, u12ExePreview, u12ExeGrant)).Text.Contains("重新预览") && calls.Count == 4,
+            "U-012: replacing regular exe at same path with restored LastWriteTimeUtc invalidates approval");
+
         await audit.DrainAsync();
         var entries = File.ReadAllLines(Path.Combine(directory, "agent-audit.log"))
             .Select(line => json.Deserialize<Dictionary<string, string>>(line)).ToArray();

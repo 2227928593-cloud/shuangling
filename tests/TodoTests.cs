@@ -107,6 +107,63 @@ internal static class TodoTests
         Check(refused.Status == ToolStatus.Denied && File.ReadAllText(file) == original && !File.Exists(file + ".pending"),
             "revoke after staging prevents publication");
 
+        // U-011: CompleteTodo & UpdateTodo before-publish invalidation + after-publish non-rollback
+        var existingRow = (await store.ListAsync())[0];
+        foreach (int kind in new[] { 0, 1 })
+        {
+            for (int mode = 0; mode < 3; mode++)
+            {
+                int v = 0;
+                var u11Tools = new AgentTools(() => "test-persona", () => v);
+                var reqApproval = new ToolApproval();
+                AgentToolCall u11Call = kind == 0 ? CompleteTodoTool.Preview(existingRow) : UpdateTodoTool.Preview(existingRow, "改名失败-" + mode);
+                reqApproval.Update(u11Call);
+                if (kind == 0)
+                {
+                    u11Tools.RegisterCommitWrite(ToolMetadata.CompleteTodo, args => true, (id, args, begin, publish) =>
+                        store.CompleteAsync(id, args, begin, action => {
+                            if (mode == 0) reqApproval.Revoke();
+                            else if (mode == 1) u11Tools.ChangePersonaVersion(() => v++);
+                            else { u11Tools.SetEnabled(CompleteTodoTool.Name, false); u11Tools.SetEnabled(CompleteTodoTool.Name, true); }
+                            return publish(action);
+                        }));
+                }
+                else
+                {
+                    u11Tools.RegisterCommitWrite(ToolMetadata.UpdateTodo, args => true, (id, args, begin, publish) =>
+                        store.UpdateTitleAsync(id, args, begin, action => {
+                            if (mode == 0) reqApproval.Revoke();
+                            else if (mode == 1) u11Tools.ChangePersonaVersion(() => v++);
+                            else { u11Tools.SetEnabled(UpdateTodoTool.Name, false); u11Tools.SetEnabled(UpdateTodoTool.Name, true); }
+                            return publish(action);
+                        }));
+                }
+                var u11Res = await u11Tools.ExecuteAsync(u11Tools.BeginRequest(kind == 0 ? ToolIntent.CompleteTodo : ToolIntent.UpdateTodo, false, reqApproval.RequestId),
+                    u11Call, reqApproval.Confirm());
+                Check(u11Res.Status == ToolStatus.Denied && File.ReadAllText(file) == original && !File.Exists(file + ".pending"),
+                    "before-publish invalidation blocks " + (kind == 0 ? "complete" : "update") + " mode=" + mode);
+            }
+        }
+
+        int postVersion = 0;
+        var postTools = new AgentTools(() => "test-persona", () => postVersion);
+        var postApproval = new ToolApproval();
+        var postCall = TodoTool.Preview("committed before revoke", date);
+        postApproval.Update(postCall);
+        postTools.RegisterCommitWrite(ToolMetadata.CreateTodo, args => true, (id, args, begin, publish) =>
+            store.CreateAsync(id, args, begin, action => {
+                bool ok = publish(action);
+                postApproval.Revoke();
+                postTools.ChangePersonaVersion(() => postVersion++);
+                return ok;
+            }));
+        var postResult = await postTools.ExecuteAsync(postTools.BeginRequest(ToolIntent.CreateTodo, false, postApproval.RequestId),
+            postCall, postApproval.Confirm());
+        Check(postResult.Status == ToolStatus.Success &&
+            (await store.ListAsync()).Any(item => item.RequestId == postApproval.RequestId && item.Title == "committed before revoke"),
+            "invalidation after publish does not undo or deny committed write");
+        File.WriteAllText(file, original);
+
         var control = tools.BeginRequest(ToolIntent.CreateTodo);
         var candidate = TodoTool.Preview("original approved title", date);
         var confirmation = new ToolApproval(control.RequestId);
@@ -477,16 +534,24 @@ internal static class TodoTests
         File.Delete(path);
         File.Delete(path + ".1");
 
+        var overflowWarned = new TaskCompletionSource<bool>();
+        var overflowAudit = new AgentAudit(root);
+        overflowAudit.OnFailure = () => overflowWarned.TrySetResult(true);
+        var overflowTools = new AgentTools(() => "test-persona", () => 0, overflowAudit);
+        TodayTaskQuery.Register(overflowTools, () => new ToolResult(ToolStatus.Success, "今日有 1 项未完成"));
+        var overflowReq = overflowTools.BeginRequest(ToolIntent.TodayTasks);
         var queueGate = typeof(AgentAudit).GetField("gate", System.Reflection.BindingFlags.Instance |
-            System.Reflection.BindingFlags.NonPublic).GetValue(log);
+            System.Reflection.BindingFlags.NonPublic).GetValue(overflowAudit);
         lock (queueGate)
         {
-            for (int i = 0; i < 300; i++) log.Record(metadata, Guid.NewGuid(), AgentAuditDecision.LocalIntent, AgentAuditOutcome.Success);
-            var overflow = tools.ExecuteAsync(read, TodayTaskQuery.LocalCall());
+            for (int i = 0; i < 300; i++) overflowAudit.Record(metadata, Guid.NewGuid(), AgentAuditDecision.LocalIntent, AgentAuditOutcome.Success);
+            var overflow = overflowTools.ExecuteAsync(overflowReq, TodayTaskQuery.LocalCall());
             Check(overflow.IsCompleted && overflow.GetAwaiter().GetResult().Status == ToolStatus.Success,
                 "a full audit queue leaves the synchronous read available");
         }
-        await log.DrainAsync();
+        Check(await Task.WhenAny(overflowWarned.Task, Task.Delay(3000)) == overflowWarned.Task,
+            "fresh audit instance reports queue overflow failure");
+        await overflowAudit.DrainAsync();
         Check(File.ReadAllLines(path).Length == 256, "audit drops entries when the non-blocking queue is full");
         File.Delete(path);
     }
