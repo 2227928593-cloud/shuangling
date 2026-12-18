@@ -56,6 +56,36 @@
 
 如需回退旧版，先从托盘退出当前 `FE264BB0`，再恢复 `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-2F2152AB.exe" --login`（或 `5B97AB76`）。日常 `dist` 含个人数据，勿清空、覆盖、复制到测试目录或随源码发布。所有构建与回归测试须使用 `build.ps1 -OutFile` 另建隔离目录，勿覆盖正在运行的程序。
 
+### 工作区目录、版本分布与清理边界（2026-12-18 23:48 盘点）
+
+> [!CAUTION]
+> **Git Worktree 关键红线**：`shuangling-python-v2`（分支 `experiment/python-agent-v2`，`d03c9ef`）是挂在 `shuangling\.git\worktrees\shuangling` 下的 Git worktree，真正的 `.git` 对象库保存在 `shuangling\.git\`（`shuangling` 自身处于 `feat/desktop-perception` `9f6e66c`，且含 19 项旧未提交改动）。**严禁直接删除 `shuangling/` 目录**，否则会导致 `shuangling-python-v2` 失去整个 Git 仓库与历史提交。
+
+经实盘统计，根目录 `D:\Codex_Work\霜铃personal_agent` 总占用约 **1.45 GB**，共包含 **37 个** `大肥龙桌宠*.exe*` 文件（对应 **24 个**不同 SHA-256 构建），当前唯一线上运行与开机自启的只有 `shuangling-python-v2\dist\大肥龙桌宠-V2-FE264BB0.exe`（PID `7176`）。所有目录与版本分为三档：
+
+1. **绝对不能动（核心代码、运行程序、Git 底座与个人数据）**
+   - `shuangling-python-v2\` 核心源码与运行环境：`.git`、`src\`、`python\`、`tests\`、`docs\`、`assets\`、`tools\`、`.venv\`（434.67 MB，含离线 RapidOCR 与 bge 模型）、`build.ps1`、`README.md`。
+   - `shuangling-python-v2\dist\` 运行程序与本机状态：`大肥龙桌宠-V2-FE264BB0.exe`（4.69 MB，现行自启与运行版）、`companion.json`、`agent-audit.log` 及后续运行写入的个人配置。
+   - `shuangling\`（34.06 MB）：尤其是其中的 `.git\`（18.92 MB，为 `shuangling-python-v2` 共享 Git 对象库）。
+   - `制作档案\`（75.04 MB）、`成品\`（3.95 MB）、`预览\`（2.14 MB）：桌宠原始立绘、贴图、序列帧与动画制作素材。
+   - `桌宠\` 中的早期个人配置：`personality.json`、`todos.json`、`companion.json`、`file-roots.json`、`launch-presets.json`、`desktop-pet.*`、`agent-audit.log`、`personality.log`（确认不需要或已迁移前保留）。
+
+2. **建议短期保留（体积极小，约 ~10 MB，作安全回退与取证）**
+   - `shuangling-python-v2\dist\大肥龙桌宠-V2-2F2152AB.exe`（4.68 MB，上一运行版，快速回退备份）。
+   - `shuangling-python-v2\dist\大肥龙桌宠-V2-5B97AB76.exe`（4.63 MB，M4.7 前 V2 稳态版回退备份）。
+   - 根目录 `M47-live-085114/`、`090058/`、`095344/`、`095624/`、`095812/`、`100155/`（6 个目录共约 0.09 MB，M4.7.4 五轮真实监测匿名样本证据）。
+
+3. **可安全清理的冗余测试与历史副本（合计可释放约 820 MB+）**
+   - `shuangling-python-v2\dist\review-1216\`（426.63 MB，12/16 隔离复测副本，内含一份重复 `.venv`）。
+   - `shuangling-python-v2\dist\ui-review\`（240.73 MB，12/16 UI 评审副本，内含另一份重复 `.venv`）。
+   - `shuangling-python-v2\dist\watch-46\`、`watch-46b\`、`watch-diag\`、`watch-review\`、`watch-v2\`（5 个 M4.5/M4.6 候选构建，合计 ~51 MB）。
+   - `shuangling-python-v2\dist\turn-test-*`（4 个隔离轮次测试临时目录，合计 ~21 MB）。
+   - `shuangling-python-v2\dist\` 其余历史过渡目录与单次测试产物：`v2-0\`（12.58 MB）、`v2-check\`（11.67 MB）、`before-v2\`（6.57 MB）、`before-ui\`（5.84 MB）、`m4-before\`（4.89 MB）、`codex-watch-tests\`（4.84 MB）、`shuangling-v2-rc-source.zip`（4.48 MB）、`pre-*`、`compound-check\`、`holdout-*`、`relay-test\`、`m3-base-*`，以及散落的 `*Tests.exe`/`RelayProbe.exe`/`M3*.exe`/`m3-score-*`/`atlas-*`/`ui-*.png`/`*.log`。
+   - `shuangling-python-v2\multi-test-de5fc54f7ab14ba3888114c66914e55a\`（0.37 MB）与根目录空残余 `dist\`（0 MB，仅空 `watch-review\src`）。
+   - 根目录 `M47-candidate\`（25.78 MB，M4.7.3 旧候选版，改动已并入 `FE264BB0`）与 `M47-baseline-20261218\`（15.83 MB，M4.7 前基线快照，源码已全部纳入本地 Git 提交）。
+   - `桌宠\` 中 6 个 `大肥龙桌宠.exe.backup-20261203/04*` 及旧 `大肥龙桌宠.exe`（`CCE5A78D`）/`大肥龙桌宠-57c85f3.exe`（`D221A5F6`），合计约 34 MB（仅删旧 exe，保留该目录下 JSON 配置）。
+   - *说明*：`shuangling-python-v2\dist\大肥龙桌宠.exe`（4.63 MB，与 `大肥龙桌宠-V2-5B97AB76.exe` 完全同哈希 `5B97AB76`）属历史无版本号重复文件，但部分老回归脚本默认读取该无版本号路径，如后续仍需直接运行无参老脚本建议保留或由 `build.ps1` 按需重建。
+
 ### 五轮真实结束提醒
 
 时间均为北京时间。延迟按气泡首次检出减库内秒级 `completed_at` 计算。五轮均在 6 秒内，均值 **4.04 秒**，最大 **5.34 秒**。数据库和气泡都按间隔采样，无法据此给出精确的界面呈现延迟。独立探针与桌宠分别轮询，探针的二次确认可能晚于气泡。
