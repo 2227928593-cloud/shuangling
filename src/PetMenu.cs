@@ -50,6 +50,10 @@ internal sealed partial class ShuanglingDesktop
         Entry(ai, "让霜铃帮我做事", () => Navigate(Page.Execute));
         Entry(ai, "看看当前屏幕…", () => { Navigate(Page.Execute); screenButton.Focus(); });
         Entry(ai, "分析剪贴板文字 · 本机", AnalyzeClipboard);
+        var captureMenu = Entry(ai, "截图贴图", null);
+        Entry(captureMenu, "截图并贴到桌面 (Alt+S)", StartScreenCapture);
+        Entry(captureMenu, "粘贴剪贴板图片到桌面", PinClipboardImage);
+        closeAllPinsMenu = Entry(captureMenu, "关闭全部贴图", CloseAllPinWindows);
         Entry(ai, "打开应用…", () => { Navigate(Page.Execute); RequestLaunch(ToolIntent.OpenApp); });
         Entry(ai, "自动化任务", () => Navigate(Page.Workflows));
         AddWatchMenu(ai);
@@ -118,6 +122,7 @@ internal sealed partial class ShuanglingDesktop
         activityModeItem.Visibility = !lifeSleeping && !seated && autonomyEnabled ? Visibility.Visible : Visibility.Collapsed;
         leaveMenu.Visibility = seated ? Visibility.Visible : Visibility.Collapsed;
         sitWindowMenu.Visibility = sitBarMenu.Visibility = !seated && !lifeSleeping ? Visibility.Visible : Visibility.Collapsed;
+        if (closeAllPinsMenu != null) closeAllPinsMenu.IsEnabled = pinWindows.Count > 0;
     }
 
     // Build the native tray from the same current commands, including check states.

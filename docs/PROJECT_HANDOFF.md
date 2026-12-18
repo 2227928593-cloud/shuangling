@@ -88,6 +88,17 @@ foreach ($state in 'completed','failed','interrupted') {
 - **通过的全量离线回归**　`tests/test-personality.ps1`（含 M5 单元用例）、`tests/test-todo.ps1`、`tests/test-reminders.ps1`、`pip check`、`python -m unittest discover -s python`（15/15）、`tests/test_codex_turn_probe.py`（11/11）、`tests/test-codex-watch.ps1 -Window`、`tests/test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`、`tests/test-m5-memory-wpf.ps1`（M5-01～M5-08）、`tests/test-safety-gaps-wpf.ps1`、`tests/test-codex-turn-wpf.ps1`（4 组）、`tests/test-ui-navigation.ps1`、`tests/test-python-wpf.ps1`、`tests/test-read-tools-wpf.ps1`（常规 + `-M4` + `-M4Restart`）、`tests/test-reminders-wpf.ps1 -SkipMutexFixture`。
 - **受保护文件哈希核对（均未改动）**　`M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`（`5B97AB76`）、`dist\大肥龙桌宠.exe`（`5B97AB76`）、`tools\codex_turn_probe.py`（`D144D997`）。
 
+### 12 月 18 日晚 · 截图贴图（Alt+S）与本地离线图上识字已实现并通过离线验收
+
+- **构建与隔离原则**　独立隔离构建 `dist\pin-ocr-verify\大肥龙桌宠.exe` SHA-256 前缀 `9B942461`（测试后已清理）。未替换日常版 `dist\大肥龙桌宠.exe`（`5B97AB76`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`、候选版 `M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）及 Windows 自启动项。
+- **核心改动**
+  - [build.ps1](../build.ps1) 增加可选 `-OutFile` 参数并接入系统自带 WinRT 元数据引用（`WinMetadata\Windows.{Foundation,Globalization,Graphics,Media,Storage}.winmd`）；[test-codex-watch.ps1](../tests/test-codex-watch.ps1) 同步补充引用。
+  - [LocalImageOcr.cs](../src/LocalImageOcr.cs)：实现 `ILocalImageOcr` 与纯本地离线 `WindowsLocalImageOcr`（`zh-Hans-CN` 优先、小图 2x 双三次放大提精、纯内存 `SoftwareBitmap` 转换、跨行流式/矩形划词命中、中英混排智能去空格拼接），零出网、零模型消耗、不写长期记忆。
+  - [ScreenCapture.cs](../src/ScreenCapture.cs) 与 [PinImageWindow.cs](../src/PinImageWindow.cs)：实现多屏高 DPI 对齐的全屏冻结框选遮罩（支持贴到桌面、贴图并识字、复制图片、保存 PNG）及可拖动、可切换置顶、滚轮缩放、`Ctrl+滚轮` 调透明度的多贴图窗口，采用方案 A（默认左键拖动，`T`/「选字」/右键切换选字模式、`Ctrl+C` 复制、`Alt+拖动` 挪位）。
+  - [CaptureFeatures.cs](../src/CaptureFeatures.cs)、[ShuanglingDesktop.cs](../src/ShuanglingDesktop.cs)、[PetMenu.cs](../src/PetMenu.cs)、[WorkspaceUi.cs](../src/WorkspaceUi.cs)、[PersonalityUi.cs](../src/PersonalityUi.cs)：接入 `Alt+S` 全局热键与 `desktop-pet.capture-hotkey-off` 开关、设置中心开关、剪贴板图片贴图及「AI 助手 → 截图贴图」二级子菜单（顶层保持 9 项）。
+- **自动化验证结果**　新增并全部通过：[PinOcrTests.cs](../tests/PinOcrTests.cs) / [test-pin-ocr.ps1](../tests/test-pin-ocr.ps1)（拼接、选区、裁剪与合成图真实本地 `WindowsLocalImageOcr` 识别）、[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1)（菜单/热键开关/置顶/缩放/WPF 真实 OCR 选字提取/全部关闭）。在 `9B942461` 上全量复跑通过：`test-ui-navigation.ps1`、`test-codex-watch.ps1 -Window`、`test-reminders-wpf.ps1 -SkipMutexFixture`、`test-m5-memory-wpf.ps1`、`test-safety-gaps-wpf.ps1`、`test-codex-turn-wpf.ps1`（4 组）、`test-read-tools-wpf.ps1`（常规 + `-M4` + `-M4Restart`）、`test-python-wpf.ps1`、`test-personality.ps1`、`test-todo.ps1`、`test-reminders.ps1`、`python` 单元测试（15/15）、`test_codex_turn_probe.py`（11/11）、`test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`。
+- **受保护文件哈希核对（均未改动）**　`M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`（`5B97AB76`）、`dist\大肥龙桌宠.exe`（`5B97AB76`）、`tools\codex_turn_probe.py`（`D144D997`）。
+
 ### 下一步与验收标准
 
 1. 第五轮已确认收到一次，与采样一致。遇到自然任务在勿扰期间结束时，记录暂停期间是否静默、解除勿扰后是否仅提醒一次及恢复到提醒的耗时，单列实机结果。

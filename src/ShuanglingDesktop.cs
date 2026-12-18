@@ -169,6 +169,7 @@ internal sealed partial class ShuanglingDesktop : Window
         InitializeCompanion();
         InitializeLife();
         InitializePersonality();
+        InitializeCaptureFeatures();
         var menu = BuildPetMenu();
         SyncRoamMenus();
         SyncTopmostMenus();
@@ -183,6 +184,7 @@ internal sealed partial class ShuanglingDesktop : Window
             handle = source.Handle;
             source.AddHook(KeepDesktopFocus);
             RegisterEmergencyStopHotkey(source);
+            RegisterCaptureHotkey(source);
             CreateTrayIcon();
         };
         picture.MouseLeftButtonDown += BeginPress;
@@ -201,6 +203,8 @@ internal sealed partial class ShuanglingDesktop : Window
             EndWatch("未监测", false);
             PythonPlanner.Shutdown();
             UnregisterEmergencyStopHotkey();
+            UnregisterCaptureHotkey();
+            CloseAllPinWindows();
             InvalidateReminder();
             timer.Stop();
             CancelToy();

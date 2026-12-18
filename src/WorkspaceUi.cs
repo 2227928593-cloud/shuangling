@@ -183,6 +183,7 @@ internal sealed partial class ShuanglingDesktop
         general.Children.Add(Heading("安静陪伴"));
         general.Children.Add(quietOption = Option("勿扰模式", companion.Quiet, SetQuiet));
         general.Children.Add(Label(QuietHelp + " 专注期间会自动安静，不更改此开关。"));
+        general.Children.Add(captureHotkeyOption = Option("启用全局截图快捷键（Alt+S · 截图贴图与本地识字）", captureHotkeyEnabled, SetCaptureHotkeyEnabled));
         AddAppearance(Section(settingsTabs, Page.Appearance, "外观与行为"));
         var persona = Section(settingsTabs, Page.Persona, "人格与记忆");
         AddMemorySettings();

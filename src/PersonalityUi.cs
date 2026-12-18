@@ -49,7 +49,7 @@ internal sealed partial class ShuanglingDesktop
             InvalidateLocalApp();
             editorVersion++;
             weatherLookupVersion++;
-            startupSettings = quietOption = null;
+            startupSettings = quietOption = captureHotkeyOption = null;
             startupTarget = weatherStatus = null;
             chatPanel = memoryPanel = null;
             chatInput = agentInput = null;
