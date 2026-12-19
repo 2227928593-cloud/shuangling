@@ -27,10 +27,8 @@ internal sealed class PinImageWindow : Window
     private readonly Canvas selectionCanvas;
     private readonly Border shadowBorder;
     private readonly Border frameBorder;
-    private readonly Border toolbarBorder;
     private readonly Border toastBorder;
     private readonly TextBlock toastText;
-    private readonly Button pinButton;
     private readonly MenuItem topMenuItem;
     private readonly MenuItem copySelectedMenuItem;
     private readonly MenuItem copyAllMenuItem;
@@ -55,6 +53,23 @@ internal sealed class PinImageWindow : Window
     internal Thickness BorderPixelThickness { get { return frameBorder.BorderThickness; } }
     internal BitmapScalingMode CurrentBitmapScalingMode { get { return RenderOptions.GetBitmapScalingMode(imageView); } }
     internal Canvas SelectionCanvasOverlay { get { return selectionCanvas; } }
+
+    internal int OverlayButtonCount
+    {
+        get { return CountButtons(frameBorder); }
+    }
+
+    private static int CountButtons(DependencyObject node)
+    {
+        if (node == null) return 0;
+        int count = node is Button ? 1 : 0;
+        foreach (object child in LogicalTreeHelper.GetChildren(node))
+        {
+            var dep = child as DependencyObject;
+            if (dep != null) count += CountButtons(dep);
+        }
+        return count;
+    }
 
     internal bool HasParentDropShadowOnImage
     {
@@ -134,38 +149,9 @@ internal sealed class PinImageWindow : Window
             Child = toastText
         };
 
-        pinButton = MiniButton("置顶", "切换窗口置顶", delegate { SetPinnedTopmost(!Topmost); });
-        var copyImgButton = MiniButton("复制图", "复制图片到剪贴板", delegate { CopyImage(); });
-        var copyTextButton = MiniButton("复制字", "复制选中文字（未选字时复制全部文字）", async delegate {
-            if (selectedIndices.Count > 0) CopySelectedText();
-            else await CopyAllTextAsync();
-        });
-        var closeButton = MiniButton("×", "关闭贴图 (Esc)", delegate { Close(); });
-
-        var toolStack = new StackPanel { Orientation = Orientation.Horizontal };
-        toolStack.Children.Add(pinButton);
-        toolStack.Children.Add(copyImgButton);
-        toolStack.Children.Add(copyTextButton);
-        toolStack.Children.Add(closeButton);
-
-        toolbarBorder = new Border
-        {
-            Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(215, 28, 30, 40)),
-            BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(120, 255, 255, 255)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(3, 2, 3, 2),
-            Margin = new Thickness(0, 6, 6, 0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
-            Visibility = Visibility.Collapsed,
-            Child = toolStack
-        };
-
         var rootGrid = new Grid { SnapsToDevicePixels = true };
         rootGrid.Children.Add(mediaGrid);
         rootGrid.Children.Add(toastBorder);
-        rootGrid.Children.Add(toolbarBorder);
         rootGrid.MouseLeftButtonDown += OnRootMouseDown;
 
         shadowBorder = new Border
@@ -203,7 +189,7 @@ internal sealed class PinImageWindow : Window
         Content = shellGrid;
 
         var menu = new ContextMenu();
-        topMenuItem = new MenuItem { Header = "始终置顶", IsCheckable = true, IsChecked = true };
+        topMenuItem = new MenuItem { Header = "始终置顶 (P)", IsCheckable = true, IsChecked = true };
         topMenuItem.Click += delegate { SetPinnedTopmost(!Topmost); };
         copySelectedMenuItem = new MenuItem { Header = "复制选中文字 (Ctrl+C)" };
         copySelectedMenuItem.Click += delegate { CopySelectedText(); };
@@ -215,7 +201,7 @@ internal sealed class PinImageWindow : Window
         saveItem.Click += delegate { SavePng(); };
         var resetScaleItem = new MenuItem { Header = "恢复 100% 大小" };
         resetScaleItem.Click += delegate { SetScale(1.0); ShowToast("缩放 100%"); };
-        var closeItem = new MenuItem { Header = "关闭贴图" };
+        var closeItem = new MenuItem { Header = "关闭贴图 (Esc)" };
         closeItem.Click += delegate { Close(); };
         var closeAllItem = new MenuItem { Header = "关闭全部贴图" };
         closeAllItem.Click += delegate { if (closeAllAction != null) closeAllAction(); else Close(); };
@@ -233,19 +219,24 @@ internal sealed class PinImageWindow : Window
         menu.Opened += delegate { RefreshMenuStates(); };
         frameBorder.ContextMenu = menu;
 
-        toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.8) };
+        toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.4) };
         toastTimer.Tick += delegate {
             toastTimer.Stop();
             toastBorder.Visibility = Visibility.Collapsed;
         };
 
-        MouseEnter += delegate { toolbarBorder.Visibility = Visibility.Visible; };
-        MouseLeave += delegate { toolbarBorder.Visibility = Visibility.Collapsed; };
+        MouseDown += delegate(object sender, MouseButtonEventArgs e) {
+            if (e.ChangedButton == MouseButton.Middle)
+            {
+                Close();
+                e.Handled = true;
+            }
+        };
         MouseWheel += OnPinMouseWheel;
         KeyDown += OnPinKeyDown;
 
         ApplyInitialBounds();
-        RefreshTopButton();
+        RefreshMenuStates();
 
         SourceInitialized += delegate {
             var source = PresentationSource.FromVisual(this);
@@ -355,16 +346,8 @@ internal sealed class PinImageWindow : Window
     internal void SetPinnedTopmost(bool pinned)
     {
         Topmost = pinned;
-        RefreshTopButton();
-        ShowToast(pinned ? "已置顶" : "已取消置顶");
-    }
-
-    private void RefreshTopButton()
-    {
         topMenuItem.IsChecked = Topmost;
-        pinButton.Foreground = Topmost
-            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(165, 180, 252))
-            : System.Windows.Media.Brushes.White;
+        ShowToast(pinned ? "已置顶" : "已取消置顶");
     }
 
     private void RefreshMenuStates()
@@ -557,6 +540,11 @@ internal sealed class PinImageWindow : Window
             else Close();
             e.Handled = true;
         }
+        else if (e.Key == Key.P)
+        {
+            SetPinnedTopmost(!Topmost);
+            e.Handled = true;
+        }
         else if (e.Key == Key.C && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
             if (selectedIndices.Count > 0) CopySelectedText();
@@ -633,23 +621,5 @@ internal sealed class PinImageWindow : Window
         toastBorder.Visibility = Visibility.Visible;
         toastTimer.Stop();
         toastTimer.Start();
-    }
-
-    private static Button MiniButton(string label, string tooltip, Action onClick)
-    {
-        var button = new Button
-        {
-            Content = label,
-            ToolTip = tooltip,
-            Foreground = System.Windows.Media.Brushes.White,
-            Background = System.Windows.Media.Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(6, 2, 6, 2),
-            FontSize = 12,
-            Cursor = Cursors.Hand,
-            Focusable = false
-        };
-        button.Click += delegate { onClick(); };
-        return button;
     }
 }

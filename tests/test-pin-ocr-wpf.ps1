@@ -88,7 +88,9 @@ try {
 
     $pinType = $pin.GetType()
 
-    # 4. Verify rendering sharpness guarantees: no parent DropShadowEffect on Image, 1px integer border, 1:1 NearestNeighbor
+    # 4. Verify rendering sharpness guarantees: zero overlay buttons, no parent DropShadowEffect on Image, 1px integer border, 1:1 NearestNeighbor
+    $overlayBtns = $pinType.GetProperty('OverlayButtonCount', $flags).GetValue($pin, $null)
+    Assert-Case ($overlayBtns -eq 0) "Expected 0 overlay buttons in clean pin mode, got $overlayBtns."
     Assert-Case (-not $pinType.GetProperty('HasParentDropShadowOnImage', $flags).GetValue($pin, $null)) 'Image ancestor chain must not contain DropShadowEffect.'
     $borderThickness = $pinType.GetProperty('BorderPixelThickness', $flags).GetValue($pin, $null)
     Assert-Case ($borderThickness.Left -eq 1.0 -and $borderThickness.Top -eq 1.0) "Expected 1px integer border, got $($borderThickness.Left)."
