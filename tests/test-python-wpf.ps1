@@ -1,4 +1,4 @@
-﻿param([string]$DataDirectory, [switch]$LiveAtlas, [switch]$BackgroundAtlas, [switch]$SaveAtlas, [switch]$Unattended, [switch]$StartOnce)
+﻿param([string]$DataDirectory, [switch]$LiveAtlas, [switch]$BackgroundAtlas, [switch]$SaveAtlas, [switch]$Unattended, [switch]$StartOnce, [string]$Exe = "$PSScriptRoot\..\dist\大肥龙桌宠.exe")
 if ($StartOnce -and (!$BackgroundAtlas -or $Unattended)) { throw 'Use -StartOnce with -BackgroundAtlas only' }
 if ($Unattended -and !$BackgroundAtlas) { throw 'Use -Unattended with -BackgroundAtlas' }
 if ($BackgroundAtlas -and $SaveAtlas) { throw 'Choose one Atlas scenario' }
@@ -11,7 +11,7 @@ function Assert-Case($condition, $message) {
 
 if (!$DataDirectory) {
     $dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
-    $build = Join-Path $dist '大肥龙桌宠.exe'
+    $build = $Exe
     Assert-Case (Test-Path -LiteralPath $build -PathType Leaf) 'Run build.ps1 first.'
     $DataDirectory = Join-Path (Split-Path -Parent $dist) ('python-wpf-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($DataDirectory)
@@ -30,7 +30,7 @@ if (!$DataDirectory) {
             if ($StartOnce) { $extra += '-StartOnce' }
             if ($Unattended) { $extra += '-Unattended' }
             if ($BackgroundAtlas) { $extra += '-BackgroundAtlas' }
-        } else { Copy-Item -LiteralPath $build -Destination $DataDirectory }
+        } else { Copy-Item -LiteralPath $build -Destination (Join-Path $DataDirectory '大肥龙桌宠.exe') }
         $desktopPowerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
         & $desktopPowerShell -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -DataDirectory $DataDirectory @extra
         Assert-Case ($LASTEXITCODE -eq 0) 'Isolated WPF Python regression failed.'

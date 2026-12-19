@@ -98,8 +98,10 @@ if ($MultiStep -or $Desktop) {
             if ($LASTEXITCODE) { throw 'Planner protocol regression' }
             & $probe --m3 (Join-Path $PSScriptRoot 'm3-holdout.txt')
             $code = $LASTEXITCODE
-            $single = (Get-Content (Join-Path $outputDir 'mock-eval.json') -Raw | ConvertFrom-Json).report | Select-Object -First 15 goal,ok,@{Name='category';Expression={'single'}}
-            $all = @($single) + @(Get-Content (Join-Path $outputDir 'm3-mock.json') -Raw | ConvertFrom-Json)
+            $single = (Get-Content (Join-Path $outputDir 'mock-eval.json') -Raw -Encoding UTF8 | ConvertFrom-Json).report | Select-Object -First 15 goal,ok,@{Name='category';Expression={'single'}}
+            $mockItems = @(Get-Content (Join-Path $outputDir 'm3-mock.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
+            if ($mockItems.Count -eq 1 -and $mockItems[0] -is [System.Array]) { $mockItems = $mockItems[0] }
+            $all = @($single) + @($mockItems)
             $all | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $outputDir 'm3-60.json') -Encoding UTF8
             $all | Group-Object category,ok | Select-Object Name,Count
             if ($code -or $all.Count -ne 60 -or ($all | Where-Object { !$_.ok })) { throw 'M3 evaluation failed' }

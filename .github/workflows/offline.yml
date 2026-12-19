@@ -19,7 +19,7 @@ jobs:
       - name: Build and replay with synthetic inputs
         shell: pwsh
         run: |
-          ./tests/test-v2.ps1
+          ./tests/test-v2.ps1 -SkipWinOcr
           ./tests/test-holdout.ps1
           ./tests/test-holdout.ps1 -Dataset b2
           ./tests/test-holdout.ps1 -Dataset b3

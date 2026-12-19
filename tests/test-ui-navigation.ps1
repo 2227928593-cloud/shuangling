@@ -1,11 +1,11 @@
-﻿param([string]$Fixture, [switch]$Preview)
+﻿param([string]$Fixture, [switch]$Preview, [string]$Exe = "$PSScriptRoot\..\dist\大肥龙桌宠.exe")
 $ErrorActionPreference = 'Stop'
 if (!$Fixture) {
     $dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
     $dir = Join-Path $dist ('ui-test-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($dir)
     try {
-        Copy-Item -LiteralPath (Join-Path $dist '大肥龙桌宠.exe') -Destination $dir
+        Copy-Item -LiteralPath $Exe -Destination (Join-Path $dir '大肥龙桌宠.exe')
         $extra = @()
         if ($Preview) { $extra += '-Preview' }
         & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -Fixture $dir @extra
