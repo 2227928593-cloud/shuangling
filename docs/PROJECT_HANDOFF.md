@@ -2,11 +2,11 @@
 
 2026-12-18 · Windows · 面向下一位开发者或 Codex · 以 `shuangling-python-v2` 实验工作区为准
 
-## 当前交接 · 2026-12-19（`ABDE522E` 已上线自启）
+## 当前交接 · 2026-12-19（`BA3AD653` 已上线自启 · 双分支同步对齐）
 
 ### 1. 现阶段做了什么
 
-2026-12-18～12-19 在 `shuangling-python-v2`（分支 `experiment/python-agent-v2`）连续完成 7 项交付并均已推送至 GitHub `origin`：
+2026-12-18～12-19 在 `shuangling-python-v2`（分支 `experiment/python-agent-v2`，现已与本地 `main` 合并对齐）连续完成 8 项交付，并在本次交接一并推送至 GitHub `origin`：
 
 1. **工作区保全与版本收口（`9c168b2`）**：在 `.gitignore` 追加屏蔽 `multi-test-*/`，将原 124 条未提交/未跟踪的 M3～M4.7 研发源码、测试与文档全部纳入 Git 版本追踪（不含 `dist/`、临时测试目录或个人配置）。
 2. **安全契约 P1 缺口核查与补测（`d1ba9e5`）**：源码核实 `F-001`～`F-004` 均已存在实现，补齐隔离 WPF 测试 [test-safety-gaps-wpf.ps1](../tests/test-safety-gaps-wpf.ps1)（`F-001` / `U-009` 与 `F-002`）、[TodoTests.cs](../tests/TodoTests.cs)（`U-011` 全写操作发布前失效及全新 `AgentAudit` 队满回调）、[LaunchPresetTests.cs](../tests/LaunchPresetTests.cs) 与 [FileToolTests.cs](../tests/FileToolTests.cs)（`U-012` 恢复原字节及 `LastWriteTimeUtc` 后仍凭 `ChangeTime` 拒绝）。
@@ -17,48 +17,49 @@
    - **默认直接可选字，无需模式开关**：移除「贴图并识字」、「选字」按钮、`T` 快捷键模式切换与未选中底框；贴图打开后后台静默识字，悬停文字自动变为 `IBeam` 直接左键拖选（双击选中整行）、悬停空白/四周 `6px` 抓手边缘/按 `Alt` 直接拖动移动窗口、`Esc` 优先清空选区再关闭、`Ctrl+C` 有选字复制文字/无选字复制图片。
    - **高精度本地离线 OCR**：在 `.venv` 安装 `rapidocr==3.10.1`（内置离线 PP-OCRv6 ONNX 模型，100% 断网可运行），新增常驻本地 worker [local_ocr.py](../python/local_ocr.py)（含 2x 小图放大、边缘自适应留白、词距映射与行分组排序）及单测 [test_local_ocr.py](../python/test_local_ocr.py)；[LocalImageOcr.cs](../src/LocalImageOcr.cs) 新增 `RapidOcrLocalImageOcr` + `HybridLocalImageOcr`（保留暗底反色与双语交叉择优后的 `WindowsLocalImageOcr` 作零依赖兜底）。
 6. **贴图纯净无悬浮条方案 A 与 `ABDE522E` 发布上线（2026-12-19）**：按用户反馈在 [PinImageWindow.cs](../src/PinImageWindow.cs) 移除图片右上角悬浮按钮条（`OverlayButtonCount == 0` 零遮挡），补充中键单击关闭与 `P` 键切换置顶；[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1) 新增零遮挡断言。编译 `dist\大肥龙桌宠-V2-ABDE522E.exe`（完整 SHA-256 `ABDE522E4B07CD41CEE4B7C0C3B53922AF7738713CF5CF64C04557D713F6A778`），关闭旧 `FE264BB0` 并通过桌面 Shell 持久启动新版单实例（PID `35080`），已更新 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 为该新版 `--login` 命令并回读一致。
-7. **M6 方向 A 本地联动 + 回归/CI 收口 + 文档对齐（2026-12-19，待按需发版）**：
-   - **贴图 OCR × 霜铃受控本地联动**：在 [LocalImageOcr.cs](../src/LocalImageOcr.cs) 新增 `FormatForChatDraft` / `FormatForTodoTitle`（安全截断与多行空白折叠，保护 UTF-16 代理对）；[PinImageWindow.cs](../src/PinImageWindow.cs) 右键菜单新增「发选中/全部文字到聊天框」与「选字/全部文字填入明日待办…」（保持 `OverlayButtonCount == 0`）；[CaptureFeatures.cs](../src/CaptureFeatures.cs) 接入 `ReceivePinTextToChat`（仅追加填入本地输入框草稿，零出网、零写对话/笔记）与 `ReceivePinTextToTodo`（`allowModel: false` 强制纯本地待办预览，确认前零写 `todos.json`）。
-   - **一键隔离回归与离线 CI 收口**：为 `test-ui-navigation.ps1`、`test-read-tools-wpf.ps1`、`test-python-wpf.ps1` 补齐向后兼容的 `-Exe` 参数；升级 [test-v2.ps1](../tests/test-v2.ps1) 默认使用 `build.ps1 -OutFile` 临时隔离构建，补齐 Codex 轮次探针、窗口监测、Pin/OCR 与全套 M5/安全缺口/UI 导航/Codex 轮次 4 组/Pin-OCR 隔离 WPF 测试；[.github/workflows/offline.yml](../.github/workflows/offline.yml) 同步改为 `./tests/test-v2.ps1 -SkipWinOcr`。
-   - **文档对齐与本地 `main` 准备**：更新 [README.md](../README.md)、[V2_RUNTIME.md](V2_RUNTIME.md) 与本交接文档模板至 `ABDE522E` 最新交互；本轮未替换日常运行程序或 `HKCU\...\Run` 自启项，也未推送至 `origin`。
+7. **M6 方向 A 本地联动 + 回归/CI 收口 + 文档对齐 + 本地 `main` 合并（`782ce11`、`11c1fb6`、`6f2b6b6`、`016c433`）**：
+   - **贴图 OCR × 霜铃受控本地联动（`782ce11`）**：在 [LocalImageOcr.cs](../src/LocalImageOcr.cs) 新增 `FormatForChatDraft` / `FormatForTodoTitle`（安全截断与多行空白折叠，保护 UTF-16 代理对）；[PinImageWindow.cs](../src/PinImageWindow.cs) 右键菜单新增「发选中/全部文字到聊天框」与「选字/全部文字填入明日待办…」（保持 `OverlayButtonCount == 0` 零悬浮遮挡）；[CaptureFeatures.cs](../src/CaptureFeatures.cs) 接入 `ReceivePinTextToChat`（仅追加填入本地输入框草稿，零自动出网、零写对话/笔记）与 `ReceivePinTextToTodo`（`allowModel: false` 强制纯本地待办预览，确认前零写 `todos.json`）。[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1) 补齐受控联动 WPF 边界验证（使用 `DispatcherTimer` + `Dispatcher.PushFrame` 驱动模态 `ShowDialog()`）。
+   - **一键隔离回归与离线 CI 收口（`11c1fb6`）**：为 `test-ui-navigation.ps1`、`test-read-tools-wpf.ps1`、`test-python-wpf.ps1` 补齐向后兼容的 `-Exe` 参数；升级 [test-v2.ps1](../tests/test-v2.ps1) 默认使用 `build.ps1 -OutFile` 临时隔离构建，补齐 Codex 轮次探针、窗口监测、Pin/OCR 与全套 M5/安全缺口/UI 导航/Codex 轮次 4 组（独立 STA 进程隔离）/Pin-OCR 隔离 WPF 测试；修复 [test-agent-loop.ps1](../tests/test-agent-loop.ps1) 在 Windows PowerShell 5.1 读取 UTF-8 JSON 与顶层数组展平的兼容问题；[.github/workflows/offline.yml](../.github/workflows/offline.yml) 同步改为 `./tests/test-v2.ps1 -SkipWinOcr`。
+   - **文档对齐与 `main` 合入（`6f2b6b6`、`016c433`）**：更新 [README.md](../README.md)、[V2_RUNTIME.md](V2_RUNTIME.md) 与本交接文档；安全合并 `main`（`f3a85ed`），完整保留 [regression-baseline.md](regression-baseline.md) 第 6 节（`RB-084`～`RB-097` M2 R4 证据）与 `README.md` 便携版链接说明，6 个预期 M2 冲突文件全部保留 V2 最新源码（零回退），并将本地 `main` 快进对齐至已验证的合并提交。
+8. **`BA3AD653` 构建发布、开机自启切换与双分支推送（2026-12-19）**：从 `016c433` 隔离构建 `dist\大肥龙桌宠-V2-BA3AD653.exe`（完整 SHA-256 `BA3AD653E51A0EB3F4CFB09E7230F916A025FE5FA147371D96D3B39E759CAAD2`），通过 `test-pin-ocr-wpf.ps1` 冒烟；优雅关闭旧 `ABDE522E`（PID `3920`），经桌面 Shell 持久启动新版单实例（跨命令核实存活 PID `6640`），并更新 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 为该新版 `--login` 命令回读一致；同步将 `experiment/python-agent-v2` 与 `main` 推送至 GitHub `origin`。
 
 ### 2. 做到什么地步
 
 | 维度 | 当前已核实状态 |
 |---|---|
-| 代码与 Git 状态 | `experiment/python-agent-v2` 工作区干净（0 条未提交改动），与 `main`（合并 `origin/main` 为 `f3a85ed`）均已同步推送至 GitHub `origin` |
-| 当前运行与自启动 | `shuangling-python-v2\dist\大肥龙桌宠-V2-ABDE522E.exe`（完整 SHA-256 `ABDE522E4B07CD41CEE4B7C0C3B53922AF7738713CF5CF64C04557D713F6A778`，跨命令核实存活 PID `35080`），已设为唯一登录自启项；`dist\` 个人配置保留完好；旧版 `FE264BB0`、`2F2152AB`、`5B97AB76` 保留于磁盘作回退 |
-| 离线自动化回归 | 全量通过：`pip check`（0 冲突）、Python 单元测试（18/18，含 `test_local_ocr.py`）、`test_codex_turn_probe.py`（11/11）、`test-pin-ocr.ps1`、`test-pin-ocr-wpf.ps1`（验证无父级阴影、1px 边框、`NearestNeighbor` 1:1、静默 `rapidocr-ppocrv6` 与无模式直接选字）、`test-codex-watch.ps1 -Window`、`test-personality.ps1`、`test-todo.ps1`、`test-reminders.ps1`、`test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`、以及隔离构建下的 `test-m5-memory-wpf.ps1`、`test-safety-gaps-wpf.ps1`、`test-codex-turn-wpf.ps1`（4 组）、`test-ui-navigation.ps1`、`test-reminders-wpf.ps1 -SkipMutexFixture`、`test-read-tools-wpf.ps1`（常规/`-M4`/`-M4Restart`）与 `test-python-wpf.ps1` |
+| 代码与 Git 状态 | `experiment/python-agent-v2` 与 `main` 已在 `016c433` 合拢同步（本交接提交后两分支继续对齐并推送 `origin`），工作区干净（0 条未提交改动） |
+| 当前运行与自启动 | `shuangling-python-v2\dist\大肥龙桌宠-V2-BA3AD653.exe`（完整 SHA-256 `BA3AD653E51A0EB3F4CFB09E7230F916A025FE5FA147371D96D3B39E759CAAD2`，跨命令核实存活 PID `6640`），已设为唯一登录自启项；`dist\` 个人配置保留完好；旧版 `ABDE522E`、`FE264BB0`、`2F2152AB`、`5B97AB76` 保留于磁盘作回退 |
+| 离线自动化回归 | **合并后全量 `tests\test-v2.ps1 -Wpf` 退出码 `0`（耗时 2m28s）**：`pip check`（0 冲突）、Python 单测（18/18）、`test_codex_turn_probe.py`（11/11）、`test-codex-watch.ps1 -Window`、`test-pin-ocr.ps1`（含联动格式、RapidOCR 与 Windows OCR 兜底）、`test-personality.ps1`、`test-todo.ps1`、`test-reminders.ps1`、`test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`、`-Evaluate -MultiStep`、`-M3`（60/60）、`-Benchmark`（100/100，误报 0/30），以及全套隔离 WPF（M4/`-M4Restart`、读写工具、Python、提醒 RB-084～095、M5-01～08、安全缺口 F-001/U-009 与 F-002、Codex 轮次 4 组、UI 导航 3 组、`test-pin-ocr-wpf.ps1` 纯净零遮挡 + RapidOCR + 受控聊天/待办联动）；合并前 **留出集 B / B2 / B3** 均全过（各 258 次模拟请求，预检 9/9，三路配对 30/30） |
 | 人工验收口径 | 用户已于 2026-12-18 晚明确指示跳过新版 UI 第 3、4 组人工复核与 M5 设计稿人工审阅，按自动化回归默认放行（不虚构人工操作记录；14:00 暂停前实际进度第 1、2 组已通过） |
 
 ### 3. 还差什么
 
-1. **新功能实机手测**：`ABDE522E` 的 `Alt+S` 框选贴图纯净无遮挡体验、文字上直接划选 vs 空白/边缘拖动、中键关闭与 `P` 键切换置顶，待用户在日常桌面体验确认。
-2. **自然登录验证**：新的 `Run` 启动项（`ABDE522E --login`）已回读生效，尚未经过一次真实 Windows 重启/注销重新登录核对单实例与问候。
+1. **新功能实机手测**：`BA3AD653` 的 `Alt+S` 框选贴图纯净无遮挡体验、文字直接划选 vs 空白/边缘拖动、中键关闭、`P` 键切换置顶，以及右键「发到聊天框 / 填入明日待办…」受控本地联动，待用户在日常桌面体验确认。
+2. **自然登录验证**：新的 `Run` 启动项（`BA3AD653 --login`）已回读生效，尚未经过一次真实 Windows 重启/注销重新登录核对单实例与问候。
 3. **M4.7.4 真实自然样本与审批信号**：本地 Codex 轮次监测已完成 30 分钟稳定性与自然结束 `5/5`（均在 6 秒内，均值 4.04 秒），仍缺自然发生的**失败 5 次（0/5）**、**中断 3 次（0/3）**及**勿扰期间任务自然结束**的实机样本；审批提醒因本机 SQLite 无可信轮次级信号，继续保持关闭。
 4. **环境/权限受限未验项**：`U-005`～`U-008`（真实映射盘与真实文件符号链接/junction，沙箱内创建测试 junction 报 `Access is denied` 保持未验）；真实 Windows 高对比度与系统多档 DPI 缩放外观肉眼复核；正式 M2 的真实睡眠/休眠与音频实听。
-5. **真实模型评测**：真实付费模型评测仍暂停（历史 B 方案 32,768 Token 预留未结算）；`experiment/python-agent-v2` 与 `main` 均已推送至 `origin`。
+5. **真实模型评测**：真实付费模型评测仍暂停（历史 B 方案 32,768 Token 预留未结算）。
 
 ### 4. 下一步是什么
 
-1. **P0 · 日常实机体验与快速修缮**：用户在当前运行的 `ABDE522E`（PID `35080`）上直接按 `Alt+S` 实测纯净无条贴图、直接划选与本地 RapidOCR 精度；如有细节微调需求，基于当前分支做最小修复。
-2. **P0 · 下次自然登录核对**：下次重启/重新登录 Windows 后，确认仅运行 1 个 `大肥龙桌宠-V2-ABDE522E.exe` 实例，无旧版残留。
+1. **P0 · 日常实机体验与快速修缮**：用户在当前运行的 `BA3AD653`（PID `6640`）上实测 `Alt+S` 纯净贴图、直接划选与右键「发到聊天框 / 填入明日待办…」受控联动；如有细节微调需求，基于 `main` / `experiment/python-agent-v2` 做最小修复。
+2. **P0 · 下次自然登录核对**：下次重启/重新登录 Windows 后，确认仅运行 1 个 `大肥龙桌宠-V2-BA3AD653.exe` 实例，无旧版残留。
 3. **P1 · 随自然使用补齐 M4.7.4 样本**：日常使用 Codex 若自然出现失败、中断或勿扰期完成，按取证脚本记录匿名延迟与提醒次数（不额外请求模型、不人为造错）。
-4. **P1 · 视需求推进的可选扩展**：
-   - 如需将 V2 能力合入主分支，可评审后从 `experiment/python-agent-v2` 向 `main` 提 PR；
-   - 若需恢复真实模型评测，须先由用户明确新预算、旧 32,768 Token 预留口径与单独授权。
+4. **P2 · 后续演进候选**：
+   - **架构/能力方向**：评估 `src/` 标准化 `.csproj` 与新增受控只读工具（如白名单目录关键字检索或更多只读 MCP），均须先写安全评审再动手；
+   - **真实评测方向**：若需恢复真实模型评测（`U-001`～`U-004` / B 方案），须先由用户明确新预算、旧 32,768 Token 预留口径与单独授权。
 
 ### 接手时先核对版本与回退
 
-项目根目录为 `D:\Codex_Work\霜铃personal_agent`，下列路径均相对此目录。开发分支为 `experiment/python-agent-v2`（本地工作区干净）。
+项目根目录为 `D:\Codex_Work\霜铃personal_agent`，下列路径均相对此目录。`experiment/python-agent-v2` 与 `main` 已合并同步（工作区干净）。
 
 | 用途 | 核实结果 | 操作边界 |
 |---|---|---|
 | 开发 | `shuangling-python-v2` | 在此保留源码和测试。原版 `shuangling` 存放共享 `.git` 对象库，勿删。`M47-baseline-20261218` 与 `M47-candidate` 已完成清理 |
-| 当前运行 | `shuangling-python-v2\dist\大肥龙桌宠-V2-ABDE522E.exe`，SHA-256 前缀 `ABDE522E`（完整 `ABDE522E4B07CD41CEE4B7C0C3B53922AF7738713CF5CF64C04557D713F6A778`），PID `35080` | 2026-12-19 构建并启动新版（含方案 A 纯净无悬浮条、1:1 清晰贴图、去模式直接选字与本地 PP-OCRv6 RapidOCR），直接读写 `dist` 个人配置，`.venv`、`python` 与 `tools` 位于上一级目录 |
-| 登录启动 | `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-ABDE522E.exe" --login`，哈希前缀 `ABDE522E` | 已替换 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 并回读一致，StartupApproved 未禁用，启动文件夹无旧快捷方式；原 `FE264BB0`、`2F2152AB`、`5B97AB76` 文件保留作回退备份 |
+| 当前运行 | `shuangling-python-v2\dist\大肥龙桌宠-V2-BA3AD653.exe`，SHA-256 前缀 `BA3AD653`（完整 `BA3AD653E51A0EB3F4CFB09E7230F916A025FE5FA147371D96D3B39E759CAAD2`），PID `6640` | 2026-12-19 构建并启动新版（含纯净无悬浮条、1:1 清晰贴图、去模式直接选字、本地 PP-OCRv6 RapidOCR 与受控聊天/待办本地联动），直接读写 `dist` 个人配置，`.venv`、`python` 与 `tools` 位于上一级目录 |
+| 登录启动 | `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-BA3AD653.exe" --login`，哈希前缀 `BA3AD653` | 已替换 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 并回读一致，StartupApproved 未禁用，启动文件夹无旧快捷方式；原 `ABDE522E`、`FE264BB0`、`2F2152AB`、`5B97AB76` 文件保留作回退备份 |
 
-如需回退旧版，先从托盘退出当前 `ABDE522E`，再恢复 `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-FE264BB0.exe" --login`（或 `2F2152AB` / `5B97AB76`）。日常 `dist` 含个人数据，勿清空、覆盖、复制到测试目录或随源码发布。所有构建与回归测试须使用 `build.ps1 -OutFile` 另建隔离目录，勿覆盖正在运行的程序。
+如需回退旧版，先从托盘退出当前 `BA3AD653`，再恢复 `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-ABDE522E.exe" --login`（或更早的 `FE264BB0` / `2F2152AB` / `5B97AB76`）。日常 `dist` 含个人数据，勿清空、覆盖、复制到测试目录或随源码发布。所有构建与回归测试须使用 `tests/test-v2.ps1` 或 `build.ps1 -OutFile` 另建隔离目录，勿覆盖正在运行的程序。
 
 ### 工作区目录、版本分布与清理结果（2026-12-18 23:55 已完成第 3 类清理）
 
@@ -553,6 +554,6 @@ M2 专项另见[提醒账本测试](../tests/test-reminders.ps1)和[提醒 WPF �
 
 ## 7. 可复制给下一位 Codex 的交接指令
 
-> 请在 `D:\Codex_Work\霜铃personal_agent\shuangling-python-v2`（分支 `experiment/python-agent-v2`）接手霜铃。先读 `docs/PROJECT_HANDOFF.md` 顶部「1. 现阶段做了什么 / 2. 做到什么地步 / 3. 还差什么 / 4. 下一步是什么」，核对工作区干净、当前运行版本 `dist\大肥龙桌宠-V2-ABDE522E.exe` 与开机启动项一致。保留 `../shuangling`（共享 `.git` 对象库）、`dist` 个人数据以及 `FE264BB0` / `2F2152AB` / `5B97AB76` 回退备份，构建与回归使用 `tests/test-v2.ps1`（默认 `-OutFile` 隔离构建）。
+> 请在 `D:\Codex_Work\霜铃personal_agent\shuangling-python-v2`（分支 `experiment/python-agent-v2`，已与 `main` 合并对齐并同步至 `origin`）接手霜铃。先读 `docs/PROJECT_HANDOFF.md` 顶部「1. 现阶段做了什么 / 2. 做到什么地步 / 3. 还差什么 / 4. 下一步是什么」，核对工作区干净、当前运行版本 `dist\大肥龙桌宠-V2-BA3AD653.exe`（SHA-256 前缀 `BA3AD653`）与开机启动项一致。保留 `../shuangling`（共享 `.git` 对象库）、`dist` 个人数据以及 `ABDE522E` / `FE264BB0` / `2F2152AB` / `5B97AB76` 回退备份，构建与回归统一使用 `tests/test-v2.ps1 -Wpf`（默认 `-OutFile` 隔离构建）。
 >
-> 如需将本轮 M6 方向 A（贴图 OCR → 聊天草稿 / 明日待办预览受控联动）发版上线，请在用户确认后构建新版本化 exe 并切换 `HKCU\...\Run\大肥龙桌宠`；日常自然使用 Codex 时按取证脚本补齐 M4.7.4 失败（5 次）、中断（3 次）与勿扰期完成样本。不额外调用付费模型、不读取用户正文、未经授权不推送或篡改自启动项。
+> 下一步优先根据用户对 `BA3AD653`（纯净 `Alt+S` 贴图、直接划词与右键「发到聊天框 / 填入明日待办…」受控联动）的实际桌面反馈做最小修缮，或在单独安全评审后推进 M6 下一项（Runtime 工程化 / 受控只读新工具）；日常自然使用 Codex 时按取证脚本补齐 M4.7.4 失败（5 次）、中断（3 次）与勿扰期完成样本。不额外调用付费模型、不读取用户正文、未经授权不推送或篡改自启动项。
