@@ -15,17 +15,32 @@ internal static class PinOcrTests
         if (!condition) throw new InvalidOperationException(message);
     }
 
-    public static int Main()
+    public static int Main(string[] args)
     {
+        bool skipWinOcr = false;
+        if (args != null)
+        {
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--skip-win-ocr", StringComparison.OrdinalIgnoreCase))
+                    skipWinOcr = true;
+            }
+        }
         try
         {
             TestJoinSelection();
             TestComputeSelection();
+            TestPinTextBridgeFormatting();
             TestScreenCaptureCrop();
             TestToBitmapSourceBgr32();
             TestHybridRapidOcrAsync().GetAwaiter().GetResult();
-            TestWindowsOcrFallbackAsync().GetAwaiter().GetResult();
-            Console.WriteLine("PASS: Pin/OCR join rules, Bgr32 lossless bitmap source, RapidOCR mixed/dark/confusable accuracy, and Windows OCR fallback");
+            if (!skipWinOcr)
+            {
+                TestWindowsOcrFallbackAsync().GetAwaiter().GetResult();
+            }
+            Console.WriteLine(skipWinOcr
+                ? "PASS: Pin/OCR join rules, bridge formatting, Bgr32 lossless bitmap source, and RapidOCR mixed/dark/confusable accuracy (Windows OCR skipped)"
+                : "PASS: Pin/OCR join rules, bridge formatting, Bgr32 lossless bitmap source, RapidOCR mixed/dark/confusable accuracy, and Windows OCR fallback");
             return 0;
         }
         catch (Exception ex)
@@ -83,6 +98,30 @@ internal static class PinOcrTests
         var marquee = LocalImageOcr.ComputeSelection(words, new System.Windows.Point(45, 5), new System.Windows.Point(85, 85));
         Check(marquee.Count == 2 && marquee.Contains(1) && marquee.Contains(3) && !marquee.Contains(0),
             "marquee column selection failed");
+    }
+
+    private static void TestPinTextBridgeFormatting()
+    {
+        Check(LocalImageOcr.FormatForChatDraft("已有草稿", "   ") == "已有草稿",
+            "blank incoming chat text should keep existing draft");
+        Check(LocalImageOcr.FormatForChatDraft("", "  第一行  ") == "第一行",
+            "empty existing chat draft should accept trimmed incoming text");
+        Check(LocalImageOcr.FormatForChatDraft("已有草稿  ", "新内容") == "已有草稿" + Environment.NewLine + "新内容",
+            "existing chat draft should append on a new line");
+        string chatTrunc = LocalImageOcr.FormatForChatDraft("ab", "123456", 5);
+        Check(chatTrunc.Length == 5 && chatTrunc.StartsWith("ab"),
+            "chat draft truncation failed: " + chatTrunc);
+        string chatPair = LocalImageOcr.FormatForChatDraft("", "a\uD83D\uDE00b", 2);
+        Check(chatPair == "a", "chat draft must not split UTF-16 surrogate pair");
+
+        Check(LocalImageOcr.FormatForTodoTitle("  \r\n\t ") == "", "whitespace-only todo title must be empty");
+        Check(LocalImageOcr.FormatForTodoTitle("  复习\r\n\t第一讲   笔记\n重点  ") == "复习 第一讲 笔记 重点",
+            "todo title must collapse multiline whitespace into single spaces");
+        string longTodo = new string('字', 250);
+        Check(LocalImageOcr.FormatForTodoTitle(longTodo, 200).Length == 200,
+            "todo title truncation must enforce limit");
+        string todoPair = LocalImageOcr.FormatForTodoTitle("x\uD83D\uDE00y", 2);
+        Check(todoPair == "x", "todo title must not split UTF-16 surrogate pair");
     }
 
     private static void TestScreenCaptureCrop()

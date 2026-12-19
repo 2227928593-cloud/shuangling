@@ -22,6 +22,8 @@ internal sealed class PinImageWindow : Window
     private readonly BitmapSource imageSource;
     private readonly ILocalImageOcr ocr;
     private readonly Action closeAllAction;
+    private readonly Action<string> sendToChatAction;
+    private readonly Action<string> sendToTodoAction;
     private readonly System.Windows.Point? initialLocationDip;
     private readonly System.Windows.Controls.Image imageView;
     private readonly Canvas selectionCanvas;
@@ -32,6 +34,9 @@ internal sealed class PinImageWindow : Window
     private readonly MenuItem topMenuItem;
     private readonly MenuItem copySelectedMenuItem;
     private readonly MenuItem copyAllMenuItem;
+    private readonly MenuItem sendToChatMenuItem;
+    private readonly MenuItem sendToTodoMenuItem;
+    private readonly Separator bridgeSeparator;
     private readonly DispatcherTimer toastTimer;
 
     private double dpiScaleX = 1.0;
@@ -87,13 +92,15 @@ internal sealed class PinImageWindow : Window
     }
 
     public PinImageWindow(Bitmap sourceBitmap, System.Windows.Point? locationDip, ILocalImageOcr ocrEngine,
-        Action onCloseAll)
+        Action onCloseAll, Action<string> onSendToChat = null, Action<string> onSendToTodo = null)
     {
         if (sourceBitmap == null) throw new ArgumentNullException("sourceBitmap");
         bitmap = new Bitmap(sourceBitmap);
         imageSource = ScreenCapture.ToBitmapSource(bitmap);
         ocr = ocrEngine ?? new HybridLocalImageOcr();
         closeAllAction = onCloseAll;
+        sendToChatAction = onSendToChat;
+        sendToTodoAction = onSendToTodo;
         initialLocationDip = locationDip;
 
         Title = "霜铃贴图";
@@ -195,6 +202,11 @@ internal sealed class PinImageWindow : Window
         copySelectedMenuItem.Click += delegate { CopySelectedText(); };
         copyAllMenuItem = new MenuItem { Header = "复制全部文字" };
         copyAllMenuItem.Click += async delegate { await CopyAllTextAsync(); };
+        bridgeSeparator = new Separator();
+        sendToChatMenuItem = new MenuItem { Header = "发全部文字到聊天框" };
+        sendToChatMenuItem.Click += async delegate { await SendTextToChatAsync(); };
+        sendToTodoMenuItem = new MenuItem { Header = "全部文字填入明日待办…" };
+        sendToTodoMenuItem.Click += async delegate { await SendTextToTodoAsync(); };
         var copyImgItem = new MenuItem { Header = "复制图片" };
         copyImgItem.Click += delegate { CopyImage(); };
         var saveItem = new MenuItem { Header = "保存为 PNG…" };
@@ -210,6 +222,10 @@ internal sealed class PinImageWindow : Window
         menu.Items.Add(new Separator());
         menu.Items.Add(copySelectedMenuItem);
         menu.Items.Add(copyAllMenuItem);
+        menu.Items.Add(bridgeSeparator);
+        menu.Items.Add(sendToChatMenuItem);
+        menu.Items.Add(sendToTodoMenuItem);
+        menu.Items.Add(new Separator());
         menu.Items.Add(copyImgItem);
         menu.Items.Add(saveItem);
         menu.Items.Add(new Separator());
@@ -352,9 +368,19 @@ internal sealed class PinImageWindow : Window
 
     private void RefreshMenuStates()
     {
+        bool hasSel = selectedIndices.Count > 0;
+        bool hasTextOrPending = hasSel || ocrResult == null || ocrResult.Words.Length > 0;
         topMenuItem.IsChecked = Topmost;
-        copySelectedMenuItem.IsEnabled = selectedIndices.Count > 0;
+        copySelectedMenuItem.IsEnabled = hasSel;
         copyAllMenuItem.IsEnabled = ocrResult == null || ocrResult.Words.Length > 0;
+        bool canBridge = sendToChatAction != null || sendToTodoAction != null;
+        bridgeSeparator.Visibility = canBridge ? Visibility.Visible : Visibility.Collapsed;
+        sendToChatMenuItem.Visibility = sendToChatAction != null ? Visibility.Visible : Visibility.Collapsed;
+        sendToTodoMenuItem.Visibility = sendToTodoAction != null ? Visibility.Visible : Visibility.Collapsed;
+        sendToChatMenuItem.Header = hasSel ? "发选中文字到聊天框" : "发全部文字到聊天框";
+        sendToTodoMenuItem.Header = hasSel ? "选字填入明日待办…" : "全部文字填入明日待办…";
+        sendToChatMenuItem.IsEnabled = hasTextOrPending;
+        sendToTodoMenuItem.IsEnabled = hasTextOrPending;
     }
 
     internal void SelectByImagePoints(System.Windows.Point startInImagePx, System.Windows.Point endInImagePx)
@@ -571,6 +597,48 @@ internal sealed class PinImageWindow : Window
         if (string.IsNullOrEmpty(text)) { ShowToast("请先选中文字"); return; }
         if (ScreenCapture.CopyTextToClipboard(text)) ShowToast("已复制 " + text.Length + " 字");
         else ShowToast("剪贴板被占用，请重试");
+    }
+
+    private async Task<string> ResolveActionTextAsync()
+    {
+        if (selectedIndices.Count > 0)
+        {
+            string selected = GetSelectedText();
+            if (!string.IsNullOrEmpty(selected)) return selected;
+        }
+        await EnsureBackgroundOcrStarted();
+        if (ocrResult != null && !string.IsNullOrEmpty(ocrResult.ErrorMessage))
+        {
+            ShowToast(ocrResult.ErrorMessage);
+            return null;
+        }
+        string text = GetAllText();
+        if (string.IsNullOrEmpty(text))
+        {
+            ShowToast("未识别到文字");
+            return null;
+        }
+        return text;
+    }
+
+    internal async Task<bool> SendTextToChatAsync()
+    {
+        if (sendToChatAction == null) return false;
+        string text = await ResolveActionTextAsync();
+        if (string.IsNullOrEmpty(text)) return false;
+        sendToChatAction(text);
+        ShowToast("已填入霜铃聊天框");
+        return true;
+    }
+
+    internal async Task<bool> SendTextToTodoAsync()
+    {
+        if (sendToTodoAction == null) return false;
+        string text = await ResolveActionTextAsync();
+        if (string.IsNullOrEmpty(text)) return false;
+        sendToTodoAction(text);
+        ShowToast("已打开明日待办预览");
+        return true;
     }
 
     private async Task CopyAllTextAsync()

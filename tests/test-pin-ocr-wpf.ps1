@@ -142,6 +142,99 @@ try {
     $selected = $pinType.GetMethod('GetSelectedText', $flags).Invoke($pin, @())
     Assert-Case ($selected.Contains('霜铃') -and $selected.Contains('Personal') -and $selected.Contains('B8') -and $selected.Contains('O0') -and $selected.Contains('HelloWorld_2026')) "Unexpected selected OCR text: $selected"
 
+    # 5b. Verify controlled local bridge: selected text -> chat draft (zero outbound/memory) and todo preview (zero pre-confirm write)
+    Assert-Case ($pinType.GetProperty('OverlayButtonCount', $flags).GetValue($pin, $null) -eq 0) 'Overlay buttons must remain 0.'
+    $pinType.GetMethod('SelectByImagePoints', $flags).Invoke($pin, @(
+        [Windows.Point]::new(10, 10),
+        [Windows.Point]::new(720, 190)
+    ))
+    $chatTask = $pinType.GetMethod('SendTextToChatAsync', $flags).Invoke($pin, @())
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while (!$chatTask.IsCompleted -and [DateTime]::UtcNow -lt $deadline) {
+        [void]$app.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Background, [Action]{})
+        Start-Sleep -Milliseconds 15
+    }
+    Assert-Case ($chatTask.IsCompleted -and $chatTask.GetAwaiter().GetResult()) 'SendTextToChatAsync failed.'
+    $chatWin = Field 'personalityWindow'
+    $chatBox = Field 'chatInput'
+    Assert-Case ($null -ne $chatWin -and $chatWin.IsVisible) 'Personality window did not open for chat draft bridge.'
+    Assert-Case ($chatBox.Text.Contains('霜铃') -and $chatBox.Text.Contains('HelloWorld_2026')) "Chat input missing bridged text: $($chatBox.Text)"
+    Assert-Case ($null -eq (Field 'socialRequest')) 'Chat draft bridge must not start an outbound request.'
+    $store = Field 'identities'
+    $activeMem = $store.MemoryFor($store.Active.Id)
+    Assert-Case ($activeMem.Turns.Count -eq 0 -and $activeMem.Notes.Count -eq 0) 'Chat draft bridge must not persist turns or notes.'
+
+    $chatTask2 = $pinType.GetMethod('SendTextToChatAsync', $flags).Invoke($pin, @())
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while (!$chatTask2.IsCompleted -and [DateTime]::UtcNow -lt $deadline) {
+        [void]$app.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Background, [Action]{})
+        Start-Sleep -Milliseconds 15
+    }
+    Assert-Case ($chatTask2.IsCompleted -and $chatTask2.GetAwaiter().GetResult()) 'Second SendTextToChatAsync failed.'
+    Assert-Case ($chatBox.Text.Contains("`n") -and ($chatBox.Text.Split([string[]]@("`r`n", "`n"), [StringSplitOptions]::RemoveEmptyEntries).Count -ge 4)) "Second bridge should append on a new line instead of overwriting: $($chatBox.Text)"
+
+    $todosPath = Join-Path $DataDirectory 'todos.json'
+    if (Test-Path -LiteralPath $todosPath) { Remove-Item -LiteralPath $todosPath -Force }
+    $script:todoBridgeError = $null
+    $script:todoBridgeOk = $false
+    $script:todoBridgeTask = $null
+    $script:todoPreviewVerified = $false
+    $todoFrame = New-Object Windows.Threading.DispatcherFrame
+    $todoTimer = New-Object Windows.Threading.DispatcherTimer
+    $todoTimer.Interval = [TimeSpan]::FromMilliseconds(25)
+    $todoDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    $todoTimer.Add_Tick({
+        try {
+            $todoWin = $null
+            foreach ($w in $app.Windows) {
+                if ($w.Title -eq '确认添加待办' -and $w.IsVisible) { $todoWin = $w; break }
+            }
+            if ($null -ne $todoWin) {
+                $previewBox = $null
+                foreach ($child in $todoWin.Content.Children) {
+                    if ($child -is [Windows.Controls.TextBox]) { $previewBox = $child; break }
+                }
+                Assert-Case ($null -ne $previewBox) 'Todo preview textbox not found.'
+                Assert-Case (-not $previewBox.Text.Contains("`r") -and -not $previewBox.Text.Contains("`n")) "Todo preview title must be single-line: $($previewBox.Text)"
+                Assert-Case ($previewBox.Text.Contains('霜铃') -and $previewBox.Text.Contains('HelloWorld_2026')) "Todo preview missing bridged text: $($previewBox.Text)"
+                Assert-Case (!(Test-Path -LiteralPath $todosPath)) 'todos.json must not be created before confirmation.'
+                $script:todoPreviewVerified = $true
+                $todoWin.Close()
+                $todoTimer.Stop()
+                $todoFrame.Continue = $false
+                return
+            }
+            if ([DateTime]::UtcNow -ge $todoDeadline) {
+                $script:todoBridgeError = 'Timed out waiting for todo preview window.'
+                $todoTimer.Stop()
+                $todoFrame.Continue = $false
+            }
+        } catch {
+            $script:todoBridgeError = $_.Exception.Message
+            $todoTimer.Stop()
+            $todoFrame.Continue = $false
+        }
+    })
+    $todoTimer.Start()
+    [void]$app.Dispatcher.BeginInvoke([Action]{
+        try {
+            $script:todoBridgeTask = $pinType.GetMethod('SendTextToTodoAsync', $flags).Invoke($pin, @())
+            $script:todoBridgeOk = $true
+        } catch {
+            $script:todoBridgeError = $_.Exception.Message
+            $todoTimer.Stop()
+            $todoFrame.Continue = $false
+        }
+    })
+    [Windows.Threading.Dispatcher]::PushFrame($todoFrame)
+    $todoTimer.Stop()
+    Assert-Case ($null -eq $script:todoBridgeError) "Todo bridge failed: $($script:todoBridgeError)"
+    Assert-Case ($script:todoBridgeOk -and $null -ne $script:todoBridgeTask -and $script:todoBridgeTask.IsCompleted -and $script:todoBridgeTask.GetAwaiter().GetResult()) 'SendTextToTodoAsync did not complete cleanly.'
+    Assert-Case ($script:todoPreviewVerified) 'Todo preview window was not verified.'
+    [void]$app.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Background, [Action]{})
+    Assert-Case (!(Test-Path -LiteralPath $todosPath)) 'Closing todo preview must not write todos.json.'
+    Assert-Case ($null -eq (Field 'socialRequest')) 'Todo bridge must not start an outbound request.'
+
     # Clear selection returns overlay to clean state
     $pinType.GetMethod('ClearSelection', $flags).Invoke($pin, @())
     Assert-Case (-not $pinType.GetProperty('HasSelection', $flags).GetValue($pin, $null)) 'Selection should be cleared.'
@@ -151,7 +244,7 @@ try {
     Invoke-Pet 'CloseAllPinWindows' @()
     Assert-Case ((Field 'pinWindows').Count -eq 0 -and !$pin.IsVisible) 'CloseAllPinWindows left pin window open.'
 
-    Write-Output "PASS: Lossless 1:1 pin rendering, automatic background RapidOCR ($engineTag), mode-free selection, and teardown"
+    Write-Output "PASS: Lossless 1:1 pin rendering, automatic background RapidOCR ($engineTag), mode-free selection, controlled local chat/todo bridge, and teardown"
 } finally {
     Invoke-Pet 'CloseAllPinWindows' @()
     $pet.Close()

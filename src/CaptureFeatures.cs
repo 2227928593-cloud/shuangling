@@ -143,11 +143,38 @@ internal sealed partial class ShuanglingDesktop
 
     internal PinImageWindow ShowPinWindow(Bitmap bitmap, System.Windows.Point? locationDip)
     {
-        var pin = new PinImageWindow(bitmap, locationDip, imageOcr, CloseAllPinWindows);
+        var pin = new PinImageWindow(
+            bitmap,
+            locationDip,
+            imageOcr,
+            CloseAllPinWindows,
+            delegate(string text) { ReceivePinTextToChat(text); },
+            delegate(string text) { ReceivePinTextToTodo(text); });
         pinWindows.Add(pin);
         pin.Closed += delegate { pinWindows.Remove(pin); };
         pin.Show();
         return pin;
+    }
+
+    internal bool ReceivePinTextToChat(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        Navigate(Page.Chat);
+        if (chatInput == null) return false;
+        int limit = chatInput.MaxLength > 0 ? chatInput.MaxLength : 1000;
+        chatInput.Text = LocalImageOcr.FormatForChatDraft(chatInput.Text, text, limit);
+        chatInput.CaretIndex = chatInput.Text.Length;
+        SocialStatus("已从贴图填入聊天框，确认后点击「发送」。");
+        return true;
+    }
+
+    internal bool ReceivePinTextToTodo(string text)
+    {
+        string title = LocalImageOcr.FormatForTodoTitle(text, TodoTool.TitleLimit);
+        if (title.Length == 0) return false;
+        Navigate(Page.Chat);
+        RequestTodo(title, null, false);
+        return true;
     }
 
     internal void CloseAllPinWindows()

@@ -182,6 +182,49 @@ internal static class LocalImageOcr
             || c == '/' || c == '\\' || c == '_' || c == '?' || c == '!' || c == '%' || c == '\'' || c == '"';
     }
 
+    internal static string FormatForChatDraft(string existing, string incoming, int maxLength = 1000)
+    {
+        string cleaned = string.IsNullOrEmpty(incoming) ? "" : incoming.Trim();
+        if (cleaned.Length == 0) return existing ?? "";
+        string combined = string.IsNullOrWhiteSpace(existing)
+            ? cleaned
+            : existing.TrimEnd() + Environment.NewLine + cleaned;
+        return SafeTruncate(combined, maxLength);
+    }
+
+    internal static string FormatForTodoTitle(string incoming, int maxLength = 200)
+    {
+        if (string.IsNullOrWhiteSpace(incoming)) return "";
+        var sb = new StringBuilder(incoming.Length);
+        bool pendingSpace = false;
+        for (int i = 0; i < incoming.Length; i++)
+        {
+            char c = incoming[i];
+            if (char.IsWhiteSpace(c))
+            {
+                if (sb.Length > 0) pendingSpace = true;
+            }
+            else
+            {
+                if (pendingSpace)
+                {
+                    sb.Append(' ');
+                    pendingSpace = false;
+                }
+                sb.Append(c);
+            }
+        }
+        return SafeTruncate(sb.ToString().Trim(), maxLength);
+    }
+
+    private static string SafeTruncate(string text, int maxLength)
+    {
+        if (maxLength <= 0 || text.Length <= maxLength) return text;
+        int length = maxLength;
+        if (char.IsHighSurrogate(text[length - 1])) length--;
+        return text.Substring(0, length);
+    }
+
     private static bool IsCjkOrFullWidth(char c)
     {
         return (c >= 0x4E00 && c <= 0x9FFF) ||
