@@ -6,7 +6,7 @@
 
 ### 1. 现阶段做了什么
 
-2026-12-18 晚间在 `shuangling-python-v2`（分支 `experiment/python-agent-v2`）完成 6 项交付并均已本地提交（未推送远端）：
+2026-12-18 晚间在 `shuangling-python-v2`（分支 `experiment/python-agent-v2`）完成 6 项交付并已提交及推送至 GitHub `origin`：
 
 1. **工作区保全与版本收口（`9c168b2`）**：在 `.gitignore` 追加屏蔽 `multi-test-*/`，将原 124 条未提交/未跟踪的 M3～M4.7 研发源码、测试与文档全部纳入 Git 版本追踪（不含 `dist/`、临时测试目录或个人配置）。
 2. **安全契约 P1 缺口核查与补测（`d1ba9e5`）**：源码核实 `F-001`～`F-004` 均已存在实现，补齐隔离 WPF 测试 [test-safety-gaps-wpf.ps1](../tests/test-safety-gaps-wpf.ps1)（`F-001` / `U-009` 与 `F-002`）、[TodoTests.cs](../tests/TodoTests.cs)（`U-011` 全写操作发布前失效及全新 `AgentAudit` 队满回调）、[LaunchPresetTests.cs](../tests/LaunchPresetTests.cs) 与 [FileToolTests.cs](../tests/FileToolTests.cs)（`U-012` 恢复原字节及 `LastWriteTimeUtc` 后仍凭 `ChangeTime` 拒绝）。
@@ -22,7 +22,7 @@
 
 | 维度 | 当前已核实状态 |
 |---|---|
-| 代码与 Git 状态 | `experiment/python-agent-v2` 工作区干净（0 条未提交改动），所有改动均已本地提交，未推送远端 |
+| 代码与 Git 状态 | `experiment/python-agent-v2` 工作区干净（0 条未提交改动），已推送至 GitHub `origin` 并建立上游跟踪；本地 `main`（`01ef5d3`）与 `origin/main`（`149cbbc`）存在 1 vs 4 分叉，暂未推送 |
 | 当前运行与自启动 | `shuangling-python-v2\dist\大肥龙桌宠-V2-FE264BB0.exe`（完整 SHA-256 `FE264BB0C2D014DC08D337EFA0644AF17CF48A3A6017443AED8F07457756AC0C`，跨命令核实存活 PID `7176`），已设为唯一登录自启项；`dist\` 个人配置保留完好；旧版 `2F2152AB`、`5B97AB76` 与 `M47-candidate`（`378C2C06`）保留于磁盘作回退 |
 | 离线自动化回归 | 全量通过：`pip check`（0 冲突）、Python 单元测试（18/18，含 `test_local_ocr.py`）、`test_codex_turn_probe.py`（11/11）、`test-pin-ocr.ps1`、`test-pin-ocr-wpf.ps1`（验证无父级阴影、1px 边框、`NearestNeighbor` 1:1、静默 `rapidocr-ppocrv6` 与无模式直接选字）、`test-codex-watch.ps1 -Window`、`test-personality.ps1`、`test-todo.ps1`、`test-reminders.ps1`、`test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`、以及隔离构建下的 `test-m5-memory-wpf.ps1`、`test-safety-gaps-wpf.ps1`、`test-codex-turn-wpf.ps1`（4 组）、`test-ui-navigation.ps1`、`test-reminders-wpf.ps1 -SkipMutexFixture`、`test-read-tools-wpf.ps1`（常规/`-M4`/`-M4Restart`）与 `test-python-wpf.ps1` |
 | 人工验收口径 | 用户已于 2026-12-18 晚明确指示跳过新版 UI 第 3、4 组人工复核与 M5 设计稿人工审阅，按自动化回归默认放行（不虚构人工操作记录；14:00 暂停前实际进度第 1、2 组已通过） |
@@ -33,7 +33,7 @@
 2. **自然登录验证**：新的 `Run` 启动项（`FE264BB0 --login`）已回读生效，尚未经过一次真实 Windows 重启/注销重新登录核对单实例与问候。
 3. **M4.7.4 真实自然样本与审批信号**：本地 Codex 轮次监测已完成 30 分钟稳定性与自然结束 `5/5`（均在 6 秒内，均值 4.04 秒），仍缺自然发生的**失败 5 次（0/5）**、**中断 3 次（0/3）**及**勿扰期间任务自然结束**的实机样本；审批提醒因本机 SQLite 无可信轮次级信号，继续保持关闭。
 4. **环境/权限受限未验项**：`U-005`～`U-008`（真实映射盘与真实文件符号链接/junction，沙箱内创建测试 junction 报 `Access is denied` 保持未验）；真实 Windows 高对比度与系统多档 DPI 缩放外观肉眼复核；正式 M2 的真实睡眠/休眠与音频实听。
-5. **真实模型评测与远端推送**：真实付费模型评测仍暂停（历史 B 方案 32,768 Token 预留未结算）；`experiment/python-agent-v2` 近期本地提交尚未推送至远端 Git 仓库。
+5. **真实模型评测与 `main` 分支对齐**：真实付费模型评测仍暂停（历史 B 方案 32,768 Token 预留未结算）；`experiment/python-agent-v2` 已推送至 `origin`，但本地 `main`（4 个 M2 证据提交）与远端 `origin/main`（`149cbbc`，README 更新）存在分叉，待决定是否合并对齐后推送。
 
 ### 4. 下一步是什么
 
@@ -41,7 +41,7 @@
 2. **P0 · 下次自然登录核对**：下次重启/重新登录 Windows 后，确认仅运行 1 个 `大肥龙桌宠-V2-FE264BB0.exe` 实例，无旧版残留。
 3. **P1 · 随自然使用补齐 M4.7.4 样本**：日常使用 Codex 若自然出现失败、中断或勿扰期完成，按取证脚本记录匿名延迟与提醒次数（不额外请求模型、不人为造错）。
 4. **P1 · 视需求推进的可选扩展**：
-   - 如需远端备份代码，评审后推送 `experiment/python-agent-v2`；
+   - 如需统一远端主分支，可评审后处理本地 `main`（`01ef5d3`）与 `origin/main`（`149cbbc`）的分叉；
    - 若需恢复真实模型评测，须先由用户明确新预算、旧 32,768 Token 预留口径与单独授权。
 
 ### 接手时先核对版本与回退
@@ -59,7 +59,7 @@
 ### 工作区目录、版本分布与清理结果（2026-12-18 23:55 已完成第 3 类清理）
 
 > [!CAUTION]
-> **Git Worktree 关键红线**：`shuangling-python-v2`（分支 `experiment/python-agent-v2`）是挂在 `shuangling\.git\worktrees\shuangling` 下的 Git worktree，真正的 `.git` 对象库保存在 `shuangling\.git\`（`shuangling` 自身处于 `feat/desktop-perception` `9f6e66c`，且含 19 项旧未提交改动）。**严禁直接删除 `shuangling/` 目录**，否则会导致 `shuangling-python-v2` 失去整个 Git 仓库与历史提交。全部本地 Git 分支（`experiment/python-agent-v2`、`feat/desktop-perception`、`feat/personal-agent-mvp`、`fix/bug1-drag-followup`、`fix/bug1-visible-docking`、`main`）均保存在 `shuangling\.git` 中；`experiment/python-agent-v2` 等近期提交仅在本地，尚未推送到 GitHub `origin`。
+> **Git Worktree 关键红线**：`shuangling-python-v2`（分支 `experiment/python-agent-v2`）是挂在 `shuangling\.git\worktrees\shuangling` 下的 Git worktree，真正的 `.git` 对象库保存在 `shuangling\.git\`（`shuangling` 自身处于 `feat/desktop-perception` `9f6e66c`，且含 19 项旧未提交改动）。**严禁直接删除 `shuangling/` 目录**，否则会导致 `shuangling-python-v2` 失去整个 Git 仓库与历史提交。全部本地 Git 分支（`experiment/python-agent-v2`、`feat/desktop-perception`、`feat/personal-agent-mvp`、`fix/bug1-drag-followup`、`fix/bug1-visible-docking`、`main`）均保存在 `shuangling\.git` 中；`experiment/python-agent-v2` 已推送至 GitHub `origin` 并建立跟踪（`main` 因与 `origin/main` 存在 1 vs 4 分叉暂未推送）。
 
 已完成第 3 类冗余测试与历史副本清理：工作区总占用由 **1,448.73 MB** 降至 **579.33 MB**（净释放 **869.4 MB**），清理前后保留清单如下：
 
