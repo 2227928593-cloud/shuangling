@@ -17,6 +17,10 @@
    - **默认直接可选字，无需模式开关**：移除「贴图并识字」、「选字」按钮、`T` 快捷键模式切换与未选中底框；贴图打开后后台静默识字，悬停文字自动变为 `IBeam` 直接左键拖选（双击选中整行）、悬停空白/四周 `6px` 抓手边缘/按 `Alt` 直接拖动移动窗口、`Esc` 优先清空选区再关闭、`Ctrl+C` 有选字复制文字/无选字复制图片。
    - **高精度本地离线 OCR**：在 `.venv` 安装 `rapidocr==3.10.1`（内置离线 PP-OCRv6 ONNX 模型，100% 断网可运行），新增常驻本地 worker [local_ocr.py](../python/local_ocr.py)（含 2x 小图放大、边缘自适应留白、词距映射与行分组排序）及单测 [test_local_ocr.py](../python/test_local_ocr.py)；[LocalImageOcr.cs](../src/LocalImageOcr.cs) 新增 `RapidOcrLocalImageOcr` + `HybridLocalImageOcr`（保留暗底反色与双语交叉择优后的 `WindowsLocalImageOcr` 作零依赖兜底）。
 6. **贴图纯净无悬浮条方案 A 与 `ABDE522E` 发布上线（2026-12-19）**：按用户反馈在 [PinImageWindow.cs](../src/PinImageWindow.cs) 移除图片右上角悬浮按钮条（`OverlayButtonCount == 0` 零遮挡），补充中键单击关闭与 `P` 键切换置顶；[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1) 新增零遮挡断言。编译 `dist\大肥龙桌宠-V2-ABDE522E.exe`（完整 SHA-256 `ABDE522E4B07CD41CEE4B7C0C3B53922AF7738713CF5CF64C04557D713F6A778`），关闭旧 `FE264BB0` 并通过桌面 Shell 持久启动新版单实例（PID `35080`），已更新 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 为该新版 `--login` 命令并回读一致。
+7. **M6 方向 A 本地联动 + 回归/CI 收口 + 文档对齐（2026-12-19，待按需发版）**：
+   - **贴图 OCR × 霜铃受控本地联动**：在 [LocalImageOcr.cs](../src/LocalImageOcr.cs) 新增 `FormatForChatDraft` / `FormatForTodoTitle`（安全截断与多行空白折叠，保护 UTF-16 代理对）；[PinImageWindow.cs](../src/PinImageWindow.cs) 右键菜单新增「发选中/全部文字到聊天框」与「选字/全部文字填入明日待办…」（保持 `OverlayButtonCount == 0`）；[CaptureFeatures.cs](../src/CaptureFeatures.cs) 接入 `ReceivePinTextToChat`（仅追加填入本地输入框草稿，零出网、零写对话/笔记）与 `ReceivePinTextToTodo`（`allowModel: false` 强制纯本地待办预览，确认前零写 `todos.json`）。
+   - **一键隔离回归与离线 CI 收口**：为 `test-ui-navigation.ps1`、`test-read-tools-wpf.ps1`、`test-python-wpf.ps1` 补齐向后兼容的 `-Exe` 参数；升级 [test-v2.ps1](../tests/test-v2.ps1) 默认使用 `build.ps1 -OutFile` 临时隔离构建，补齐 Codex 轮次探针、窗口监测、Pin/OCR 与全套 M5/安全缺口/UI 导航/Codex 轮次 4 组/Pin-OCR 隔离 WPF 测试；[.github/workflows/offline.yml](../.github/workflows/offline.yml) 同步改为 `./tests/test-v2.ps1 -SkipWinOcr`。
+   - **文档对齐与本地 `main` 准备**：更新 [README.md](../README.md)、[V2_RUNTIME.md](V2_RUNTIME.md) 与本交接文档模板至 `ABDE522E` 最新交互；本轮未替换日常运行程序或 `HKCU\...\Run` 自启项，也未推送至 `origin`。
 
 ### 2. 做到什么地步
 
@@ -549,6 +553,6 @@ M2 专项另见[提醒账本测试](../tests/test-reminders.ps1)和[提醒 WPF �
 
 ## 7. 可复制给下一位 Codex 的交接指令
 
-> 请在 `D:\Codex_Work\霜铃personal_agent\shuangling-python-v2`（分支 `experiment/python-agent-v2`）接手霜铃。先读 `docs/PROJECT_HANDOFF.md` 顶部「1. 现阶段做了什么 / 2. 做到什么地步 / 3. 还差什么 / 4. 下一步是什么」，核对工作区干净、当前运行版本 `dist\大肥龙桌宠-V2-2F2152AB.exe` 与开机启动项一致。保留 `dist` 个人数据、`5B97AB76` 与 `M47-candidate` 备份，构建与回归必须使用 `build.ps1 -OutFile` 另建隔离目录。
+> 请在 `D:\Codex_Work\霜铃personal_agent\shuangling-python-v2`（分支 `experiment/python-agent-v2`）接手霜铃。先读 `docs/PROJECT_HANDOFF.md` 顶部「1. 现阶段做了什么 / 2. 做到什么地步 / 3. 还差什么 / 4. 下一步是什么」，核对工作区干净、当前运行版本 `dist\大肥龙桌宠-V2-ABDE522E.exe` 与开机启动项一致。保留 `../shuangling`（共享 `.git` 对象库）、`dist` 个人数据以及 `FE264BB0` / `2F2152AB` / `5B97AB76` 回退备份，构建与回归使用 `tests/test-v2.ps1`（默认 `-OutFile` 隔离构建）。
 >
-> 优先根据用户对 `Alt+S` 截图贴图、图上 OCR 划词及 M5 清空历史的实际桌面体验反馈做最小修复（如遇小字/复杂图识别需求，可沿 `ILocalImageOcr` 扩展 `.venv` 离线 `onnxruntime` 后端）；日常自然使用 Codex 时按取证脚本补齐 M4.7.4 失败（5 次）、中断（3 次）与勿扰期完成样本。不额外调用付费模型、不读取用户正文、不擅自推送或篡改自启动项。
+> 如需将本轮 M6 方向 A（贴图 OCR → 聊天草稿 / 明日待办预览受控联动）发版上线，请在用户确认后构建新版本化 exe 并切换 `HKCU\...\Run\大肥龙桌宠`；日常自然使用 Codex 时按取证脚本补齐 M4.7.4 失败（5 次）、中断（3 次）与勿扰期完成样本。不额外调用付费模型、不读取用户正文、未经授权不推送或篡改自启动项。

@@ -1,8 +1,8 @@
 # Shuangling · Windows Personal Agent 候选版
 
-2026-12-15 · experiment/python-agent-v2 · 对照基点 25d1c2c 加交接时未提交的 M3、M4 工作区
+2026-12-19 · experiment/python-agent-v2 · 在 `ABDE522E`（M5 + 纯净贴图 RapidOCR）基础上收口方向 A 本地联动与统一隔离回归
 
-**交付状态**　候选版仅供本地实验。用户已确认 M4 普通实验版空闲、非空闲两项人工复核通过，未切换日常桌宠。当前代码与旧版 Python 的通信协议不兼容，回退时要一起还原 C# 与 Python。
+**交付状态**　V2 已完成 M0～M5 既定主线、`Alt+S` 纯净截图贴图 + 本地离线 RapidOCR PP-OCRv6（含聊天草稿与明日待办预览受控联动）。日常运行与登录自启仍保持 `dist\大肥龙桌宠-V2-ABDE522E.exe`，本轮验证全部通过 `tests/test-v2.ps1` 的临时隔离构建执行，未覆盖日常程序或个人配置。当前代码与旧版 Python 的通信协议不兼容，回退时要一起还原 C# 与 Python。
 
 ## 完成判定与留出评测（2026-12-16）
 
@@ -21,7 +21,8 @@ python -m venv .venv
 ~~~
 
 - 单跑回放用 `./tests/test-agent-loop.ps1 -Benchmark`。查看 `dist/benchmark.md`、`dist/benchmark.json` 与 `dist/benchmark-raw.json`，同名文件会覆盖。
-- 交互式 Windows 桌面执行 `./tests/test-v2.ps1 -Wpf` 可追加隔离窗口测试。提醒崩溃互斥专项单独运行，已有桌宠时保持跳过。完整旧 AgentLoop 套件另用 `./tests/test-agent-loop.ps1`，其中包含本机 PNG 截图夹具。
+- `./tests/test-v2.ps1` 默认通过 `build.ps1 -OutFile` 在临时目录隔离构建，避免覆盖 `dist\大肥龙桌宠.exe`；并已补齐 `test_codex_turn_probe.py`、`test-codex-watch.ps1 -Window` 与 `test-pin-ocr.ps1`（CI 传 `-SkipWinOcr`）。
+- 交互式 Windows 桌面执行 `./tests/test-v2.ps1 -Wpf` 可追加全套隔离 WPF 回归（M4/M4Restart、读写工具、Python、提醒、M5 记忆治理、安全缺口、Codex 轮次 4 组、UI 导航、截图贴图 OCR 与本地联动）。提醒崩溃互斥专项单独运行，已有桌宠时保持跳过。完整旧 AgentLoop 套件另用 `./tests/test-agent-loop.ps1`，其中包含本机 PNG 截图夹具。
 - [CI 定义](../.github/workflows/offline.yml)只上传汇总报告。本地回归与托管 CI 分开记录。BGE 文件为可选项，详见[环境说明](learning/architecture.md)。
 - 不要把模型密钥、个人配置、工作笔记、SQLite 文件、截图、原始运行目录或旧日志放进演示包。源码包不含旧便携程序。
 
