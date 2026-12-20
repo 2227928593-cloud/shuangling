@@ -106,6 +106,9 @@ if ((Resolve-Path -LiteralPath $LegacyExe).ProviderPath -eq (Resolve-Path -Liter
 $legacy = Read-BuildContract $LegacyExe
 $project = Read-BuildContract $ProjectExe
 $diff = Compare-Object $legacy $project -CaseSensitive
-if ($diff) { throw "Build differences: $($diff | Out-String)" }
+if ($diff) {
+    $summary = ($diff | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join ' ; '
+    throw "Build differences: $summary"
+}
 $legacy
 'PASS AnyCPU WinExe, STA entry, references, icon and embedded assets'

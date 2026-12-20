@@ -28,7 +28,7 @@ jobs:
           try {
             ./tests/test-v2.ps1 -RunId $env:RUN_ID -SkipWinOcr
           } catch {
-            Write-Output "::error::Legacy build and offline replay failed: $($_.Exception.Message)"
+            Write-Output ("::error::Legacy build and offline replay failed: " + ($_.Exception.Message -replace '\r?\n', ' | '))
             throw
           }
       - name: MSBuild Release build and binary contract parity
@@ -40,7 +40,7 @@ jobs:
             ./build.ps1 -MSBuild -OutFile $projectExe
             ./tests/test-build-parity.ps1 -LegacyExe $legacyExe -ProjectExe $projectExe
           } catch {
-            Write-Output "::error::MSBuild build or parity check failed: $($_.Exception.Message)"
+            Write-Output ("::error::MSBuild build or parity check failed: " + ($_.Exception.Message -replace '\r?\n', ' | '))
             throw
           }
       - name: Offline holdout replay (B, B2, B3)
@@ -51,7 +51,7 @@ jobs:
               ./tests/test-holdout.ps1 -RunId $env:RUN_ID -Dataset $dataset
             }
           } catch {
-            Write-Output "::error::Offline holdout replay failed: $($_.Exception.Message)"
+            Write-Output ("::error::Offline holdout replay failed: " + ($_.Exception.Message -replace '\r?\n', ' | '))
             throw
           }
       - name: Release package whitelist and SHA-256 verification
@@ -64,7 +64,7 @@ jobs:
             ./tests/test-release-package.ps1 -ExePath $projectExe
             if (Test-Path -LiteralPath ./dist) { throw 'Offline tests wrote to dist' }
           } catch {
-            Write-Output "::error::Release package verification failed: $($_.Exception.Message)"
+            Write-Output ("::error::Release package verification failed: " + ($_.Exception.Message -replace '\r?\n', ' | '))
             throw
           }
       - name: Summarize CI results
