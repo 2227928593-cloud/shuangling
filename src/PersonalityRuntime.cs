@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -25,7 +23,7 @@ internal sealed partial class ShuanglingDesktop
 
     private void InitializePersonality()
     {
-        string directory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        string directory = RuntimePaths.Current.DataDirectory;
         identities = new PersonalityStore(directory);
         var audit = new AgentAudit(directory);
         audit.OnFailure = () => Dispatcher.InvokeAsync(() => SocialStatus("本地审计记录不完整，请检查目录写入权限。"));

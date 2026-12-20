@@ -1,10 +1,10 @@
 param([switch]$Benchmark, [switch]$PythonPlanner, [switch]$Evaluate, [switch]$Live, [switch]$MultiStep, [switch]$M3, [switch]$Desktop, [int]$Rounds = 3,
-    [switch]$AllowClipboardTest, [switch]$IsolatedClipboard, [string]$ScoreReport, [ref]$DesktopReport)
+    [switch]$AllowClipboardTest, [switch]$IsolatedClipboard, [string]$ScoreReport, [ref]$DesktopReport, [guid]$RunId = [guid]::NewGuid())
 if ($IsolatedClipboard -and (!$Desktop -or $AllowClipboardTest)) { throw 'Use -IsolatedClipboard with -Desktop and without -AllowClipboardTest' }
 if ($AllowClipboardTest -and !$Desktop) { throw 'Use -AllowClipboardTest only with -Evaluate -Desktop' }
 if ($ScoreReport -and $PSBoundParameters.Count -ne 1) { throw 'Use -ScoreReport alone' }
 if ($Benchmark) {
-    if ($PSBoundParameters.Count -ne 1) { throw 'Use -Benchmark alone' }
+    if ($PSBoundParameters.Keys | Where-Object { $_ -notin 'Benchmark','RunId' }) { throw 'Use -Benchmark alone' }
     $MultiStep = $Evaluate = $true
 }
 if ($M3) {
@@ -16,8 +16,12 @@ if ($MultiStep -and !$Evaluate) { throw 'Use -Evaluate -MultiStep together.' }
 if ($Live -and !$Evaluate) { throw 'Use -Evaluate -Live together.' }
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-$outputDir = Join-Path $root 'dist'
+. "$PSScriptRoot\ArtifactPaths.ps1"
+. "$PSScriptRoot\TestBuild.ps1"
+$binDir = Join-Path $testRoot $RunId
+$outputDir = Join-Path $reportRoot $RunId
+[void][IO.Directory]::CreateDirectory($binDir)
+Write-Output "Agent reports: $outputDir"
 [void][IO.Directory]::CreateDirectory($outputDir)
 function Invoke-DesktopScore([string]$path) {
     & (Join-Path $root '.venv/Scripts/python.exe') (Join-Path $PSScriptRoot 'm3_score.py') $path $outputDir
@@ -26,53 +30,13 @@ if ($ScoreReport) {
     Invoke-DesktopScore (Resolve-Path -LiteralPath $ScoreReport).Path
     exit $LASTEXITCODE
 }
-$output = Join-Path $outputDir 'AgentLoopTests.exe'
-$modules = @(
-    'AppWindowSwitch.cs',
-    'AppWindowMaximize.cs',
-    'DesktopPerception.cs',
-    'DesktopActions.cs',
-    'DesktopExtendedActions.cs',
-    'DesktopFileActions.cs',
-    'DesktopMediaActions.cs',
-    'DesktopProcessActions.cs',
-    'DesktopWebActions.cs',
-    'AgentScheduler.cs',
-    'AgentWorkflows.cs',
-    'AgentLoop.cs',
-    'TaskVerification.cs',
-    'AgentRuntime.cs',
-    'PythonPlanner.cs',
-    'AutonomousWatcher.cs',
-    'PersonalityStore.cs',
-    'PersonaMemory.cs',
-    'PetEmotion.cs',
-    'OutboundPolicy.cs',
-    'PersonaModel.cs',
-    'AgentTools.cs',
-    'AgentAudit.cs',
-    'ToolApproval.cs',
-    'TodoStore.cs',
-    'LaunchPresets.cs',
-    'LocalVolume.cs',
-    'LocalFileHandles.cs',
-    'FileRoots.cs',
-    'FileTools.cs'
-) | ForEach-Object { Join-Path $root "src\$_" }
+$output = Join-Path $binDir 'AgentLoopTests.exe'
+$modules = @(Get-TestSources Agent)
 $test = Join-Path $PSScriptRoot 'AgentLoopTests.cs'
-$refs = @(
-    "$framework\System.Drawing.dll",
-    "$framework\System.Windows.Forms.dll",
-    "$framework\System.Net.Http.dll",
-    "$framework\System.Web.Extensions.dll",
-    "$framework\WPF\WindowsBase.dll",
-    "$framework\WPF\UIAutomationClient.dll",
-    "$framework\WPF\UIAutomationTypes.dll"
-) | ForEach-Object { "/reference:$_" }
-& "$framework\csc.exe" /nologo /target:exe /codepage:65001 "/out:$output" @refs @modules $test
+& $compiler @testOptions "/out:$output" @agentRefs @modules $test
 if ($LASTEXITCODE -ne 0) { throw 'AgentLoop test compilation failed.' }
 if ($MultiStep -or $Desktop) {
-    $fixture = Join-Path $root ('multi-test-' + [Guid]::NewGuid().ToString('N'))
+    $fixture = Join-Path $testRoot ('multi-test-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($fixture)
     try {
         $probe = Join-Path $fixture 'MultiStep.exe'
@@ -80,23 +44,24 @@ if ($MultiStep -or $Desktop) {
         if ($Desktop) {
             $suite = Join-Path $PSScriptRoot 'M3Desktop.cs'
             $editor = Join-Path $fixture ('Atlas' + [Guid]::NewGuid().ToString('N').Substring(0,8) + '.exe')
-            & "$framework\csc.exe" /nologo /target:winexe /codepage:65001 "/out:$editor" @refs "/reference:System.Xaml.dll" "/reference:$framework\WPF\PresentationFramework.dll" "/reference:$framework\WPF\PresentationCore.dll" (Join-Path $PSScriptRoot 'M3Editor.cs')
+            & $compiler /nologo /target:winexe /codepage:65001 "/out:$editor" @agentRefs "/reference:System.Xaml.dll" "/reference:$framework\WPF\PresentationFramework.dll" "/reference:$framework\WPF\PresentationCore.dll" (Join-Path $PSScriptRoot 'M3Editor.cs')
             if ($LASTEXITCODE) { throw 'Editor compilation failed.' }
         }
-        & "$framework\csc.exe" /nologo /target:exe /codepage:65001 "/out:$probe" @refs @modules $suite
+        & $compiler @testOptions "/out:$probe" @agentRefs @modules $suite
         if ($LASTEXITCODE) { throw 'Multi-step test compilation failed.' }
-        if ($Benchmark) {
-            & $output --mock-eval
+        if ($Benchmark -or $M3) {
+            Copy-Item -LiteralPath $output -Destination $fixture
+            & (Join-Path $fixture 'AgentLoopTests.exe') --mock-eval $outputDir
             if ($LASTEXITCODE) { throw 'Tool protocol regression' }
-            & $probe --benchmark $root
+        }
+        if ($Benchmark) {
+            & $probe --benchmark $root $outputDir
             if ($LASTEXITCODE) { throw 'Benchmark runner failed' }
-            & (Join-Path $root '.venv/Scripts/python.exe') -X utf8 (Join-Path $root 'evaluations/score.py')
+            & (Join-Path $root '.venv/Scripts/python.exe') -X utf8 (Join-Path $root 'evaluations/score.py') $outputDir
         } elseif ($M3) {
             & (Join-Path $root '.venv/Scripts/python.exe') (Join-Path $PSScriptRoot 'test_m3_score.py') | Out-Null
             if ($LASTEXITCODE) { throw 'Desktop scoring regression' }
-            & $output --mock-eval
-            if ($LASTEXITCODE) { throw 'Planner protocol regression' }
-            & $probe --m3 (Join-Path $PSScriptRoot 'm3-holdout.txt')
+            & $probe --m3 (Join-Path $PSScriptRoot 'm3-holdout.txt') $outputDir
             $code = $LASTEXITCODE
             $single = (Get-Content (Join-Path $outputDir 'mock-eval.json') -Raw -Encoding UTF8 | ConvertFrom-Json).report | Select-Object -First 15 goal,ok,@{Name='category';Expression={'single'}}
             $mockItems = @(Get-Content (Join-Path $outputDir 'm3-mock.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
@@ -117,22 +82,23 @@ if ($MultiStep -or $Desktop) {
             Invoke-DesktopScore $raw
             if ($runCode) { exit 1 }
             exit $LASTEXITCODE
-        } elseif ($Live) { & $probe --live } else { & $probe }
-        if ($LASTEXITCODE) { throw 'One or more scenarios did not pass. Check the report in dist.' }
+        } elseif ($Live) { & $probe --live $outputDir } else { & $probe --mock $outputDir }
+        if ($LASTEXITCODE) { throw "One or more scenarios did not pass. Check $outputDir." }
     } finally {
         Get-ChildItem -LiteralPath $fixture -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
         Remove-Item -LiteralPath $fixture
     }
     return
 }
-if ($Evaluate) {
-    if ($Live) { & $output --live-eval } else { & $output --mock-eval }
-} elseif ($PythonPlanner) {
-    $fixture = Join-Path $root ('runtime-test-' + [Guid]::NewGuid().ToString('N'))
+if ($Evaluate -or $PythonPlanner) {
+    $fixture = Join-Path $testRoot ('runtime-test-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($fixture)
     try {
         Copy-Item -LiteralPath $output -Destination $fixture
-        & (Join-Path $fixture 'AgentLoopTests.exe') --python
+        $runner = Join-Path $fixture 'AgentLoopTests.exe'
+        if (!$Evaluate) { & $runner --python }
+        elseif ($Live) { & $runner --live-eval $outputDir }
+        else { & $runner --mock-eval $outputDir }
     } finally {
         Get-ChildItem -LiteralPath $fixture -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
         Remove-Item -LiteralPath $fixture

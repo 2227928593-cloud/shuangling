@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Exe = "$PSScriptRoot\..\dist\大肥龙桌宠.exe",
+    [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe",
     [string]$DataDirectory
 )
 
@@ -12,8 +12,8 @@ function Assert-Case($condition, $message) {
 $root = Split-Path -Parent $PSScriptRoot
 if (!$DataDirectory) {
     Assert-Case (Test-Path -LiteralPath $Exe -PathType Leaf) "Executable not found: $Exe"
-    $dist = Join-Path $root 'dist'
-    $DataDirectory = Join-Path $dist ('pin-ocr-wpf-' + [Guid]::NewGuid().ToString('N'))
+    . "$PSScriptRoot\ArtifactPaths.ps1"
+    $DataDirectory = Join-Path $testRoot ('pin-ocr-wpf-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($DataDirectory)
     try {
         Copy-Item -LiteralPath $Exe -Destination (Join-Path $DataDirectory '大肥龙桌宠.exe')
@@ -22,8 +22,8 @@ if (!$DataDirectory) {
         Assert-Case ($LASTEXITCODE -eq 0) "Isolated Pin/OCR WPF regression failed ($LASTEXITCODE)."
     } finally {
         $full = [IO.Path]::GetFullPath($DataDirectory)
-        $distFull = [IO.Path]::GetFullPath($dist) + '\'
-        if ($full.StartsWith($distFull, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $full)) {
+        $testRootFull = [IO.Path]::GetFullPath($testRoot) + '\'
+        if ($full.StartsWith($testRootFull, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $full)) {
             Remove-Item -LiteralPath $full -Recurse -Force
         }
     }

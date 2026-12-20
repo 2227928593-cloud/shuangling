@@ -28,6 +28,13 @@ internal static class PinOcrTests
         }
         try
         {
+            if (args != null && args.Length == 1 && args[0] == "--without-python")
+            {
+                string python, script;
+                Check(!RuntimePaths.Current.TryWorker(PythonWorker.Ocr, out python, out script), "Unexpected Python fallback path");
+                TestWindowsOcrFallbackAsync(new HybridLocalImageOcr()).GetAwaiter().GetResult();
+                return 0;
+            }
             TestJoinSelection();
             TestComputeSelection();
             TestPinTextBridgeFormatting();
@@ -36,7 +43,7 @@ internal static class PinOcrTests
             TestHybridRapidOcrAsync().GetAwaiter().GetResult();
             if (!skipWinOcr)
             {
-                TestWindowsOcrFallbackAsync().GetAwaiter().GetResult();
+                TestWindowsOcrFallbackAsync(new WindowsLocalImageOcr()).GetAwaiter().GetResult();
             }
             Console.WriteLine(skipWinOcr
                 ? "PASS: Pin/OCR join rules, bridge formatting, Bgr32 lossless bitmap source, and RapidOCR mixed/dark/confusable accuracy (Windows OCR skipped)"
@@ -225,7 +232,7 @@ internal static class PinOcrTests
         }
     }
 
-    private static async Task TestWindowsOcrFallbackAsync()
+    private static async Task TestWindowsOcrFallbackAsync(ILocalImageOcr engine)
     {
         using (var bmp = new Bitmap(560, 200, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
         {
@@ -243,7 +250,6 @@ internal static class PinOcrTests
                 }
             }
 
-            var engine = new WindowsLocalImageOcr();
             var result = await engine.RecognizeAsync(bmp);
             Check(string.IsNullOrEmpty(result.ErrorMessage), "Windows OCR returned error: " + result.ErrorMessage);
             Check(result.Words.Length > 0, "Windows OCR returned zero words");

@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Exe = "$PSScriptRoot\..\dist\大肥龙桌宠.exe",
+    [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe",
     [string]$DataDirectory
 )
 
@@ -12,7 +12,8 @@ function Assert-Case($condition, $message) {
 $root = Split-Path -Parent $PSScriptRoot
 if (!$DataDirectory) {
     Assert-Case (Test-Path -LiteralPath $Exe -PathType Leaf) "Executable not found: $Exe"
-    $DataDirectory = Join-Path $root ('m5-wpf-' + [Guid]::NewGuid().ToString('N'))
+    . "$PSScriptRoot\ArtifactPaths.ps1"
+    $DataDirectory = Join-Path $testRoot ('m5-wpf-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($DataDirectory)
     try {
         Copy-Item -LiteralPath $Exe -Destination (Join-Path $DataDirectory '大肥龙桌宠.exe')
@@ -21,7 +22,7 @@ if (!$DataDirectory) {
         Assert-Case ($LASTEXITCODE -eq 0) "Isolated M5 WPF regression failed ($LASTEXITCODE)."
     } finally {
         $full = [IO.Path]::GetFullPath($DataDirectory)
-        $rootFull = [IO.Path]::GetFullPath($root) + '\'
+        $rootFull = [IO.Path]::GetFullPath($testRoot) + '\'
         if ($full.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $full)) {
             Remove-Item -LiteralPath $full -Recurse -Force
         }

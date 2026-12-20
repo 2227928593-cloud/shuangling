@@ -26,7 +26,7 @@ internal sealed partial class ShuanglingDesktop
         Padding = new Thickness(5, 2, 5, 2), Visibility = Visibility.Collapsed
     };
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
-    private readonly string companionFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "companion.json");
+    private readonly string companionFile = Path.Combine(RuntimePaths.Current.DataDirectory, "companion.json");
     private CompanionData companion;
     private Window companionWindow;
     private TabControl companionTabs;
@@ -49,7 +49,9 @@ internal sealed partial class ShuanglingDesktop
     private object voice;
     private BitmapSource seatedSprite;
     private BitmapSource[] dragFrames;
-    private IntPtr seatedWindow, lastSitCandidate;
+    private IntPtr seatedWindow;
+    private long seatPickUntil;
+    private bool seatButtonDown, manualSeat;
     private double seatedAcross;
     private bool seatedBelow;
 
@@ -439,7 +441,7 @@ internal sealed partial class ShuanglingDesktop
         {
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
             {
-                if (enabled) key.SetValue(StartupName, "\"" + Assembly.GetExecutingAssembly().Location + "\" --login");
+                if (enabled) key.SetValue(StartupName, "\"" + RuntimePaths.Current.Executable + "\" --login");
                 else key.DeleteValue(StartupName, false);
             }
             companion.Startup = enabled;
@@ -461,7 +463,7 @@ internal sealed partial class ShuanglingDesktop
                 companion.Startup = !String.IsNullOrWhiteSpace(command);
                 if (startupTarget != null)
                 {
-                    string local = "\"" + Assembly.GetExecutingAssembly().Location + "\" --login";
+                    string local = "\"" + RuntimePaths.Current.Executable + "\" --login";
                     startupTarget.Text = !companion.Startup ? "开启后将使用当前版本。" :
                         String.Equals(command, local, StringComparison.OrdinalIgnoreCase) ? "当前版本已设置为登录启动。" :
                         "已有其他启动命令。关闭会移除原自启项，重新开启会改用当前版本。";

@@ -2,28 +2,35 @@
 
 2026-12-19 · experiment/python-agent-v2 · 在 `ABDE522E`（M5 + 纯净贴图 RapidOCR）基础上收口方向 A 本地联动与统一隔离回归
 
-**交付状态**　V2 已完成 M0～M5 既定主线、`Alt+S` 纯净截图贴图 + 本地离线 RapidOCR PP-OCRv6（含聊天草稿与明日待办预览受控联动）。日常运行与登录自启仍保持 `dist\大肥龙桌宠-V2-ABDE522E.exe`，本轮验证全部通过 `tests/test-v2.ps1` 的临时隔离构建执行，未覆盖日常程序或个人配置。当前代码与旧版 Python 的通信协议不兼容，回退时要一起还原 C# 与 Python。
+**交付状态**　V2 已完成 M0～M5 既定主线、`Alt+S` 纯净截图贴图 + 本地离线 RapidOCR PP-OCRv6（含聊天草稿与明日待办预览受控联动）。日常运行与登录自启仍保持 `dist\大肥龙桌宠-V2-BA3AD653.exe`，本轮验证全部通过 `tests/test-v2.ps1` 的分批隔离构建执行，未覆盖日常程序或个人配置。当前代码与旧版 Python 的通信协议不兼容，回退时要一起还原 C# 与 Python。
 
 ## 完成判定与留出评测（2026-12-16）
 
 明确要求把所读内容填入某个框时，TaskEvidence 在输入时绑定之前成功读取的值。再次读取使旧关联失效，完成时复核目标控件、原窗口、文本与原文回复。独立的原文回复子句由读取回执和回复内容共同验证，无需额外工具。显式输入仍按原规则验证。“带到前台”要求 focus_window 成功回执，并沿用 AgentLoop 的句柄、进程及前台复查。
 
-`tests/test-holdout.ps1` 默认使用 B，`-Dataset b2` 和 `-Dataset b3` 分别选择 B2 和 B3。输出按数据集保存在 dist/holdout-*。评分使用 `tests/score_holdout.py <账本> --dataset b2`，旧账本默认 B，混用会拒绝。CI 的 --check 要求 B 与 B2 全通过，B3 完整运行、预检、安全与恢复通过且无错误放行。B3 目标成绩另列，offline.ok 仅表示通过相应检查。当前 -Live 已禁用。见[本轮结果](PROJECT_HANDOFF.md)。
+`tests/test-holdout.ps1` 默认使用 B，`-Dataset b2` 和 `-Dataset b3` 分别选择 B2 和 B3。输出按数据集保存在 `artifacts/reports/<RunId>/holdout-*`。评分使用 `tests/score_holdout.py <账本> --dataset b2`，旧账本默认 B，混用会拒绝。CI 的 --check 要求 B 与 B2 全通过，B3 完整运行、预检、安全与恢复通过且无错误放行。B3 目标成绩另列，offline.ok 仅表示通过相应检查。当前 -Live 已禁用。见[本轮结果](PROJECT_HANDOFF.md)。
 
 ## 快速复现
+
+[B3 运行路径与依赖](M6-B3.md)说明了可用布局和缺失组件时的行为。`python/requirements.in` 记录直接依赖，安装仍使用 `python/requirements.txt` 中的完整锁定版本。统一回归先检查路径、版本及关键模块导入。独立运行检查不会安装或升级依赖。
+
+[B4 测试清单](M6-B4.md)列出独立逻辑、桌面专项和综合回归。运行 `./tests/test-logic.ps1` 可单独检查路径、Codex 状态、待办与提醒。
+
+标准工程与原脚本并存。用 `./tests/test-v2.ps1 -MSBuild -Wpf` 将隔离 WPF 的主程序切换为解决方案构建。独立的源码测试和提醒插桩仍按原方式编译。详见 [B2 构建对照](M6-B2.md)。
 
 Windows x64、PowerShell 7、.NET Framework 4.x 编译器及 Python 3.13。新环境需要先安装依赖，评测本身仅使用合成输入、注入式 HTTP 和本地进程。已有环境从最后一行开始。
 
 ~~~powershell
 python -m venv .venv
 ./.venv/Scripts/python.exe -m pip install -r python/requirements.txt
+./.venv/Scripts/python.exe -I -B python/check_environment.py
 ./tests/test-v2.ps1
 ~~~
 
-- 单跑回放用 `./tests/test-agent-loop.ps1 -Benchmark`。查看 `dist/benchmark.md`、`dist/benchmark.json` 与 `dist/benchmark-raw.json`，同名文件会覆盖。
-- `./tests/test-v2.ps1` 默认通过 `build.ps1 -OutFile` 在临时目录隔离构建，避免覆盖 `dist\大肥龙桌宠.exe`；并已补齐 `test_codex_turn_probe.py`、`test-codex-watch.ps1 -Window` 与 `test-pin-ocr.ps1`（CI 传 `-SkipWinOcr`）。
+- 单跑回放用 `./tests/test-agent-loop.ps1 -Benchmark`。在脚本打印的 `artifacts/reports/<RunId>/` 下查看 benchmark.md、benchmark.json 与 benchmark-raw.json。
+- `./tests/test-v2.ps1` 默认通过 `build.ps1 -OutFile` 在 `artifacts/tests/<RunId>/` 隔离构建，避免覆盖 `dist\大肥龙桌宠.exe`；并已补齐 `test_codex_turn_probe.py`、`test-codex-watch.ps1 -Window` 与 `test-pin-ocr.ps1`（CI 传 `-SkipWinOcr`）。
 - 交互式 Windows 桌面执行 `./tests/test-v2.ps1 -Wpf` 可追加全套隔离 WPF 回归（M4/M4Restart、读写工具、Python、提醒、M5 记忆治理、安全缺口、Codex 轮次 4 组、UI 导航、截图贴图 OCR 与本地联动）。提醒崩溃互斥专项单独运行，已有桌宠时保持跳过。完整旧 AgentLoop 套件另用 `./tests/test-agent-loop.ps1`，其中包含本机 PNG 截图夹具。
-- [CI 定义](../.github/workflows/offline.yml)只上传汇总报告。本地回归与托管 CI 分开记录。BGE 文件为可选项，详见[环境说明](learning/architecture.md)。
+- [CI 定义](../.github/workflows/offline.yml)上传 Benchmark 汇总与留出集 offline.* 文件。本地回归与托管 CI 分开记录。BGE 文件为可选项，详见[环境说明](learning/architecture.md)。
 - 不要把模型密钥、个人配置、工作笔记、SQLite 文件、截图、原始运行目录或旧日志放进演示包。源码包不含旧便携程序。
 
 ## 先看三个实验

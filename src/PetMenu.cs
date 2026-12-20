@@ -9,6 +9,7 @@ internal sealed partial class ShuanglingDesktop
 {
     private MenuItem petStatus, todayMenu, quietMenu, stopMenu, haltMenu, tossMenu, sitWindowMenu, sitBarMenu, leaveMenu;
     private MenuItem shortFocus, longFocus, pauseFocus, endFocus;
+    private const string SeatPrompt = "请在 10 秒内左键点一下想坐的窗口，Esc 取消。";
     private const string QuietHelp = "暂停自动玩耍、语音、主动聊天、桌面巡检和定时任务触发。仍可手动互动。";
 
     private static MenuItem Entry(ItemsControl parent, string title, Action action, string drawing = null)
@@ -64,8 +65,10 @@ internal sealed partial class ShuanglingDesktop
         wakeModeItem = Entry(play, "叫醒霜铃", WakeManually);
         activityModeItem = Entry(play, "恢复自由活动", ResumeLife);
         sitWindowMenu = Entry(play, "坐到窗口边缘", delegate {
-            if (!TrySit(GetForegroundWindow(), false, 0, 0) && !TrySit(lastSitCandidate, false, 0, 0))
-                Say("先点一下想坐的窗口。", Inspect, false);
+            SuspendAutonomy();
+            seatButtonDown = (GetAsyncKeyState(1) & 0x8000) != 0;
+            seatPickUntil = clock.ElapsedMilliseconds + 10000;
+            Say(SeatPrompt, Inspect, false);
         });
         sitBarMenu = Entry(play, "坐到任务栏", () => SitOnTaskbar(true));
         leaveMenu = Entry(play, "离开当前位置", delegate {

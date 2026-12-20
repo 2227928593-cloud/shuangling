@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -16,7 +15,7 @@ internal sealed partial class ShuanglingDesktop
     private const uint VkS = 0x53;
 
     private readonly string captureHotkeyOffFile = Path.Combine(
-        Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.capture-hotkey-off");
+        RuntimePaths.Current.DataDirectory, "desktop-pet.capture-hotkey-off");
     private readonly List<PinImageWindow> pinWindows = new List<PinImageWindow>();
     internal ILocalImageOcr imageOcr = new HybridLocalImageOcr();
 

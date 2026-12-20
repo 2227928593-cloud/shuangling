@@ -336,9 +336,15 @@ internal static partial class OutboundPolicy
                 : json.Serialize(new { model, messages, stream = false, tools, tool_choice = "required", parallel_tool_calls = false });
         }
         catch (Exception) { throw Reject(use, OutboundDenial.CheckFailed); }
+#if HOLDOUT_TEST
+        payload = LiveHoldout.Reserve(use, target, payload);
+#endif
         var raw = await OutboundPolicy.Send(client, use, version, target, payload,
             String.IsNullOrWhiteSpace(key) ? null : key.Trim(), () => settings.Active == active &&
             settings.Endpoint == endpoint && settings.Model == configuredModel && (permission == null || permission()) && (use != OutboundUse.Proactive || settings.Proactive), cancellation);
+#if HOLDOUT_TEST
+        LiveHoldout.Meter(raw);
+#endif
         if (usage != null)
         {
             var counts = TokenCount.Parse(json, raw);

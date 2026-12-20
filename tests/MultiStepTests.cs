@@ -137,7 +137,7 @@ internal static partial class MultiStepTests
         return Json.Serialize(new { name, arguments = Json.Serialize(args) });
     }
 
-    private static async Task<int> Run(bool live)
+    private static async Task<int> Run(bool live, string outputDir)
     {
         string root = AppDomain.CurrentDomain.BaseDirectory;
         var store = new PersonalityStore(Path.Combine(root, Guid.NewGuid().ToString("N")));
@@ -200,7 +200,7 @@ internal static partial class MultiStepTests
             reports.Add(new { duplicate, fault, goal = Goals[i], trace, reason, proposed, reached, completed, ok, calls = requests - before,
                 ms = watch.ElapsedMilliseconds, captures = world.Captures, executed = world.Calls });
             Console.WriteLine("{0} {1} {2} {3} reached={4}", i+1, ok ? "PASS" : "FAIL", String.Join(" -> ",trace), reason, reached);
-            string file = Path.Combine(root, "..", "dist", live ? "multi-live.json" : "multi-mock.json");
+            string file = Path.Combine(outputDir, live ? "multi-live.json" : "multi-mock.json");
             File.WriteAllText(file, Json.Serialize(new { live, modelId = live ? store.Data.Model : "mock", requests, tokens, known, reports }), new UTF8Encoding(false));
             if (trace.Count == 0 || (!live && !ok)) return 3;
         }
@@ -228,7 +228,7 @@ internal static partial class MultiStepTests
         return passed;
     }
 
-    private static async Task<int> M3(string holdout)
+    private static async Task<int> M3(string holdout, string outputDir)
     {
         var rows = new List<object>();
         int passed = 0;
@@ -287,15 +287,21 @@ internal static partial class MultiStepTests
             rows.Add(new {category, goal, mode, ok, result.StoppedReason, skipped, duplicates, world.Calls});
             if (ok) passed++; else Console.WriteLine("FAIL {0} {1} {2} {3}",mode,goal,result.StoppedReason,skipped);
         }
-        File.WriteAllText(Path.Combine(Path.GetDirectoryName(holdout),"..","dist","m3-mock.json"),Json.Serialize(rows));
+        File.WriteAllText(Path.Combine(outputDir,"m3-mock.json"),Json.Serialize(rows));
         Console.WriteLine("M3 simulated tasks {0}/{1}",passed,rows.Count);
         return await WindowChecks() && passed == 45 && rows.Count == 45 ? 0 : 1;
     }
 
     public static int Main(string[] args)
     {
-        if (args.Length == 2 && args[0] == "--benchmark") return Benchmark(args[1]).GetAwaiter().GetResult();
-        try { return args.Length == 2 && args[0] == "--m3" ? M3(args[1]).GetAwaiter().GetResult() : Run(args.Length == 1 && args[0] == "--live").GetAwaiter().GetResult(); }
+        if (args.Length == 3 && args[0] == "--benchmark") return Benchmark(args[1], args[2]).GetAwaiter().GetResult();
+        try
+        {
+            if (args.Length == 3 && args[0] == "--m3") return M3(args[1], args[2]).GetAwaiter().GetResult();
+            if (args.Length == 2 && (args[0] == "--mock" || args[0] == "--live"))
+                return Run(args[0] == "--live", args[1]).GetAwaiter().GetResult();
+            return 1;
+        }
         finally { PythonPlanner.Shutdown(); }
     }
 }

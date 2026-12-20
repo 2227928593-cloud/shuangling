@@ -215,7 +215,7 @@ internal static class AgentLoopTests
     }
 
     // Evaluate the planner only. No desktop capture, saved profiles or tool execution.
-    private static async Task<int> Evaluate(bool live)
+    private static async Task<int> Evaluate(bool live, string outputDir)
     {
         var store = new PersonalityStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
         store.Data.Endpoint = live ? Environment.GetEnvironmentVariable("SHUANGLING_EVAL_ENDPOINT") : "https://example.invalid/v1/chat/completions";
@@ -293,7 +293,7 @@ internal static class AgentLoopTests
         }
         Console.WriteLine("{0} planner selection + arguments: {1}/{2}, mean {3}ms (includes Python startup)",
             live ? "LIVE" : "MOCK protocol", passed, cases.Length, clock.ElapsedMilliseconds / cases.Length);
-        var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, live ? "live-eval.json" : "mock-eval.json");
+        var path = Path.Combine(outputDir, live ? "live-eval.json" : "mock-eval.json");
         File.WriteAllText(path, json.Serialize(new { live, passed, starts = PythonPlanner.Starts,
             reportedTokens = knownUsage == 0 ? (int?)null : tokens, knownUsage, report }));
         Console.WriteLine("Python starts: " + PythonPlanner.Starts);
@@ -303,8 +303,15 @@ internal static class AgentLoopTests
 
     public static int Main(string[] args)
     {
-        if (args.Length == 1 && (args[0] == "--mock-eval" || args[0] == "--live-eval"))
-            return Evaluate(args[0] == "--live-eval").GetAwaiter().GetResult();
+        if (args.Length > 0 && (args[0] == "--mock-eval" || args[0] == "--live-eval"))
+        {
+            if (args.Length != 2 || !Directory.Exists(args[1]))
+            {
+                Console.Error.WriteLine("Evaluation requires a report directory.");
+                return 2;
+            }
+            return Evaluate(args[0] == "--live-eval", args[1]).GetAwaiter().GetResult();
+        }
         if (args.Length > 0 && args[0] == "--python")
         {
             try { TestPythonPlanner().GetAwaiter().GetResult(); return 0; }

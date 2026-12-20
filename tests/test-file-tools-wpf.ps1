@@ -1,13 +1,13 @@
-﻿param([string]$DataDirectory)
+﻿param([string]$DataDirectory, [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe")
 $ErrorActionPreference = 'Stop'
 function Assert-Case($condition, $message) { if (!$condition) { throw $message } }
 
 if (!$DataDirectory) {
-    $dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
-    $DataDirectory = Join-Path $dist ('file-tools-wpf-' + [Guid]::NewGuid().ToString('N'))
+    . "$PSScriptRoot\ArtifactPaths.ps1"
+    $DataDirectory = Join-Path $testRoot ('file-tools-wpf-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($DataDirectory)
     try {
-        Copy-Item -LiteralPath (Join-Path $dist '大肥龙桌宠.exe') -Destination $DataDirectory
+        Copy-Item -LiteralPath $Exe -Destination (Join-Path $DataDirectory '大肥龙桌宠.exe')
         foreach ($name in @('small', 'large', 'short', 'outside')) {
             [void][IO.Directory]::CreateDirectory((Join-Path $DataDirectory $name))
         }
@@ -39,8 +39,8 @@ if (!$DataDirectory) {
         Assert-Case ($LASTEXITCODE -eq 0) 'Isolated WPF file regression failed.'
     } finally {
         $root = [IO.Path]::GetFullPath($DataDirectory)
-        $distRoot = [IO.Path]::GetFullPath($dist) + '\'
-        Assert-Case ($root.StartsWith($distRoot, [StringComparison]::OrdinalIgnoreCase)) 'Test path escaped dist.'
+        $testRootFull = [IO.Path]::GetFullPath($testRoot) + '\'
+        Assert-Case ($root.StartsWith($testRootFull, [StringComparison]::OrdinalIgnoreCase)) 'Test path escaped artifacts/tests.'
         foreach ($name in @('small\external', 'large')) {
             $link = Join-Path $root $name
             if ((Test-Path -LiteralPath $link) -and ([IO.File]::GetAttributes($link) -band [IO.FileAttributes]::ReparsePoint)) {

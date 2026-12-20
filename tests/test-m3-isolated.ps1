@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $batch = [Guid]::NewGuid().ToString('N')
 $prefix = 'M3_' + $batch
-$dir = Join-Path $root "dist\$prefix"
+. "$PSScriptRoot\ArtifactPaths.ps1"
+$dir = Join-Path $testRoot "$prefix"
 [void][IO.Directory]::CreateDirectory($dir)
 $exe = Join-Path $dir 'M3StationHost.exe'
 $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', $prefix + '_ready')

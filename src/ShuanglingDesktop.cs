@@ -86,13 +86,13 @@ internal sealed partial class ShuanglingDesktop : Window
     private readonly MenuItem autonomyMenu = new MenuItem { Header = "桌宠自动活动", IsCheckable = true };
     private readonly MenuItem freeRoamMenu = new MenuItem { Header = "置顶时允许走动", IsCheckable = true };
     private readonly string autonomyOffFile = Path.Combine(
-        Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.autonomy-off");
+        RuntimePaths.Current.DataDirectory, "desktop-pet.autonomy-off");
     private readonly string fullScreenFile = Path.Combine(
-        Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.fullscreen-topmost");
+        RuntimePaths.Current.DataDirectory, "desktop-pet.fullscreen-topmost");
     private readonly string alwaysOnTopFile = Path.Combine(
-        Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.always-topmost");
+        RuntimePaths.Current.DataDirectory, "desktop-pet.always-topmost");
     private readonly string roamOffFile = Path.Combine(
-        Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.roam-off");
+        RuntimePaths.Current.DataDirectory, "desktop-pet.roam-off");
     private Forms.NotifyIcon trayIcon;
     private IntPtr handle;
     private int state, frame, lastRandom = -1, lastSingle = -1, clickCount;
@@ -183,7 +183,7 @@ internal sealed partial class ShuanglingDesktop : Window
         SyncTopmostMenus();
         ApplyTopmost();
         ShowActivityStatus();
-        menu.Opened += delegate { SuspendAutonomy(); };
+        menu.Opened += delegate { seatPickUntil = 0; SuspendAutonomy(); };
         picture.ContextMenu = menu;
         wallPicture.ContextMenu = menu;
 
@@ -377,6 +377,7 @@ internal sealed partial class ShuanglingDesktop : Window
         TryClickDialogue(now);
         PositionSpeechBubble();
         if (DrawRecyclePose(now)) { if (lifeSleeping) InterruptLifestyle(); return; }
+        if (seatPickUntil != 0) PollSeatPick(now);
         UpdateWindowBehavior(now);
         PersonalityTick(now);
         if (TickToy(now)) return;
@@ -731,7 +732,7 @@ internal sealed partial class ShuanglingDesktop : Window
             }
             CopyTrayItems(picture.ContextMenu.Items, menu.Items);
         };
-        var icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+        var icon = System.Drawing.Icon.ExtractAssociatedIcon(RuntimePaths.Current.Executable);
         trayIcon = new Forms.NotifyIcon {
             Text = "霜铃 · 桌宠",
             Icon = icon ?? (System.Drawing.Icon)System.Drawing.SystemIcons.Application.Clone(),
@@ -839,7 +840,6 @@ internal sealed partial class ShuanglingDesktop : Window
         IntPtr monitor = MonitorFromRect(ref anchor, 2);
         if (!GetMonitorInfo(monitor, ref screen)) return;
         bool hasForeground = TryReadForeground(owner, out foreground);
-        if (hasForeground) lastSitCandidate = owner;
         ObserveLifeForeground(owner, hasForeground, foreground, now);
         foregroundFullScreen = hasForeground
             && CoversMonitor(foreground, screen.Bounds)

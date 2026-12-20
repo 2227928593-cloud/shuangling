@@ -1,4 +1,4 @@
-﻿param([string]$DataDirectory, [switch]$LiveAtlas, [switch]$BackgroundAtlas, [switch]$SaveAtlas, [switch]$Unattended, [switch]$StartOnce, [string]$Exe = "$PSScriptRoot\..\dist\大肥龙桌宠.exe")
+﻿param([string]$DataDirectory, [switch]$LiveAtlas, [switch]$BackgroundAtlas, [switch]$SaveAtlas, [switch]$Unattended, [switch]$StartOnce, [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe")
 if ($StartOnce -and (!$BackgroundAtlas -or $Unattended)) { throw 'Use -StartOnce with -BackgroundAtlas only' }
 if ($Unattended -and !$BackgroundAtlas) { throw 'Use -Unattended with -BackgroundAtlas' }
 if ($BackgroundAtlas -and $SaveAtlas) { throw 'Choose one Atlas scenario' }
@@ -9,16 +9,16 @@ function Assert-Case($condition, $message) {
     if (!$condition) { throw $message }
 }
 
+. "$PSScriptRoot\ArtifactPaths.ps1"
 if (!$DataDirectory) {
-    $dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
     $build = $Exe
     Assert-Case (Test-Path -LiteralPath $build -PathType Leaf) 'Run build.ps1 first.'
-    $DataDirectory = Join-Path (Split-Path -Parent $dist) ('python-wpf-' + [Guid]::NewGuid().ToString('N'))
+    $DataDirectory = Join-Path $testRoot ('python-wpf-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($DataDirectory)
     try {
         $extra = @()
         if ($LiveAtlas -or $BackgroundAtlas -or $SaveAtlas) {
-            . (Join-Path (Split-Path -Parent $PSScriptRoot) 'build.ps1')
+            . (Join-Path (Split-Path -Parent $PSScriptRoot) 'build.ps1') -OutFile (Join-Path $DataDirectory 'base.exe')
             $probe = Join-Path $DataDirectory '大肥龙桌宠.exe'
             & $compiler /nologo /target:winexe /main:ShuanglingDesktop /optimize+ /codepage:65001 "/out:$probe" @resources @references @sources (Join-Path $PSScriptRoot 'M3Desktop.cs')
             Assert-Case ($LASTEXITCODE -eq 0) 'WPF fixture compilation failed'
@@ -125,11 +125,13 @@ if ($LiveAtlas -or $BackgroundAtlas -or $SaveAtlas) {
     (Read-PetField 'nativeToolsOption').IsChecked = $true
     (Read-PetField 'pythonMemoryOption').IsChecked = $false
     $results = @()
-    $report = Join-Path (Split-Path -Parent $DataDirectory) 'dist\m36-wpf-live.json'
+    $reports = Join-Path $reportRoot ([guid]::NewGuid())
+    [void][IO.Directory]::CreateDirectory($reports)
+    $report = Join-Path $reports 'm36-wpf-live.json'
     if ($BackgroundAtlas -or $SaveAtlas) {
         $scenario = if ($SaveAtlas) { 'save' } elseif ($StartOnce) { 'start-once' } elseif ($Unattended) { 'unattended' } else { 'background' }
         $mode = if ($LiveAtlas) { 'live' } else { 'mock' }
-        $report = Join-Path (Split-Path -Parent $DataDirectory) "dist\atlas-$scenario-$mode-$(Get-Date -Format yyyyMMddHHmmss).json"
+        $report = Join-Path $reports "atlas-$scenario-$mode-$(Get-Date -Format yyyyMMddHHmmss).json"
         Write-Output $report
         if (!$LiveAtlas) {
             $probe.Atlas = @(

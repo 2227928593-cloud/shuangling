@@ -1,8 +1,8 @@
-﻿param([string]$Fixture, [switch]$Preview, [string]$Exe = "$PSScriptRoot\..\dist\大肥龙桌宠.exe")
+﻿param([string]$Fixture, [switch]$Preview, [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe")
 $ErrorActionPreference = 'Stop'
 if (!$Fixture) {
-    $dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
-    $dir = Join-Path $dist ('ui-test-' + [Guid]::NewGuid().ToString('N'))
+    . "$PSScriptRoot\ArtifactPaths.ps1"
+    $dir = Join-Path $testRoot ('ui-test-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($dir)
     try {
         Copy-Item -LiteralPath $Exe -Destination (Join-Path $dir '大肥龙桌宠.exe')
@@ -59,6 +59,34 @@ $tray = New-Object Windows.Forms.ContextMenuStrip
 $type.GetMethod('CopyTrayItems',[Reflection.BindingFlags]'Static,NonPublic').Invoke($null,@($menu.Items,$tray.Items))
 $trayNames = @($tray.Items | Where-Object { $_.Enabled -and $_ -is [Windows.Forms.ToolStripMenuItem] } | ForEach-Object { $_.Text })
 Check (($trayNames -join '|') -eq ($items.Header -join '|')) 'Tray mismatch'
+$play = $items | Where-Object { $_.Header -eq '桌宠互动' }
+Command-Item $play '坐到窗口边缘'
+Check ((Field 'seatPickUntil') -gt 0 -and (Field 'seatedWindow') -eq [IntPtr]::Zero) 'Menu must wait for the next window click'
+$target = New-Object Windows.Forms.Form
+$marker = New-Object Windows.Forms.Form
+try {
+    $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $marker.SetBounds($area.Left,$area.Top,140,100)
+    $target.SetBounds($area.Left + 40,$area.Top + 150,480,230)
+    $type.GetField('handle',$flags).SetValue($pet,$marker.Handle)
+    $pick = $type.GetMethod('PickSeatWindow',$flags)
+    $pick.Invoke($pet,@($target.Handle))
+    Check ((Field 'seatedWindow') -eq $target.Handle -and (Field 'seatPickUntil') -eq 0) 'Click must bind the selected window once'
+    Check ($marker.Top -lt $target.Top -and $marker.Bottom -gt $target.Top) 'Pet must straddle the upper edge'
+    $target.Bounds = $area
+    Check ($type.GetMethod('UpdateSeat',$flags).Invoke($pet,@())) 'Seat lost on full work area'
+    Check ($marker.Bottom -le $area.Bottom -and $marker.Bottom -gt $area.Bottom - 20) 'Pet must remain visible at bottom edge'
+    Command-Item $play '离开当前位置'
+    Check ((Field 'seatedWindow') -eq [IntPtr]::Zero) 'Leave seat'
+    Command-Item $play '坐到窗口边缘'
+    $type.GetMethod('PollSeatPick',$flags).Invoke($pet,@([long]::MaxValue))
+    Check ((Field 'seatPickUntil') -eq 0) 'Selection must expire'
+} finally {
+    $type.GetField('handle',$flags).SetValue($pet,[IntPtr]::Zero)
+    $target.Dispose()
+    $marker.Dispose()
+}
+Write-Output 'PASS window seat selection, edge placement, full work area, leave and timeout'
 Command-Item $menu '和我聊天'
 $window = Field 'personalityWindow'
 Save-View $window.Content 'chat'

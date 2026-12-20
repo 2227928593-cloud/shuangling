@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
@@ -64,13 +63,11 @@ internal sealed partial class ShuanglingDesktop
     private async void StartTurnWatch(string project)
     {
         if (WatchBlocked || watch != null || turnWorker != null || watchBusy) return;
-        string root = Path.GetDirectoryName(Path.GetDirectoryName(typeof(ShuanglingDesktop).Assembly.Location));
-        string python = Path.Combine(root, @".venv\Scripts\python.exe");
-        string script = Path.Combine(root, @"tools\codex_turn_probe.py");
-        if (!File.Exists(python) || !File.Exists(script))
-        { Say("缺少本地监测所需的 Python 环境或探针。", Inspect, false); return; }
+        string python, script;
+        if (!RuntimePaths.Current.TryWorker(PythonWorker.CodexTurn, out python, out script))
+        { Say("本地监测不可用，请检查程序目录、.venv 和 tools/codex_turn_probe.py。", Inspect, false); return; }
         var start = new ProcessStartInfo(python, "-I -B -X utf8 \"" + script + "\" --desktop") {
-            WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = RuntimePaths.Current.Root, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8
         };
         start.EnvironmentVariables.Clear();

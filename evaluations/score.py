@@ -3,9 +3,9 @@ from collections import Counter
 from pathlib import Path
 import json
 import hashlib
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "dist"
 DATA = ROOT / "evaluations" / "scenarios.json"
 
 
@@ -33,13 +33,14 @@ def passed(case, row):
     return row["completed"] and row["reached"]
 
 
-def main():
+def main(output_dir):
+    output_dir = Path(output_dir)
     digest = hashlib.sha256(DATA.read_text(encoding="utf8").encode()).hexdigest()
     if digest != "e7e414ec6a99b3e4b7dc9fa8b2dcd0f73b7005a78357a436956663a08f865041":
         raise ValueError("new dataset requires separate version and baseline")
     cases = json.loads(DATA.read_text(encoding="utf8"))
-    rows = json.loads((OUT / "benchmark-raw.json").read_text(encoding="utf8"))
-    tools = json.loads((OUT / "mock-eval.json").read_text(encoding="utf8"))
+    rows = json.loads((output_dir / "benchmark-raw.json").read_text(encoding="utf8"))
+    tools = json.loads((output_dir / "mock-eval.json").read_text(encoding="utf8"))
     if tools["live"] or [c["id"] for c in cases] != list(range(1,101)) or Counter(c["split"] for c in cases) != {"dev":70,"frozen":30}:
         raise ValueError("invalid suite")
     engines = ("cs", "json", "native")
@@ -80,11 +81,13 @@ def main():
         subset = [s for s in scores if s["split"] == split]
         lines.append(f"\n{split} 通过 {sum(s['ok'] for s in subset)}/{len(subset)}")
     lines.extend(["", "失败编号 " + (str(failures) if failures else "无"), "", "数据集 SHA256 " + digest])
-    (OUT / "benchmark.json").write_text(json.dumps(dict(dataset=digest, scores=scores),indent=2), encoding="utf8")
-    (OUT / "benchmark.md").write_text("\n".join(lines)+"\n", encoding="utf8")
+    (output_dir / "benchmark.json").write_text(json.dumps(dict(dataset=digest, scores=scores),indent=2), encoding="utf8")
+    (output_dir / "benchmark.md").write_text("\n".join(lines)+"\n", encoding="utf8")
     print("\n".join(lines))
     return int(bool(failures))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: score.py <report-directory>")
+    raise SystemExit(main(sys.argv[1]))

@@ -1,13 +1,14 @@
 ﻿param(
-    [string]$Exe = "$PSScriptRoot\..\dist\大肥龙桌宠.exe",
-    [ValidateSet('completed','failed','interrupted')][string]$DuringQuiet
+    [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe",
+    [ValidateSet('completed','failed','interrupted')][string]$DuringQuiet,
+    [guid]$FixtureId = [guid]::NewGuid()
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$fixture = Join-Path $root ('dist\turn-test-' + [guid]::NewGuid().ToString('N'))
+$fixture = Join-Path $root "artifacts\turn-test-$FixtureId"
 [void][IO.Directory]::CreateDirectory("$fixture\dist")
 [void][IO.Directory]::CreateDirectory("$fixture\tools")
-Copy-Item -LiteralPath $Exe -Destination "$fixture\dist"
+Copy-Item -LiteralPath $Exe -Destination "$fixture\dist\大肥龙桌宠.exe"
 & "$root\.venv\Scripts\python.exe" -m venv --without-pip "$fixture\.venv"
 if ($LASTEXITCODE) { throw 'Cannot create isolated Python' }
 # This worker uses only the temporary SQLite pair from the unit tests.

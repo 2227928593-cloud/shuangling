@@ -1,8 +1,81 @@
 # 霜铃 Personal Agent 开发交接报告
 
-2026-12-18 · Windows · 面向下一位开发者或 Codex · 以 `shuangling-python-v2` 实验工作区为准
+2026-12-19 · Windows x64 · 面向下一位开发者或 Codex
 
-## 当前交接 · 2026-12-19（`BA3AD653` 已上线自启 · 双分支同步对齐）
+## 当前交接 · M6-B4 已验收，B5 未开始
+
+**从 `shuangling-python-v2` 的当前工作区接手。** 霜铃是 C# WPF 桌宠，负责交互、本地工具、权限审批与执行验证。Python 负责可选规划、本地 MCP、OCR 和 Codex 轮次探针。工程化 B0～B4 已完成本机离线验收，尚未发布或切换日常程序。本次仅整理交接，未重跑完整测试。
+
+### 先保全工作区
+
+分支为 `experiment/python-agent-v2`，HEAD 为 `5c81c4aa693979c36ae650e93cb258040e51148a`。交接时有 46 个修改、3 个旧路径删除、19 个未跟踪文件。**只取 HEAD 或普通 git diff 会漏掉构建与测试必需文件。** 在 V2 根目录先检查以下三项。
+
+~~~powershell
+git status --short -uall
+git diff --stat
+git ls-files --others --exclude-standard
+~~~
+
+- 三个旧路径对应 CodexWatch.cs、LocalImageOcr.cs 和 ScreenCapture.cs，已移入 [Modules](../src/Modules/)。保留新位置及 Infrastructure/RuntimePaths.cs，不要把旧文件恢复到顶层造成重复定义。
+- 转交源码时一并保留解决方案、工程文件、[构建输入](../src/BuildInputs.ps1)、[测试分组](../tests/TestBuild.ps1)、Python 依赖与检查脚本、新测试和 M6 文档。完整清单以当前 Git 输出为准。验收证据在本机忽略目录，换机需另行保留或重跑。
+- `../shuangling/` 为原版。旧便携成品与 V2 当前开发源码分开维护。开发构建默认输出到 `artifacts/`，MSBuild Release 输出到 `artifacts-msbuild-Release/`，均按 EXE 所在目录读写数据。
+- **日常实例仍为 `dist/大肥龙桌宠-V2-BA3AD653.exe`**。交接时只读核对到单实例 PID 6640，HKCU Run 的“大肥龙桌宠”指向同一程序并带 `--login`。PID 仅供本次核对。该目录含个人配置和数据，勿清空、打包或用测试程序覆盖。自然登录仍待验证。
+
+### 已完成的工程化工作
+
+| 阶段 | 接手时需要知道的变化 |
+|---|---|
+| [B0 / B1](M6-B0-B1.md) | 复现基线，开发构建、测试程序、报告与日常数据分开存放 |
+| [B2](M6-B2.md) | 默认保留 Framework64 csc，可通过 [Shuangling.sln](../Shuangling.sln) 构建 .NET Framework 4.8 程序 |
+| [B3](M6-B3.md) | 固定 Python 解释器、三个入口和支持的目录布局。8 项直接依赖、76 项锁定依赖。任意自定义目录不会向上搜索 Python |
+| [B4](M6-B4.md) | 统一测试编译清单，增加独立逻辑入口。路径、截图与 OCR、Codex 状态三组分别做过回退演练。留出评测仅在测试编译时启用计量代码 |
+
+### 如何复验
+
+使用 Windows x64 和 PowerShell 7，选择较短的工作目录。仅运行逻辑测试无需 Python。新环境按[运行指南](V2_RUNTIME.md)准备 Python 3.13 和 .venv。已有环境先检查，避免重建日常版依赖。两轮 WPF 需要交互桌面，顺序执行。
+
+~~~powershell
+./tests/test-logic.ps1
+./.venv/Scripts/python.exe -I -B python/check_environment.py
+./tests/test-v2.ps1 -Wpf
+./tests/test-v2.ps1 -MSBuild -Wpf
+~~~
+
+记下两次输出的 Run ID。以下命令用本次新 ID 对照两份程序，并为每批运行三套模拟留出集。请勿复用历史批次写入新报告。
+
+~~~powershell
+$legacy = [guid](Read-Host '输入本次原脚本 Run ID')
+$project = [guid](Read-Host '输入本次 MSBuild Run ID')
+./tests/test-build-parity.ps1 -LegacyExe "./artifacts/tests/$legacy/大肥龙桌宠.exe" -ProjectExe "./artifacts/tests/$project/大肥龙桌宠.exe"
+foreach ($id in $legacy,$project) {
+    foreach ($set in 'b','b2','b3') {
+        ./tests/test-holdout.ps1 -Dataset $set -RunId $id
+    }
+}
+~~~
+
+### B4 验收证据与边界
+
+| 本机批次 | Run ID | EXE SHA-256 前八位 |
+|---|---|---|
+| 原脚本 | b3993011-1b0b-4a7f-b506-158357ba4e48 | 4CE0DDD0 |
+| MSBuild | 711ceead-cbca-4ef7-afeb-77b475dcd07c | 3C4E4BCD |
+
+本次交接复核了两份 EXE 和 `artifacts/reports/<RunId>/benchmark.json` 的哈希。两份报告均为 `B27D7B4A042D0572C3FD34793512BA67E893CB011664B579EC376AE53EC30DEF`，与 B3 相同。原始日志在 `artifacts/b4/`，临时副本已清理。
+
+- 据 [B4 验收记录](M6-B4.md)，两轮均通过隔离 WPF、模拟协议 30/30、M3 60/60、Benchmark 100/100，错误完成 0/30。每套留出集三路配对 30/30。上述结果只覆盖本地与模拟条件，未验证托管 CI 或真实模型效果。
+- 硬链接与目录联接已实测通过。文件和程序符号链接、映射盘仍缺实测。深目录曾触发传统 Framework 路径长度限制。提醒 WPF 仍有五处临时源码探针，日常实例运行时跳过互斥专项。
+- 日常版仍待贴图交互手测、自然登录和 Codex 自然失败、中断、勿扰期结束样本。审批提醒保持关闭。真实付费评测暂停，历史 32,768 Token 预留未结算，保留旧账本。下方历史记录中的旧路径、未验项和优先级如有冲突，以本节为准。
+
+### 下一阶段 · B5 待授权
+
+现有 [Windows 离线工作流](../.github/workflows/offline.yml) 已安装锁定依赖，使用默认脚本执行回归和三套模拟留出集，检查 dist 并上传部分报告。B5 的计划如下，本次未实施。
+
+1. 将标准工程构建、依赖完整性检查结果与离线测试、评测汇总接入 CI，区分托管环境与交互桌面覆盖范围。
+2. 记录构建版本、源码提交及工作区状态。按发布白名单核对交付内容并生成 SHA-256 清单，排除个人数据、凭据与本机日志。
+3. 更新 README、运行指南、开发指南和交接文档。由干净源码副本复现环境准备、构建、测试与评测，确认接手者能区分旧便携版、V2 候选版和个人日常版。
+
+## 历史交接 · 2026-12-19（BA3AD653 上线时的状态）
 
 ### 1. 现阶段做了什么
 
@@ -11,14 +84,14 @@
 1. **工作区保全与版本收口（`9c168b2`）**：在 `.gitignore` 追加屏蔽 `multi-test-*/`，将原 124 条未提交/未跟踪的 M3～M4.7 研发源码、测试与文档全部纳入 Git 版本追踪（不含 `dist/`、临时测试目录或个人配置）。
 2. **安全契约 P1 缺口核查与补测（`d1ba9e5`）**：源码核实 `F-001`～`F-004` 均已存在实现，补齐隔离 WPF 测试 [test-safety-gaps-wpf.ps1](../tests/test-safety-gaps-wpf.ps1)（`F-001` / `U-009` 与 `F-002`）、[TodoTests.cs](../tests/TodoTests.cs)（`U-011` 全写操作发布前失效及全新 `AgentAudit` 队满回调）、[LaunchPresetTests.cs](../tests/LaunchPresetTests.cs) 与 [FileToolTests.cs](../tests/FileToolTests.cs)（`U-012` 恢复原字节及 `LastWriteTimeUtc` 后仍凭 `ChangeTime` 拒绝）。
 3. **M5 记忆治理完整实施与自动化验收（`2964465`，详见 [M5.md](learning/M5.md)）**：实现 `M5-G1`（`volatile` `AllowPythonNotes` + `PlanningGateway` 动态复核 + `OutboundPolicy` 锁内拦截）、`M5-G2`（`ClearChatHistory` 清空当前人格对话历史及失败回滚）、`M5-G3`（四层边界与不可追回披露），新增 `M5-01`～`M5-08` 全套测试（[test-m5-memory-wpf.ps1](../tests/test-m5-memory-wpf.ps1) 等）。
-4. **快捷键截图（`Alt+S`）+ 桌面可拖动置顶贴图 + 本地离线图上划词 OCR（`542e79d`）**：实现 [LocalImageOcr.cs](../src/LocalImageOcr.cs)、[ScreenCapture.cs](../src/ScreenCapture.cs)、[PinImageWindow.cs](../src/PinImageWindow.cs) 与 [CaptureFeatures.cs](../src/CaptureFeatures.cs)，新增 [test-pin-ocr.ps1](../tests/test-pin-ocr.ps1) 与 [test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1)。
+4. **快捷键截图（`Alt+S`）+ 桌面可拖动置顶贴图 + 本地离线图上划词 OCR（`542e79d`）**：实现 [LocalImageOcr.cs](../src/Modules/Capture/LocalImageOcr.cs)、[ScreenCapture.cs](../src/Modules/Capture/ScreenCapture.cs)、[PinImageWindow.cs](../src/PinImageWindow.cs) 与 [CaptureFeatures.cs](../src/CaptureFeatures.cs)，新增 [test-pin-ocr.ps1](../tests/test-pin-ocr.ps1) 与 [test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1)。
 5. **截图贴图清晰度修复 + 去模式化默认直接选字 + 本地离线 RapidOCR 升级（本轮交付）**：
-   - **清晰度与 DPI 修复**：在 [ShuanglingDesktop.cs](../src/ShuanglingDesktop.cs) `Main` 启用 Per-Monitor V2 DPI 感知；[ScreenCapture.cs](../src/ScreenCapture.cs) 改用 `PixelFormats.Bgr32` 内存直拷消除透明窗口混底发灰；[PinImageWindow.cs](../src/PinImageWindow.cs) 将 `DropShadowEffect` 拆分到独立底层兄弟容器 `shadowBorder`，改为 `1px` 整数边框、`UseLayoutRounding` + `SnapsToDevicePixels`、且 `1:1` 缩放时使用 `BitmapScalingMode.NearestNeighbor` 点对点直出。
+   - **清晰度与 DPI 修复**：在 [ShuanglingDesktop.cs](../src/ShuanglingDesktop.cs) `Main` 启用 Per-Monitor V2 DPI 感知；[ScreenCapture.cs](../src/Modules/Capture/ScreenCapture.cs) 改用 `PixelFormats.Bgr32` 内存直拷消除透明窗口混底发灰；[PinImageWindow.cs](../src/PinImageWindow.cs) 将 `DropShadowEffect` 拆分到独立底层兄弟容器 `shadowBorder`，改为 `1px` 整数边框、`UseLayoutRounding` + `SnapsToDevicePixels`、且 `1:1` 缩放时使用 `BitmapScalingMode.NearestNeighbor` 点对点直出。
    - **默认直接可选字，无需模式开关**：移除「贴图并识字」、「选字」按钮、`T` 快捷键模式切换与未选中底框；贴图打开后后台静默识字，悬停文字自动变为 `IBeam` 直接左键拖选（双击选中整行）、悬停空白/四周 `6px` 抓手边缘/按 `Alt` 直接拖动移动窗口、`Esc` 优先清空选区再关闭、`Ctrl+C` 有选字复制文字/无选字复制图片。
-   - **高精度本地离线 OCR**：在 `.venv` 安装 `rapidocr==3.10.1`（内置离线 PP-OCRv6 ONNX 模型，100% 断网可运行），新增常驻本地 worker [local_ocr.py](../python/local_ocr.py)（含 2x 小图放大、边缘自适应留白、词距映射与行分组排序）及单测 [test_local_ocr.py](../python/test_local_ocr.py)；[LocalImageOcr.cs](../src/LocalImageOcr.cs) 新增 `RapidOcrLocalImageOcr` + `HybridLocalImageOcr`（保留暗底反色与双语交叉择优后的 `WindowsLocalImageOcr` 作零依赖兜底）。
+   - **高精度本地离线 OCR**：在 `.venv` 安装 `rapidocr==3.10.1`（内置离线 PP-OCRv6 ONNX 模型，100% 断网可运行），新增常驻本地 worker [local_ocr.py](../python/local_ocr.py)（含 2x 小图放大、边缘自适应留白、词距映射与行分组排序）及单测 [test_local_ocr.py](../python/test_local_ocr.py)；[LocalImageOcr.cs](../src/Modules/Capture/LocalImageOcr.cs) 新增 `RapidOcrLocalImageOcr` + `HybridLocalImageOcr`（保留暗底反色与双语交叉择优后的 `WindowsLocalImageOcr` 作零依赖兜底）。
 6. **贴图纯净无悬浮条方案 A 与 `ABDE522E` 发布上线（2026-12-19）**：按用户反馈在 [PinImageWindow.cs](../src/PinImageWindow.cs) 移除图片右上角悬浮按钮条（`OverlayButtonCount == 0` 零遮挡），补充中键单击关闭与 `P` 键切换置顶；[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1) 新增零遮挡断言。编译 `dist\大肥龙桌宠-V2-ABDE522E.exe`（完整 SHA-256 `ABDE522E4B07CD41CEE4B7C0C3B53922AF7738713CF5CF64C04557D713F6A778`），关闭旧 `FE264BB0` 并通过桌面 Shell 持久启动新版单实例（PID `35080`），已更新 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 为该新版 `--login` 命令并回读一致。
 7. **M6 方向 A 本地联动 + 回归/CI 收口 + 文档对齐 + 本地 `main` 合并（`782ce11`、`11c1fb6`、`6f2b6b6`、`016c433`）**：
-   - **贴图 OCR × 霜铃受控本地联动（`782ce11`）**：在 [LocalImageOcr.cs](../src/LocalImageOcr.cs) 新增 `FormatForChatDraft` / `FormatForTodoTitle`（安全截断与多行空白折叠，保护 UTF-16 代理对）；[PinImageWindow.cs](../src/PinImageWindow.cs) 右键菜单新增「发选中/全部文字到聊天框」与「选字/全部文字填入明日待办…」（保持 `OverlayButtonCount == 0` 零悬浮遮挡）；[CaptureFeatures.cs](../src/CaptureFeatures.cs) 接入 `ReceivePinTextToChat`（仅追加填入本地输入框草稿，零自动出网、零写对话/笔记）与 `ReceivePinTextToTodo`（`allowModel: false` 强制纯本地待办预览，确认前零写 `todos.json`）。[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1) 补齐受控联动 WPF 边界验证（使用 `DispatcherTimer` + `Dispatcher.PushFrame` 驱动模态 `ShowDialog()`）。
+   - **贴图 OCR × 霜铃受控本地联动（`782ce11`）**：在 [LocalImageOcr.cs](../src/Modules/Capture/LocalImageOcr.cs) 新增 `FormatForChatDraft` / `FormatForTodoTitle`（安全截断与多行空白折叠，保护 UTF-16 代理对）；[PinImageWindow.cs](../src/PinImageWindow.cs) 右键菜单新增「发选中/全部文字到聊天框」与「选字/全部文字填入明日待办…」（保持 `OverlayButtonCount == 0` 零悬浮遮挡）；[CaptureFeatures.cs](../src/CaptureFeatures.cs) 接入 `ReceivePinTextToChat`（仅追加填入本地输入框草稿，零自动出网、零写对话/笔记）与 `ReceivePinTextToTodo`（`allowModel: false` 强制纯本地待办预览，确认前零写 `todos.json`）。[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1) 补齐受控联动 WPF 边界验证（使用 `DispatcherTimer` + `Dispatcher.PushFrame` 驱动模态 `ShowDialog()`）。
    - **一键隔离回归与离线 CI 收口（`11c1fb6`）**：为 `test-ui-navigation.ps1`、`test-read-tools-wpf.ps1`、`test-python-wpf.ps1` 补齐向后兼容的 `-Exe` 参数；升级 [test-v2.ps1](../tests/test-v2.ps1) 默认使用 `build.ps1 -OutFile` 临时隔离构建，补齐 Codex 轮次探针、窗口监测、Pin/OCR 与全套 M5/安全缺口/UI 导航/Codex 轮次 4 组（独立 STA 进程隔离）/Pin-OCR 隔离 WPF 测试；修复 [test-agent-loop.ps1](../tests/test-agent-loop.ps1) 在 Windows PowerShell 5.1 读取 UTF-8 JSON 与顶层数组展平的兼容问题；[.github/workflows/offline.yml](../.github/workflows/offline.yml) 同步改为 `./tests/test-v2.ps1 -SkipWinOcr`。
    - **文档对齐与 `main` 合入（`6f2b6b6`、`016c433`）**：更新 [README.md](../README.md)、[V2_RUNTIME.md](V2_RUNTIME.md) 与本交接文档；安全合并 `main`（`f3a85ed`），完整保留 [regression-baseline.md](regression-baseline.md) 第 6 节（`RB-084`～`RB-097` M2 R4 证据）与 `README.md` 便携版链接说明，6 个预期 M2 冲突文件全部保留 V2 最新源码（零回退），并将本地 `main` 快进对齐至已验证的合并提交。
 8. **`BA3AD653` 构建发布、开机自启切换与双分支推送（2026-12-19）**：从 `016c433` 隔离构建 `dist\大肥龙桌宠-V2-BA3AD653.exe`（完整 SHA-256 `BA3AD653E51A0EB3F4CFB09E7230F916A025FE5FA147371D96D3B39E759CAAD2`），通过 `test-pin-ocr-wpf.ps1` 冒烟；优雅关闭旧 `ABDE522E`（PID `3920`），经桌面 Shell 持久启动新版单实例（跨命令核实存活 PID `6640`），并更新 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 为该新版 `--login` 命令回读一致；同步将 `experiment/python-agent-v2` 与 `main` 推送至 GitHub `origin`。
@@ -140,8 +213,8 @@ foreach ($state in 'completed','failed','interrupted') {
 - **构建与隔离原则**　独立隔离构建 `dist\pin-ocr-verify\大肥龙桌宠.exe` SHA-256 前缀 `9B942461`（测试后已清理）。未替换日常版 `dist\大肥龙桌宠.exe`（`5B97AB76`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`、候选版 `M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）及 Windows 自启动项。
 - **核心改动**
   - [build.ps1](../build.ps1) 增加可选 `-OutFile` 参数并接入系统自带 WinRT 元数据引用（`WinMetadata\Windows.{Foundation,Globalization,Graphics,Media,Storage}.winmd`）；[test-codex-watch.ps1](../tests/test-codex-watch.ps1) 同步补充引用。
-  - [LocalImageOcr.cs](../src/LocalImageOcr.cs)：实现 `ILocalImageOcr` 与纯本地离线 `WindowsLocalImageOcr`（`zh-Hans-CN` 优先、小图 2x 双三次放大提精、纯内存 `SoftwareBitmap` 转换、跨行流式/矩形划词命中、中英混排智能去空格拼接），零出网、零模型消耗、不写长期记忆。
-  - [ScreenCapture.cs](../src/ScreenCapture.cs) 与 [PinImageWindow.cs](../src/PinImageWindow.cs)：实现多屏高 DPI 对齐的全屏冻结框选遮罩（支持贴到桌面、贴图并识字、复制图片、保存 PNG）及可拖动、可切换置顶、滚轮缩放、`Ctrl+滚轮` 调透明度的多贴图窗口，采用方案 A（默认左键拖动，`T`/「选字」/右键切换选字模式、`Ctrl+C` 复制、`Alt+拖动` 挪位）。
+  - [LocalImageOcr.cs](../src/Modules/Capture/LocalImageOcr.cs)：实现 `ILocalImageOcr` 与纯本地离线 `WindowsLocalImageOcr`（`zh-Hans-CN` 优先、小图 2x 双三次放大提精、纯内存 `SoftwareBitmap` 转换、跨行流式/矩形划词命中、中英混排智能去空格拼接），零出网、零模型消耗、不写长期记忆。
+  - [ScreenCapture.cs](../src/Modules/Capture/ScreenCapture.cs) 与 [PinImageWindow.cs](../src/PinImageWindow.cs)：实现多屏高 DPI 对齐的全屏冻结框选遮罩（支持贴到桌面、贴图并识字、复制图片、保存 PNG）及可拖动、可切换置顶、滚轮缩放、`Ctrl+滚轮` 调透明度的多贴图窗口，采用方案 A（默认左键拖动，`T`/「选字」/右键切换选字模式、`Ctrl+C` 复制、`Alt+拖动` 挪位）。
   - [CaptureFeatures.cs](../src/CaptureFeatures.cs)、[ShuanglingDesktop.cs](../src/ShuanglingDesktop.cs)、[PetMenu.cs](../src/PetMenu.cs)、[WorkspaceUi.cs](../src/WorkspaceUi.cs)、[PersonalityUi.cs](../src/PersonalityUi.cs)：接入 `Alt+S` 全局热键与 `desktop-pet.capture-hotkey-off` 开关、设置中心开关、剪贴板图片贴图及「AI 助手 → 截图贴图」二级子菜单（顶层保持 9 项）。
 - **自动化验证结果**　新增并全部通过：[PinOcrTests.cs](../tests/PinOcrTests.cs) / [test-pin-ocr.ps1](../tests/test-pin-ocr.ps1)（拼接、选区、裁剪与合成图真实本地 `WindowsLocalImageOcr` 识别）、[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1)（菜单/热键开关/置顶/缩放/WPF 真实 OCR 选字提取/全部关闭）。在 `9B942461` 上全量复跑通过：`test-ui-navigation.ps1`、`test-codex-watch.ps1 -Window`、`test-reminders-wpf.ps1 -SkipMutexFixture`、`test-m5-memory-wpf.ps1`、`test-safety-gaps-wpf.ps1`、`test-codex-turn-wpf.ps1`（4 组）、`test-read-tools-wpf.ps1`（常规 + `-M4` + `-M4Restart`）、`test-python-wpf.ps1`、`test-personality.ps1`、`test-todo.ps1`、`test-reminders.ps1`、`python` 单元测试（15/15）、`test_codex_turn_probe.py`（11/11）、`test-agent-loop.ps1 -PythonPlanner`、`AgentLoopTests.exe --v2`。
 - **受保护文件哈希核对（均未改动）**　`M47-candidate\dist\大肥龙桌宠.exe`（`378C2C06`）、`dist\大肥龙桌宠-V2-5B97AB76.exe`（`5B97AB76`）、`dist\大肥龙桌宠.exe`（`5B97AB76`）、`tools\codex_turn_probe.py`（`D144D997`）。

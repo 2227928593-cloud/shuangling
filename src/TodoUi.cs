@@ -1,8 +1,6 @@
 using System;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -10,7 +8,7 @@ using System.Windows.Controls;
 
 internal sealed partial class ShuanglingDesktop
 {
-    private readonly TodoStore todos = new TodoStore(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
+    private readonly TodoStore todos = new TodoStore(RuntimePaths.Current.DataDirectory);
     private Task<ToolResult> todoWrite;
     private bool todoPreviewOpen;
 

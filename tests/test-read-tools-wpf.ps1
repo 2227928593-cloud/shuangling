@@ -1,4 +1,4 @@
-﻿param([string]$DataDirectory, [switch]$M4, [switch]$M4Restart, [string]$Exe = "$PSScriptRoot\..\dist\大肥龙桌宠.exe")
+﻿param([string]$DataDirectory, [switch]$M4, [switch]$M4Restart, [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe")
 
 $ErrorActionPreference = 'Stop'
 
@@ -7,10 +7,10 @@ function Assert-Case($condition, $message) {
 }
 
 if (!$DataDirectory) {
-    $dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
+    . "$PSScriptRoot\ArtifactPaths.ps1"
     $build = $Exe
     Assert-Case (Test-Path -LiteralPath $build -PathType Leaf) 'Run build.ps1 first.'
-    $DataDirectory = Join-Path $dist ('read-tools-wpf-' + [Guid]::NewGuid().ToString('N'))
+    $DataDirectory = Join-Path $testRoot ('read-tools-wpf-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($DataDirectory)
     try {
         Copy-Item -LiteralPath $build -Destination (Join-Path $DataDirectory '大肥龙桌宠.exe')

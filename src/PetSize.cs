@@ -1,7 +1,6 @@
 using System;
 using System.Globalization;
 using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Controls;
 
@@ -9,7 +8,7 @@ internal sealed partial class ShuanglingDesktop
 {
     private const int DefaultPetWidth = 144, DefaultPetHeight = 156;
     private static readonly int[] PetSizes = { 60, 75, 100, 125, 150, 180 };
-    private readonly string petSizeFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.size");
+    private readonly string petSizeFile = Path.Combine(RuntimePaths.Current.DataDirectory, "desktop-pet.size");
     private int petSize = 100;
     private MenuItem sizeMenu;
 

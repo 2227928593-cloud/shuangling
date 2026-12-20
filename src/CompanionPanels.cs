@@ -320,6 +320,42 @@ internal sealed partial class ShuanglingDesktop
         return true;
     }
 
+    private void PollSeatPick(long now)
+    {
+        if (now >= seatPickUntil || pressed || lifeSleeping || taskbarSitting ||
+            (GetAsyncKeyState(27) & 0x8000) != 0 || (GetAsyncKeyState(2) & 0x8000) != 0)
+        {
+            seatPickUntil = 0;
+            if (speechText != null && speechText.Text == SeatPrompt) speechUntil = 0;
+            return;
+        }
+        bool down = (GetAsyncKeyState(1) & 0x8000) != 0;
+        bool clicked = down && !seatButtonDown;
+        seatButtonDown = down;
+        ScreenPoint cursor;
+        if (!clicked || picture.ContextMenu.IsOpen || !GetCursorPos(out cursor)) return;
+        IntPtr owner = GetAncestor(WindowFromPoint(cursor), 2);
+        uint pid, petPid;
+        GetWindowThreadProcessId(owner, out pid);
+        GetWindowThreadProcessId(handle, out petPid);
+        if (pid != 0 && pid != petPid) PickSeatWindow(owner);
+    }
+
+    private void PickSeatWindow(IntPtr owner)
+    {
+        if (seatPickUntil == 0) return;
+        if (!TrySit(owner, false, 0, 0))
+        {
+            Say("这里坐不了，再点一个应用窗口吧。", Inspect, false);
+            return;
+        }
+        seatPickUntil = 0;
+        SpeakDialogue("坐好啦！", false);
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(ScreenPoint point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
     private bool TrySit(IntPtr owner, bool byDrag, int mouseX, int mouseY)
     {
         ScreenRect bounds, pet;
@@ -330,6 +366,7 @@ internal sealed partial class ShuanglingDesktop
         LeaveTaskbar(false);
         seatedAcross = byDrag ? (mouseX - bounds.Left) / (double)(bounds.Right - bounds.Left) : 0.66;
         seatedBelow = byDrag && fromBottom < fromTop;
+        manualSeat = !byDrag;
         seatedWindow = owner;
         SuspendAutonomy();
         ClearPeek();
@@ -356,9 +393,12 @@ internal sealed partial class ShuanglingDesktop
         int y = (seatedBelow ? bounds.Bottom : bounds.Top) - lift;
         if (!seatedBelow && y < screen.WorkArea.Top && bounds.Bottom - lift + height <= screen.WorkArea.Bottom)
         {
-            seatedBelow = true;
+            if (!manualSeat) seatedBelow = true;
             y = bounds.Bottom - lift;
         }
+        // A maximized window leaves no room to straddle either edge.
+        if (manualSeat && y < screen.WorkArea.Top)
+            y = Math.Min(bounds.Bottom, screen.WorkArea.Bottom) - height;
         if (y < screen.WorkArea.Top || y + height > screen.WorkArea.Bottom)
         {
             seatedWindow = IntPtr.Zero;

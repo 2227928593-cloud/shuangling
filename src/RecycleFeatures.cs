@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
@@ -131,7 +130,7 @@ internal sealed partial class ShuanglingDesktop
             path = Path.GetFullPath(input).TrimEnd('\\');
             string root = Path.GetPathRoot(input);
             if (String.Equals(path, root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return false;
-            string executable = Assembly.GetExecutingAssembly().Location;
+            string executable = RuntimePaths.Current.Executable;
             string system = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             if (String.Equals(path, executable, StringComparison.OrdinalIgnoreCase) || IsPathInside(executable, path) ||
                 String.Equals(path, system, StringComparison.OrdinalIgnoreCase) || IsPathInside(path, system)) return false;

@@ -1,7 +1,8 @@
 ﻿param(
     [ValidateSet('interrupt', 'resume')]
     [string]$Case,
-    [string]$DataDirectory
+    [string]$DataDirectory,
+    [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -155,10 +156,10 @@ if ($Case) {
     return
 }
 
-$dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
-$build = Join-Path $dist '大肥龙桌宠.exe'
+. "$PSScriptRoot\ArtifactPaths.ps1"
+$build = $Exe
 Assert-Case (Test-Path -LiteralPath $build -PathType Leaf) 'Run build.ps1 before the WPF interrupt test.'
-$DataDirectory = Join-Path $dist ('todo-interrupt-test-' + [Guid]::NewGuid().ToString('N'))
+$DataDirectory = Join-Path $testRoot ('todo-interrupt-test-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($DataDirectory)
 $children = @()
 
@@ -183,7 +184,7 @@ function Wait-Evidence($name, $process) {
 }
 
 try {
-    Copy-Item -LiteralPath $build -Destination $DataDirectory
+    Copy-Item -LiteralPath $build -Destination (Join-Path $DataDirectory '大肥龙桌宠.exe')
     $interrupted = Start-WpfChild 'interrupt'
     $children += $interrupted
     $accepted = Wait-Evidence 'interrupt' $interrupted

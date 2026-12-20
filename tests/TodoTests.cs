@@ -15,7 +15,7 @@ internal static class TodoTests
 
     public static int Main()
     {
-        var root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "shuangling-todo-test-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "todo-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {

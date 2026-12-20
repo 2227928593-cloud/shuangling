@@ -1,4 +1,8 @@
 /dist/
+/artifacts/
+/artifacts-msbuild-Debug/
+/artifacts-msbuild-Release/
+/.vs/
 companion.json
 companion.json.pending
 desktop-pet.*
@@ -28,3 +32,6 @@ todo-draft-*.json
 /.venv/
 __pycache__/
 multi-test-*/
+/runtime-test-*/
+/python-wpf-*/
+/m5-wpf-*/

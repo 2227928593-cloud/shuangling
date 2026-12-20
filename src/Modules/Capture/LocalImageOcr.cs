@@ -5,7 +5,6 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -270,7 +269,7 @@ internal sealed class RapidOcrLocalImageOcr : ILocalImageOcr
 
         string pythonExe;
         string scriptPath;
-        if (!TryLocateWorker(out pythonExe, out scriptPath))
+        if (!RuntimePaths.Current.TryWorker(PythonWorker.Ocr, out pythonExe, out scriptPath))
             return new OcrRecognitionResult(new OcrWordBox[0], "", "本地 RapidOCR 环境未就绪。");
 
         string pngBase64;
@@ -376,12 +375,11 @@ internal sealed class RapidOcrLocalImageOcr : ILocalImageOcr
         if (worker != null && !worker.HasExited) return worker;
         ResetWorker(worker);
 
-        string workDir = Path.GetDirectoryName(Path.GetDirectoryName(scriptPath));
         var start = new ProcessStartInfo(pythonExe, "-I -B -X utf8 \"" + scriptPath + "\"")
         {
             UseShellExecute = false,
             CreateNoWindow = true,
-            WorkingDirectory = workDir,
+            WorkingDirectory = RuntimePaths.Current.Root,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -431,36 +429,6 @@ internal sealed class RapidOcrLocalImageOcr : ILocalImageOcr
             if (!proc.HasExited) proc.Kill();
         }
         catch (Exception) { }
-    }
-
-    internal static bool TryLocateWorker(out string pythonExe, out string scriptPath)
-    {
-        var roots = new List<string>();
-        string asmDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-        if (!string.IsNullOrEmpty(asmDir)) roots.Add(asmDir);
-        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        if (!string.IsNullOrEmpty(baseDir)) roots.Add(baseDir);
-
-        for (int r = 0; r < roots.Count; r++)
-        {
-            string current = roots[r];
-            for (int depth = 0; depth <= 4 && !string.IsNullOrEmpty(current); depth++)
-            {
-                string py = Path.Combine(current, @".venv\Scripts\python.exe");
-                string script = Path.Combine(current, @"python\local_ocr.py");
-                if (File.Exists(py) && File.Exists(script))
-                {
-                    pythonExe = py;
-                    scriptPath = script;
-                    return true;
-                }
-                current = Path.GetDirectoryName(current);
-            }
-        }
-
-        pythonExe = null;
-        scriptPath = null;
-        return false;
     }
 
     private static string GetString(Dictionary<string, object> dict, string key)

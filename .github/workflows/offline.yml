@@ -23,11 +23,12 @@ jobs:
           ./tests/test-holdout.ps1
           ./tests/test-holdout.ps1 -Dataset b2
           ./tests/test-holdout.ps1 -Dataset b3
+          if (Test-Path -LiteralPath ./dist) { throw 'Offline tests wrote to dist' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: offline-scores
           path: |
-            dist/benchmark.md
-            dist/benchmark.json
-            dist/holdout-*/offline.*
+            artifacts/reports/*/benchmark.md
+            artifacts/reports/*/benchmark.json
+            artifacts/reports/*/holdout-*/offline.*

@@ -78,18 +78,15 @@ internal static class PythonPlanner
     {
         if (worker != null && !worker.HasExited) return worker;
         Shutdown();
-        string directory = Path.GetDirectoryName(typeof(PythonPlanner).Assembly.Location);
-        string root = Path.GetDirectoryName(directory);
-        string python = Path.Combine(root, @".venv\Scripts\python.exe");
-        string script = Path.Combine(root, @"python\planner.py");
-        if (!File.Exists(python) || !File.Exists(script))
-            throw new PythonPlannerException("请检查实验目录的 .venv 和 python 目录。");
+        string python, script;
+        if (!RuntimePaths.Current.TryWorker(PythonWorker.Planner, out python, out script))
+            throw new PythonPlannerException("Python 规划不可用，请检查程序目录、.venv 和 python/planner.py。");
         var start = new ProcessStartInfo(python, "-I -X utf8 \"" + script + "\"") {
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root,
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = RuntimePaths.Current.Root,
             RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Utf8
         };
         start.EnvironmentVariables.Clear();
-        start.EnvironmentVariables["SHUANGLING_JOURNAL"] = Path.Combine(directory, "agent-tasks.sqlite3");
+        start.EnvironmentVariables["SHUANGLING_JOURNAL"] = Path.Combine(RuntimePaths.Current.DataDirectory, "agent-tasks.sqlite3");
         start.EnvironmentVariables["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot");
         worker = Process.Start(start);
         Starts++;

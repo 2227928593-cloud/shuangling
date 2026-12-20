@@ -136,7 +136,7 @@ internal static partial class MultiStepTests
         }
     }
 
-    private static async Task<int> Benchmark(string root)
+    private static async Task<int> Benchmark(string root, string outputDir)
     {
         try
         {
@@ -148,7 +148,7 @@ internal static partial class MultiStepTests
                 if (c.category == "privacy") rows.Add(new { c.id, engine = "chat", marker = await Privacy(c.mode) });
                 else foreach (var engine in new[] { "cs", "json", "native" }) rows.Add(await Trial(c, engine));
             }
-            File.WriteAllText(Path.Combine(root, "dist", "benchmark-raw.json"), Json.Serialize(rows));
+            File.WriteAllText(Path.Combine(outputDir, "benchmark-raw.json"), Json.Serialize(rows));
             return 0;
         }
         finally { PythonPlanner.Shutdown(); }

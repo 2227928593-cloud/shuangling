@@ -1,4 +1,4 @@
-﻿param([string]$DataDirectory, [string]$MappedExe, [switch]$OpenBrowser)
+﻿param([string]$DataDirectory, [string]$MappedExe, [switch]$OpenBrowser, [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe")
 
 $ErrorActionPreference = 'Stop'
 
@@ -7,13 +7,13 @@ function Assert-Case($condition, $message) {
 }
 
 if (!$DataDirectory) {
-    $dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
-    $build = Join-Path $dist '大肥龙桌宠.exe'
+    . "$PSScriptRoot\ArtifactPaths.ps1"
+    $build = $Exe
     Assert-Case (Test-Path -LiteralPath $build -PathType Leaf) 'Run build.ps1 first.'
-    $DataDirectory = Join-Path $dist ('launch-wpf-' + [Guid]::NewGuid().ToString('N'))
+    $DataDirectory = Join-Path $testRoot ('launch-wpf-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($DataDirectory)
     try {
-        Copy-Item -LiteralPath $build -Destination $DataDirectory
+        Copy-Item -LiteralPath $build -Destination (Join-Path $DataDirectory '大肥龙桌宠.exe')
         $appDirectory = Join-Path $DataDirectory 'local plain'
         $otherDirectory = Join-Path $DataDirectory 'other'
         [void][IO.Directory]::CreateDirectory($appDirectory)
@@ -50,8 +50,8 @@ internal static class Probe
         Assert-Case ($LASTEXITCODE -eq 0) 'Isolated WPF launch regression failed.'
     } finally {
         $root = [IO.Path]::GetFullPath($DataDirectory)
-        $distRoot = [IO.Path]::GetFullPath($dist) + '\'
-        Assert-Case ($root.StartsWith($distRoot, [StringComparison]::OrdinalIgnoreCase)) 'Test path escaped dist.'
+        $testRootFull = [IO.Path]::GetFullPath($testRoot) + '\'
+        Assert-Case ($root.StartsWith($testRootFull, [StringComparison]::OrdinalIgnoreCase)) 'Test path escaped artifacts/tests.'
         foreach ($name in @('junction', 'local plain')) {
             $link = Join-Path $root $name
             if ((Test-Path -LiteralPath $link) -and ([IO.File]::GetAttributes($link) -band [IO.FileAttributes]::ReparsePoint)) {

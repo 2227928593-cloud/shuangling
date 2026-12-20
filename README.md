@@ -93,7 +93,13 @@ Windows 端负责授权、提交和验证，Python 规划器通过标准输入�
 .\build.ps1
 ```
 
-输出在 `dist\大肥龙桌宠.exe`。程序需要 Windows，素材会嵌入可执行文件。
+默认输出到 `artifacts\大肥龙桌宠.exe`，素材会嵌入可执行文件。开发版按所在目录读取配置，日常版与个人数据保留在 `dist/`。详见[构建、测试与报告目录](docs/M6-B0-B1.md)。
+
+标准工程入口为 [Shuangling.sln](Shuangling.sln)，目标为 .NET Framework 4.8。在 Windows x64 上运行 `./build.ps1 -MSBuild` 生成 `artifacts-msbuild-Release/大肥龙桌宠.exe`。两种构建及其验证方法见 [B2 验收记录](docs/M6-B2.md)。
+
+独立逻辑回归运行 `./tests/test-logic.ps1`，无需构建 WPF 或安装 Python。其他入口与模块归属见 [B4 测试清单](docs/M6-B4.md)。
+
+使用 Python 规划、RapidOCR 或 Codex 监测时，请保留[支持的目录布局](docs/M6-B3.md)。在仓库根目录运行 `./.venv/Scripts/python.exe -I -B python/check_environment.py` 可检查现有环境。自定义输出到其他目录时，程序不会向上搜索 Python。
 
 - `src/` 桌宠源码
 - `assets/` 已整理的角色帧、互动素材和图标

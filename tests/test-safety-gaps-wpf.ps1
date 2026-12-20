@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Exe = "$PSScriptRoot\..\dist\大肥龙桌宠.exe",
+    [string]$Exe = "$PSScriptRoot\..\artifacts\大肥龙桌宠.exe",
     [ValidateSet('u009', 'audit')][string]$Case,
     [string]$DataDirectory
 )
@@ -136,11 +136,11 @@ if ($Case) {
     return
 }
 
-$dist = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
+. "$PSScriptRoot\ArtifactPaths.ps1"
 Assert-Case (Test-Path -LiteralPath $Exe -PathType Leaf) "Executable not found: $Exe"
 
 function Run-ParentCase($name, $lockAudit) {
-    $dir = Join-Path $dist ('safety-wpf-' + $name + '-' + [Guid]::NewGuid().ToString('N'))
+    $dir = Join-Path $testRoot ('safety-wpf-' + $name + '-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($dir)
     $lockStream = $null
     try {
@@ -161,8 +161,8 @@ function Run-ParentCase($name, $lockAudit) {
     } finally {
         if ($null -ne $lockStream) { $lockStream.Dispose() }
         $full = [IO.Path]::GetFullPath($dir)
-        $distFull = [IO.Path]::GetFullPath($dist) + '\'
-        if ($full.StartsWith($distFull, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $full)) {
+        $testRootFull = [IO.Path]::GetFullPath($testRoot) + '\'
+        if ($full.StartsWith($testRootFull, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $full)) {
             Remove-Item -LiteralPath $full -Recurse -Force
         }
     }

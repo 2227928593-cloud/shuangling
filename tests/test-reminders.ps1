@@ -1,14 +1,12 @@
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
-$directory = Join-Path $root ('dist\reminder-tests-' + [Guid]::NewGuid().ToString('N'))
+. "$PSScriptRoot\ArtifactPaths.ps1"
+. "$PSScriptRoot\TestBuild.ps1"
+$directory = Join-Path $testRoot ('reminder-tests-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($directory)
 try {
-    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $framework = Split-Path -Parent $csc
     $binary = Join-Path $directory 'reminder-tests.exe'
-    $files = @('tests\ReminderTests.cs', 'src\ReminderLedger.cs', 'src\ReminderTime.cs',
-               'src\LocalVolume.cs', 'src\LocalFileHandles.cs') | ForEach-Object { Join-Path $root $_ }
-    & $csc /nologo /target:exe /codepage:65001 "/out:$binary" "/reference:$framework\System.Web.Extensions.dll" @files
+    $files = @(Get-TestSources Reminders)
+    & $compiler @testOptions "/out:$binary" @webRefs @files "$PSScriptRoot\ReminderTests.cs"
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile the reminder tests.' }
     & $binary $directory
     if ($LASTEXITCODE -ne 0) { throw 'Reminder storage or timing assertions failed.' }

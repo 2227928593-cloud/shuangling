@@ -11,9 +11,9 @@ if ($Fixture) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$dist = Join-Path $root 'dist'
+. "$PSScriptRoot\ArtifactPaths.ps1"
 $id = 'reminder-wpf-' + [Guid]::NewGuid().ToString('N')
-$directory = Join-Path $dist $id
+$directory = Join-Path $testRoot $id
 $sourceDirectory = Join-Path $directory 'src'
 $assetDirectory = Join-Path $directory 'assets'
 [void][IO.Directory]::CreateDirectory($sourceDirectory)
@@ -48,6 +48,8 @@ function Wait-Checkpoint($proc, $location) {
 try {
     Get-ChildItem -LiteralPath (Join-Path $root 'src') -File -Filter '*.cs' |
         Copy-Item -Destination $sourceDirectory
+    Copy-Item -LiteralPath "$root\src\BuildInputs.ps1" -Destination $sourceDirectory
+    Copy-Item -LiteralPath "$root\src\Modules" -Destination $sourceDirectory -Recurse
     Get-ChildItem -LiteralPath (Join-Path $root 'assets') -File |
         Copy-Item -Destination $assetDirectory
     Copy-Item -LiteralPath (Join-Path $root 'build.ps1') -Destination $directory
@@ -62,7 +64,7 @@ try {
 
     & $winPS -NoProfile -ExecutionPolicy Bypass -File (Join-Path $directory 'build.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'M2 WPF fixture did not compile.' }
-    $instrumented = Join-Path $directory 'dist\大肥龙桌宠.exe'
+    $instrumented = Join-Path $directory 'artifacts\大肥龙桌宠.exe'
     foreach ($test in 'basic','cancel','storage','power','policy','local') {
         $location = Join-Path $directory $test
         [void][IO.Directory]::CreateDirectory($location)
@@ -124,7 +126,7 @@ try {
     } finally { $env:SHUANGLING_REMINDER_CRASH_FIXTURE = $originalStage }
 } finally {
     $resolved = (Resolve-Path -LiteralPath $directory).ProviderPath
-    $expected = Join-Path (Resolve-Path -LiteralPath $dist).ProviderPath $id
+    $expected = Join-Path (Resolve-Path -LiteralPath $testRoot).ProviderPath $id
     if ($resolved -ne $expected) { throw "Unexpected fixture cleanup target: $resolved" }
     Remove-Item -LiteralPath $resolved -Recurse -Force
 }

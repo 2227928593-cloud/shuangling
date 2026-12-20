@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -11,7 +10,7 @@ internal sealed partial class ShuanglingDesktop
 {
     private const int DaySleep = 300000;
     private const int NightSleep = 120000;
-    private readonly string lifeOffFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "desktop-pet.life-off");
+    private readonly string lifeOffFile = Path.Combine(RuntimePaths.Current.DataDirectory, "desktop-pet.life-off");
     private readonly MenuItem moodMenu = new MenuItem { IsEnabled = false };
     private readonly ScaleTransform breathing = new ScaleTransform(1, 1, 72, 139);
     private readonly RotateTransform seatedTurn = new RotateTransform();

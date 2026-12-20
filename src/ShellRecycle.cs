@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -70,7 +69,7 @@ internal sealed partial class ShuanglingDesktop
 
     private static string ShellCommand()
     {
-        return "\"" + Assembly.GetExecutingAssembly().Location + "\" " + ShellRecycleArgument + " \"%1\"";
+        return "\"" + RuntimePaths.Current.Executable + "\" " + ShellRecycleArgument + " \"%1\"";
     }
 
     private static bool ShellVerbEnabled()
@@ -94,7 +93,7 @@ internal sealed partial class ShuanglingDesktop
                 using (var key = Registry.CurrentUser.CreateSubKey(ShellVerb))
                 {
                     key.SetValue(null, "让大肥龙删除");
-                    key.SetValue("Icon", "\"" + Assembly.GetExecutingAssembly().Location + "\",0");
+                    key.SetValue("Icon", "\"" + RuntimePaths.Current.Executable + "\",0");
                     key.SetValue("MultiSelectModel", "Single");
                     using (var command = key.CreateSubKey("command"))
                         command.SetValue(null, ShellCommand(), RegistryValueKind.String);
