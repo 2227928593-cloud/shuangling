@@ -247,8 +247,9 @@ internal sealed class RapidOcrLocalImageOcr : ILocalImageOcr
         if (old == null) return;
         try
         {
-            old.StandardInput.WriteLine("{\"cmd\":\"quit\"}");
-            old.StandardInput.Flush();
+            byte[] quitBytes = Utf8.GetBytes("{\"cmd\":\"quit\"}\n");
+            old.StandardInput.BaseStream.Write(quitBytes, 0, quitBytes.Length);
+            old.StandardInput.BaseStream.Flush();
             old.StandardInput.Close();
             if (!old.WaitForExit(600)) KillProcess(old);
         }
@@ -291,10 +292,11 @@ internal sealed class RapidOcrLocalImageOcr : ILocalImageOcr
         {
             Process proc = EnsureWorker(pythonExe, scriptPath);
             int timeoutMs = warmedUp ? 15000 : 25000;
-            string requestLine = "{\"png_base64\":\"" + pngBase64 + "\"}";
+            string requestLine = "{\"png_base64\":\"" + pngBase64 + "\"}\n";
+            byte[] requestBytes = Utf8.GetBytes(requestLine);
 
-            await proc.StandardInput.WriteLineAsync(requestLine).ConfigureAwait(false);
-            await proc.StandardInput.FlushAsync().ConfigureAwait(false);
+            await proc.StandardInput.BaseStream.WriteAsync(requestBytes, 0, requestBytes.Length).ConfigureAwait(false);
+            await proc.StandardInput.BaseStream.FlushAsync().ConfigureAwait(false);
 
             var readTask = proc.StandardOutput.ReadLineAsync();
             if (await Task.WhenAny(readTask, Task.Delay(timeoutMs)).ConfigureAwait(false) != readTask)

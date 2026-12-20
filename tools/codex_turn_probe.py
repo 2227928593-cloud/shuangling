@@ -150,7 +150,7 @@ class Probe:
 
 def desktop(folder):
     # Only display labels and state codes cross back to WPF. IDs stay in this process.
-    project = base64.b64decode(input(), validate=True).decode("utf-8")
+    project = base64.b64decode(input().lstrip("\ufeff"), validate=True).decode("utf-8")
     items = candidates(folder, project)
     names = []
     for item, (thread, turn) in zip(items, labels(items)):

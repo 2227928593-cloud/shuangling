@@ -52,9 +52,13 @@ internal sealed partial class ShuanglingDesktop
         finally { worker.Dispose(); }
     }
 
+    private static readonly UTF8Encoding TurnUtf8 = new UTF8Encoding(false, true);
+
     private static async Task<string> TurnRequest(Process worker, string command)
     {
-        await worker.StandardInput.WriteLineAsync(command);
+        byte[] bytes = TurnUtf8.GetBytes(command + "\n");
+        await worker.StandardInput.BaseStream.WriteAsync(bytes, 0, bytes.Length);
+        await worker.StandardInput.BaseStream.FlushAsync();
         var read = worker.StandardOutput.ReadLineAsync();
         if (await Task.WhenAny(read, Task.Delay(3000)) != read) throw new TimeoutException();
         return await read;
