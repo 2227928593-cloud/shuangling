@@ -1,41 +1,115 @@
 # 霜铃 Personal Agent 开发交接报告
 
-2026-12-19 · Windows x64 · 面向下一位开发者或 Codex
+2026-12-20 · Windows x64 · 面向下一位开发者、Codex 或 AI Agent
 
-## 当前交接 · M6 B0～B5 与托管 CI 全绿收口（2026-12-20）
+## 当前交接（2026-12-20 · M6 B0～B5 与托管 CI 全绿收口）
 
-**从 `shuangling-python-v2` 的当前工作区接手。** 霜铃是 C# WPF 桌宠，负责交互、本地工具、权限审批与执行验证。Python 负责可选规划、本地 MCP、OCR 和 Codex 轮次探针。工程化 B0～B5、菜单「坐到窗口边缘」选窗修复、以及 4 项托管 `windows-2022` 跨环境兼容修复均已完成本机与 GitHub Actions 托管 CI 双重验收，并同步对齐至 `experiment/python-agent-v2` 与 `main`。版本区分、常用命令与托管 CI 边界详见 [开发与交付指南](DEVELOPMENT.md)。
+**接手入口：`D:\Codex_Work\霜铃personal_agent\shuangling-python-v2`。**  
+霜铃是 C# WPF 桌宠，负责交互、本地工具、权限审批与执行验证；Python 负责可选规划、本地 MCP、离线 RapidOCR 和 Codex 轮次探针。截至 2026-12-20，原定 **M0～M5 主线、贴图与坐窗功能、M6 B0～B5 工程化收口、以及 GitHub Actions 托管 `windows-2022` CI 首次全绿验收** 均已完成。
 
-### 当前版本与日常运行实例
+### 接手速查（当前基线与运行状态）
 
-- 分支：`experiment/python-agent-v2` 与 `main` 同步对齐并推送至 `origin`（`shuangling-python-v2` 是挂在 `../shuangling/.git` 下的 worktree，**严禁删除 `../shuangling/`**）。
-- **基线提交 `10db01a`**（M6 B0～B4 + 坐窗选边与最大化放置修复）：本地全量 `tests/test-v2.ps1 -Wpf` 通过（Run ID `70f52f75-7eca-4cb2-842c-5fa988adfd63`，隔离 EXE SHA-256 `7403DF70AECBD8254FDF8DD861A55B266B7827B50D9563EA36F276BCD396D25F`，耗时 2m31s），含 `PASS window seat selection, edge placement, full work area, leave and timeout`。
-- **托管 CI 全绿验收（`71a1dc6`）**：GitHub Actions `Windows offline replay` Run `#17`（ID `50571342836`，https://github.com/2227928593-cloud/shuangling/actions/runs/50571342836 ）在 `windows-2022` 托管 runner 上 **13/13 步骤全部通过**（耗时 `2m 23s`，0 错误，上传工件 `offline-scores` `35.5 KB`），并顺带修复了 cp65001 stdin UTF-8 BOM（`3d0907d`）、Windows Server 15.6ms NTFS `ChangeTime` 刻度（`54604f2`）、.NET 4.8 Targeting Pack 重复 Facade 与 `System.Net.Http 4.0.0.0` 绑定（`d686082`、`71a1dc6`）及确定性图标像素对照。
-- **日常运行实例与 `dist/` 清理**：当前运行与唯一登录自启为 `dist/大肥龙桌宠-V2-00C99469.exe`（完整 SHA-256 `00C994692B49DFA9367BA50C3164445365783FA8D5B7F654F514592C6D1098A8`），2026-12-20 早核实自然登录已单实例拉起（PID `11400`，带 `--login`）。已清理 `dist/` 旧测试残留与 5 个更早回退 EXE（释放 **29.3 MB**），现仅保留 4 项：`大肥龙桌宠-V2-00C99469.exe`、`大肥龙桌宠-V2-BA3AD653.exe`（回退备份）、`companion.json` 与 `agent-audit.log`。
-
-### 已完成的工程化工作
-
-| 阶段 | 接手时需要知道的变化 |
+| 维度 | 当前已核实状态 |
 |---|---|
-| [B0 / B1](M6-B0-B1.md) | 复现基线，开发构建、测试程序、报告与日常数据分开存放 |
-| [B2](M6-B2.md) | 默认保留 Framework64 csc，可通过 [Shuangling.sln](../Shuangling.sln) 构建 .NET Framework 4.8 程序（已兼容有/无 4.8 Targeting Pack 两类机器） |
-| [B3](M6-B3.md) | 固定 Python 解释器、三个入口和支持的目录布局。8 项直接依赖、76 项锁定依赖。任意自定义目录不会向上搜索 Python |
-| [B4](M6-B4.md) | 统一测试编译清单，增加独立逻辑入口。路径、截图与 OCR、Codex 状态三组分别做过回退演练。留出评测仅在测试编译时启用计量代码 |
-| [B5](M6-B5.md) | `test-v2.ps1` 支持 `-RunId`；`test-build-parity.ps1` 兼容 PS 5.1 & 7+；新增 `prepare-release.ps1`（白名单 + `BUILD_METADATA.json` + `SHA256SUMS.txt`）、`test-release-package.ps1`、`summarize-ci.ps1` 与 [DEVELOPMENT.md](DEVELOPMENT.md)；升级 [offline.yml](../.github/workflows/offline.yml)，完成干净副本复现与 GitHub Actions `windows-2022` 首次全绿实跑（Run `#17`） |
+| Git 分支与同步 | `experiment/python-agent-v2`、`main` 与远端 `origin` 已对齐至 `3f9e8b7`（本交接文档更新前），工作区干净 |
+| 日常运行实例 | `dist/大肥龙桌宠-V2-00C99469.exe`（完整 SHA-256 `00C994692B49DFA9367BA50C3164445365783FA8D5B7F654F514592C6D1098A8`） |
+| 开机登录自启 | 全系统仅 **1 个**启动项：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` → `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-00C99469.exe" --login`；2026-12-20 早自然登录实测单实例拉起（PID `11400`，无旧版残留） |
+| `dist/` 保留清单 | 仅剩 4 个文件：`大肥龙桌宠-V2-00C99469.exe`（日常版）、`大肥龙桌宠-V2-BA3AD653.exe`（最近 1 个回退备份）、`companion.json`、`agent-audit.log` |
+| 托管 CI 实跑 | `Windows offline replay` Run `#17`（ID `50571342836`，提交 `71a1dc6`）**13/13 步骤全绿通过**（`2m 23s`，0 错误，工件 `offline-scores` `35.5 KB`） |
+| 关键操作红线 | ① `shuangling-python-v2` 是挂在 `../shuangling/.git` 下的 Git worktree，**严禁删除 `../shuangling/`**；② 开发构建、测试与打包**严禁写入、清空或覆盖 `dist/`**；③ 详细版本区分与命令见 [开发与交付指南](DEVELOPMENT.md) |
 
-### B5 验收证据摘要
+---
 
-- **干净源码副本**（226 文件，不含 `.git/`、`dist/`、`.venv/`，Run ID `2f55922a-f23c-47e0-8c4a-6d6a16b31dbf`，耗时 2m11s，退出码 `0`）：`csc`（`6B45B6C3`）/ `MSBuild`（`8F03314C`）契约对照、Benchmark `100/100`（`benchmark.json` SHA-256 `B27D7B4A042D0572C3FD34793512BA67E893CB011664B579EC376AE53EC30DEF`）、Holdout B/B2/B3、17 项发布包白名单与 `SHA256SUMS.txt` 全过，未生成 `dist/`。
-- **托管 CI**（Run `#17` / `50571342836` @ `71a1dc6`）：全新联网 `.venv` 安装 + 非 WPF 离线回归 + MSBuild 对照 + 三套 Holdout + 发布包核验 + `dist/` 零写入检查全过（`2m 23s`，`offline-scores` `35.5 KB`）。详情见 [M6-B5.md](M6-B5.md)。
+### 一、现阶段干了什么
 
-### 仍待处理与后续候选方向
+#### 1. 核心产品与安全主线（M0～M5 + 桌宠实用增强，均已合入 `main`）
+- **Agent 运行时与安全治理（M0～M5）**：完成出网闸门、可靠本地提醒（M2）、统一任务生命周期/执行验证/中断恢复（M3）、限定本地读写与专注串联（M4）、以及四层记忆隔离/撤销授权/清空对话历史（M5，详见 [M5.md](learning/M5.md)）和安全契约 P1 缺口补测（`F-001`～`F-004`、`U-009`～`U-012`）。
+- **本地 Codex 任务监测（M4.6 / M4.7）**：支持窗口 UIA 监测与只读本机 SQLite 轮次监测（[codex_turn_probe.py](../tools/codex_turn_probe.py)），已完成 30 分钟稳定性与 5/5 自然结束提醒实测（均值 4.04 秒）。
+- **纯净截图贴图与本地离线 OCR（`Alt+S`）**：完成 1:1 点对点无遮挡贴图（无悬浮按钮条）、静默后台 RapidOCR PP-OCRv6（`WindowsLocalImageOcr` 兜底）、默认直接划词选字、以及右键「发到聊天框草稿 / 填入明日待办预览」受控本地联动（零自动出网、确认前零写盘）。
+- **「坐到窗口边缘」选窗与最大化放置修复（`10db01a`，已上线日常版 `00C99469`）**：修复点菜单后未继续等待选窗的问题，改为 10 秒内左键点选任意目标窗口（含点击窗口内子控件通过 `GetAncestor` 归属顶层窗口），最大化窗口外侧放不下时改坐底边内侧，并补齐自动化断言于 [test-ui-navigation.ps1](../tests/test-ui-navigation.ps1)。
 
-1. **新功能/架构方向（均按需立项）**：
-   - 新增受控只读能力（如白名单目录关键字检索或新的本地只读 MCP，须先写安全评审再动手）；
-   - 继续将 `src/` 顶层其余文件按领域迁入 `src/Modules/`，或评估 .NET 8 LTS 迁移兼容性；
-   - 推进情景/语义记忆治理或桌宠日常体验打磨（若需在日常版纳入 `3d0907d` 的 cp65001 stdin BOM 修复，可按需重新构建并切换日常 EXE）。
-2. **实机体验与自然样本**：`00C99469` 的 `Alt+S` 纯净贴图/联动与「坐到窗口边缘」日常手测；Codex 轮次监测仍缺自然失败（0/5）、中断（0/3）与勿扰期结束样本；审批提醒保持关闭。
-3. **环境/权限受限未验项**：文件和程序符号链接、映射盘仍缺实测；真实付费模型评测暂停，历史 32,768 Token 预留未结算。下方历史记录如有冲突，以本节为准。
+#### 2. M6 B0～B5 工程化体系建设（`10db01a`、`ce2ddfa`）
+| 阶段 | 已落地的工程能力 | 详细记录 |
+|---|---|---|
+| **B0 / B1** | 建立回归基线；开发构建（`artifacts/`）、测试程序与报告（`artifacts/tests/<RunId>/`、`artifacts/reports/<RunId>/`）与日常个人目录（`dist/`）彻底隔离 | [M6-B0-B1.md](M6-B0-B1.md) |
+| **B2** | 新增标准工程 [Shuangling.sln](../Shuangling.sln) 与 [Shuangling.Desktop.csproj](../src/Shuangling.Desktop.csproj)（.NET Framework 4.8），保留默认 `csc` 同时通过 `-MSBuild` 双构建契约对照 | [M6-B2.md](M6-B2.md) |
+| **B3** | 新增 [RuntimePaths.cs](../src/Modules/Infrastructure/RuntimePaths.cs) 固定 EXE/数据目录与 Python worker 定位（禁止向上搜索与穿过重解析点）；新增 [requirements.in](../python/requirements.in)（8 项直接 / 76 项锁定）与只读检查 [check_environment.py](../python/check_environment.py) | [M6-B3.md](M6-B3.md) |
+| **B4** | 统一构建与测试编译清单（[BuildInputs.ps1](../src/BuildInputs.ps1)、[TestBuild.ps1](../tests/TestBuild.ps1)），新增无需 Python/WPF 的独立逻辑测试入口 [test-logic.ps1](../tests/test-logic.ps1)，将 `Capture`、`CodexWatch`、`Infrastructure` 迁入 `src/Modules/` 并完成三组回退演练 | [M6-B4.md](M6-B4.md) |
+| **B5** | `test-v2.ps1` 支持 `-RunId`；[test-build-parity.ps1](../tests/test-build-parity.ps1) 兼容 PS 5.1 & 7+；新增受控发布打包脚本 [prepare-release.ps1](../tools/prepare-release.ps1)（15 项白名单 + `BUILD_METADATA.json` + `SHA256SUMS.txt` + 禁入项审计 + `dist/` 拒写）及守卫测试 [test-release-package.ps1](../tests/test-release-package.ps1)；新增 [summarize-ci.ps1](../tools/summarize-ci.ps1)、[DEVELOPMENT.md](DEVELOPMENT.md) 并升级 [offline.yml](../.github/workflows/offline.yml)，在 226 文件干净源码副本中完成全链路复现（Run ID `2f55922a-f23c-47e0-8c4a-6d6a16b31dbf`，`2m 11s`，Benchmark `100/100`） | [M6-B5.md](M6-B5.md) |
+
+#### 3. 托管 CI 首次全绿与跨环境真实缺陷修复（`b156535`～`71a1dc6`）
+推送触发 GitHub Actions `windows-2022` 托管 runner 后，连带排查并修复了 4 项本机中文非 Targeting Pack 环境下未暴露的真实问题，最终在 **Run `#17`**（https://github.com/2227928593-cloud/shuangling/actions/runs/50571342836 ，提交 `71a1dc6`）实现 **13/13 步骤首次全绿通过**：
+1. **UTF-8 控制台（cp65001）stdin BOM 缺陷（`3d0907d`）**：.NET Framework 4.8 在 cp65001 下 `Process.Start()` 会往重定向 stdin 写入前置 `\uFEFF`，导致 RapidOCR 与 Codex 轮次探针解析失败；已将 [LocalImageOcr.cs](../src/Modules/Capture/LocalImageOcr.cs) 与 [CodexTurnUi.cs](../src/CodexTurnUi.cs) 改为 `BaseStream` 无 BOM 写入，并在 [local_ocr.py](../python/local_ocr.py) 与 [codex_turn_probe.py](../tools/codex_turn_probe.py) 剥离前置 `\uFEFF`（本地 `chcp 65001` 下全套 `test-v2.ps1 -SkipWinOcr` 与 `test-codex-turn-wpf.ps1` 实测通过）。
+2. **Windows Server 15.625 ms NTFS `ChangeTime` 刻度竞态（`54604f2`）**：在 [LaunchPresetTests.cs](../tests/LaunchPresetTests.cs) 与 [FileToolTests.cs](../tests/FileToolTests.cs) 的 3 处 `U-012` 用例前补充 `Thread.Sleep(25)` 跨越粗粒度时钟刻度。
+3. **.NET Framework 4.8 Targeting Pack 兼容与单 EXE 契约一致（`d686082`、`71a1dc6`）**：[Shuangling.Desktop.csproj](../src/Shuangling.Desktop.csproj) 条件隔离 Facade 引用消除 `CS1703`/`MSB3247`，并将 `System.Net.Http` 固定绑定至收件箱 `4.0.0.0`（避免无 `app.config` 时漂移到 `4.2.0.0`）；[test-build-parity.ps1](../tests/test-build-parity.ps1) 改用确定性 RGBA 像素哈希替代受 GDI 填充字节波动的 `Icon.Save()`。
+4. **字体回退与单行 CI 诊断（`b156535`、`2e36118`、`8bcbd77`、`14b8e41`）**：完善 [test_local_ocr.py](../python/test_local_ocr.py) 与 [PinOcrTests.cs](../tests/PinOcrTests.cs) 无中文字体回退，并让工作流与构建/测试脚本透传单行错误注解。
+
+#### 4. 日常运行环境收口
+- 将日常版切换为 `dist/大肥龙桌宠-V2-00C99469.exe`，核查全系统启动项（注册表 Run/RunOnce、HKLM/WOW6432Node、Startup 文件夹、计划任务）确认**仅 1 个生效启动项**，且自然登录实测单实例拉起。
+- 清理 `dist/` 历史测试残留与更早的 5 个旧回退 EXE，净释放 **29.3 MB**，保留当前版 `00C99469`、最近回退版 `BA3AD653` 及个人配置。
+
+---
+
+### 二、还没干什么（当前未完成 / 未验证 / 暂缓项）
+
+1. **日常运行 EXE 尚未包含 `3d0907d` 的 cp65001 修复**
+   - 当前日常运行的 `dist/大肥龙桌宠-V2-00C99469.exe` 构建于 `10db01a`（在 `3d0907d` 之前）。在当前中文 GBK 系统下使用不受影响，但若未来开启 Windows 全局 UTF-8（cp65001）区域设置，需基于 `main` 最新代码重新构建并替换日常 EXE。
+2. **日常实机体验与自然运行样本仍有欠项**
+   - `00C99469` 的 `Alt+S` 纯净贴图/划词/右键受控联动及「坐到窗口边缘」选窗放置，待日常桌面持续使用反馈细节体验；
+   - Codex 本地轮次监测（M4.7.4）仍缺自然发生的**失败样本（0/5）**、**中断样本（0/3）**及**勿扰期间任务自然结束**样本（不人为造错或额外耗模型）；审批提醒因本机 SQLite 无可信轮次级信号，继续保持关闭。
+3. **托管 CI 与交互桌面边界未合拢项**
+   - 托管 CI（`windows-2022`）仅覆盖非 WPF 构建、对照、评测与打包；全套隔离 WPF（`test-v2.ps1 -Wpf`）、Windows 内置 OCR 中文语言包兜底、多屏 DPI/高对比度肉眼核对与真实系统睡眠/音频仍依赖本机交互桌面执行（最近一次全套 `-Wpf` 复验在 `10db01a`，Run ID `70f52f75-7eca-4cb2-842c-5fa988adfd63`；若后续改 UI 代码需补跑）。
+   - GitHub Actions 当前有 1 条 Node.js 20 弃用平台告警（`actions/checkout@v4`、`setup-python@v5`、`upload-artifact@v4` 已被平台自动切至 Node 24 运行），暂未升级 action 大版本；且未登录查看页面时 Run Summary 未展示 Job Summary 块（`ci-summary.md` 已随 `offline-scores` 工件正常上传）。
+4. **环境/权限受限未验项**
+   - `U-005`～`U-008` 中的真实文件/可执行程序符号链接与真实映射盘仍缺实测（硬链接与目录联接已实测通过）；
+   - 传统 .NET Framework 路径长度限制（深目录 > 260 字符曾触发 `PathTooLongException`），工作与测试目录需保持较短路径。
+5. **明确暂停或尚未立项的能力**
+   - **真实付费模型评测暂停**：历史 B 方案 32,768 Token 预留未结算，`-Live` 开关保持禁用；未获用户明确新预算与单独授权前不得触发真实模型评测。
+   - **后续产品/架构演进尚未立项**：包括新增受控只读工具（如白名单目录关键字检索或更多本地只读 MCP）、将 `src/` 顶层其余 70+ 个文件按领域迁入 `src/Modules/`、.NET 8 LTS 迁移评估、情景/语义/程序性长期记忆体系、以及 Browser/Office/多 Agent 能力。
+
+---
+
+### 三、之后准备干什么（优先级路线与接手建议）
+
+#### P0 · 近期轻量收口（按需触发）
+1. **日常体验观察与快速修缮**：继续在 `00C99469` 上日常使用 `Alt+S` 贴图联动和「坐到窗口边缘」；若发现交互微调点，或希望让日常版同步包含 `3d0907d`（cp65001 stdin 修复），基于最新 `main` 跑完 `tests/test-v2.ps1 -Wpf` 后构建新版本化 EXE 替换日常版并保留 `00C99469` 作回退。
+2. **随自然使用补齐 M4.7.4 样本**：日常使用 Codex 若自然出现失败、中断或勿扰期完成，按取证脚本记录匿名延迟与提醒次数。
+
+#### P1 · 下一阶段主线候选（立项前需用户选定方向）
+1. **方向 1 · 新增受控只读能力（推荐产品演进）**
+   - 优先考虑在现有 `file-roots.json` 白名单与零出网边界内新增高价值本地只读工具（例如**白名单目录关键字检索**或**新的只读本地 MCP 服务**）；
+   - **硬性前置**：动手编码前必须先写安全评审（明确触发条件、允许读取范围、取消方式、防越权/防注入边界与隔离测试矩阵）。
+2. **方向 2 · 工程架构深化**
+   - 延续 M6-B4 模式，将 `src/` 顶层剩余核心文件按领域（如 `Agent/`、`Memory/`、`Companion/`、`Todo/`、`UI/`）分批迁入 `src/Modules/`，每批保留回退验证与双构建对照；
+   - 或先做 **.NET 8 / LTS 迁移可行性评估**（重点核查 WinRT OCR、WPF/WinForms 互操作、UIA 兼容性及单文件发布体积与启动耗时，不贸然切换）。
+3. **方向 3 · 记忆与上下文治理演进**
+   - 按 [架构评审报告](shuangling_architecture_review.md) 第 4 阶段，在现有 M5 四层隔离与撤销边界基础上，评估可控的情景/语义记忆整理、过期策略与本地检索质量评测（默认不扩大模型出网披露）。
+
+#### P2 · 长期与按需事项
+- **CI 维护**：后续确认新版官方 GitHub Actions（原生 Node 24）稳定后，择机升级 `offline.yml` 中的 action 版本消除平台告警。
+- **真实模型评测恢复**：仅在用户明确新预算、历史 32,768 Token 预留口径并单独授权后重启。
+
+#### 接手最小复验命令（在 `shuangling-python-v2` 根目录）
+Windows PowerShell 5.1 若受 ExecutionPolicy 限制，给 `.ps1` 加上 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`：
+
+```powershell
+# 1. 快速独立逻辑校验（无需 Python/WPF）
+./tests/test-logic.ps1
+
+# 2. 环境与双构建契约对照
+./.venv/Scripts/python.exe -I -B python/check_environment.py
+./build.ps1
+./build.ps1 -MSBuild
+./tests/test-build-parity.ps1 -LegacyExe ./artifacts/大肥龙桌宠.exe -ProjectExe ./artifacts-msbuild-Release/大肥龙桌宠.exe
+
+# 3. 交互桌面全量离线 + 隔离 WPF 回归（不触碰 dist/）
+./tests/test-v2.ps1 -Wpf
+
+# 4. 受控发布包白名单与 SHA-256 守卫测试
+./tests/test-release-package.ps1
+```
+
+> 下方历史交接记录保留作审计与追溯档案；若与本节存在口径差异，一律以本节为准。
 
 ## 历史交接 · 2026-12-19（BA3AD653 上线时的状态）
 
