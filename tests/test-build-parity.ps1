@@ -81,11 +81,24 @@ function Read-BuildContract([string]$path) {
         throw "Unexpected application entry point: $file"
     }
     $icon = [Drawing.Icon]::ExtractAssociatedIcon($file)
-    $buffer = New-Object IO.MemoryStream
+    $bmp = $icon.ToBitmap()
     try {
-        $icon.Save($buffer)
-        'Icon ' + (Get-BytesSha256Hex $buffer.ToArray())
-    } finally { $buffer.Dispose(); $icon.Dispose() }
+        $pixels = New-Object byte[] ($bmp.Width * $bmp.Height * 4)
+        $idx = 0
+        $nonZero = 0
+        for ($y = 0; $y -lt $bmp.Height; $y++) {
+            for ($x = 0; $x -lt $bmp.Width; $x++) {
+                $c = $bmp.GetPixel($x, $y)
+                $pixels[$idx++] = $c.A
+                $pixels[$idx++] = $c.R
+                $pixels[$idx++] = $c.G
+                $pixels[$idx++] = $c.B
+                if ($c.A -ne 0) { $nonZero++ }
+            }
+        }
+        if ($nonZero -eq 0) { throw "Empty extracted icon: $file" }
+        'Icon ' + (Get-BytesSha256Hex $pixels)
+    } finally { $bmp.Dispose(); $icon.Dispose() }
 
     $assembly.GetReferencedAssemblies() | ForEach-Object { 'Reference ' + $_.FullName }
     $resources = $assembly.GetManifestResourceNames()
