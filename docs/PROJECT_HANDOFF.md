@@ -2,7 +2,55 @@
 
 2026-12-20 · Windows x64 · 面向下一位开发者、Codex 或 AI Agent
 
-## 当前交接（2026-12-20 · M6 B0～B5 与托管 CI 全绿收口）
+## 当前交接（2026-12-20 午后 · M7 受控只读文件检索 + 截图直复/排版还原与 OCR 三大修复上线）
+
+**接手入口：`D:\Codex_Work\霜铃personal_agent\shuangling-python-v2`。**  
+在早间基线 `f26e4c8`（M0～M5、M6 B0～B5 与托管 CI Run `#17` 全绿）之上，2026-12-20 午后连续完成三项高质量交付并已切换至最新日常版 `19344EEC`：
+
+### 接手速查（当前基线与运行状态）
+
+| 维度 | 当前已核实状态 |
+|---|---|
+| Git 分支与同步 | 本轮提交后 `experiment/python-agent-v2`、`main` 与远端 `origin` 保持对齐；本机日常部署规则与脚本（`AGENTS.md`、`tools/deploy-daily.ps1`）留在本地私有排除，不上传 GitHub |
+| 日常运行实例 | `dist/大肥龙桌宠-V2-19344EEC.exe`（完整 SHA-256 `19344EECD3F1EB0262A04D21069FEE7EBC382ADD13614526BF86B25B6ECE5CC1`，跨命令核实单实例存活 PID `29684`） |
+| 开机登录自启 | 全系统仅 **1 个**启动项：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` → `"D:\Codex_Work\霜铃personal_agent\shuangling-python-v2\dist\大肥龙桌宠-V2-19344EEC.exe" --login`（回读一致） |
+| `dist/` 保留清单 | 仅 4 项：`大肥龙桌宠-V2-19344EEC.exe`（当前日常版）、`大肥龙桌宠-V2-5C6A4153.exe`（最近 1 个回退备份）、`companion.json`（`ECCDBC50`）、`agent-audit.log`（`EB30F6F6`） |
+| 关键操作红线 | ① 严禁删除 `../shuangling/`（共享 `.git` 对象库）；② 开发/构建/测试/打包严禁写入或清空 `dist/`；③ `-Live` 真实付费模型评测继续禁用 |
+
+### 本轮已完成事项
+
+1. **截图一键复制文字、OCR 版式还原与三大识别痛点修复**：
+   - **截图选区一键直复文字**（[ScreenCapture.cs](../src/Modules/Capture/ScreenCapture.cs)、[CaptureFeatures.cs](../src/CaptureFeatures.cs)、[PinImageWindow.cs](../src/PinImageWindow.cs)）：截图操作条新增「复制全部文字」（`CaptureAction.CopyText` → `CopyCapturedTextAsync`），无需贴图即可离线识别并复制；
+   - **OCR 版式保真拼接**（[LocalImageOcr.cs](../src/Modules/Capture/LocalImageOcr.cs)）：`JoinAll` / `JoinSelection` 支持行首多级缩进聚类对齐、空行保留、宽间距表格列对齐、`HasLeadingSpace` 词距保护（`HasLeadingSpace == false` 时不误插宽间距空格）与 `—`（`U+2014`）无空格拼接；
+   - **两阶段水平无损 OCR 与三大痛点根治**（[local_ocr.py](../python/local_ocr.py)、[test_local_ocr.py](../python/test_local_ocr.py)、[PinOcrTests.cs](../tests/PinOcrTests.cs)、[test-pin-ocr-wpf.ps1](../tests/test-pin-ocr-wpf.ps1)）：
+     - 将 `Det.limit_type` 由 `"min"`（`736`）改为 `"max"`（`1920`）并补单行紧框墨水兜底，彻底消除窄条连续大写字母（`ABCDEFGHIJKLMNOPQRSTUVWXYZ`、`QWERTYUIOP`、`OUTBOUND_POLICY` 等）被拉爆至 `5000+ px` 导致的 DBNet 失明；
+     - 改为 `use_det=True, use_rec=False` 检框 → 同行重叠及墨水间隙合并（表格空白列保持分离）→ 轴对齐无损裁剪（窄框独立识别避免零填充污染、普通行底部自适应延伸包住 `_`）→ 批量 `recognize_txt` + `calc_word_boxes`，解决 `——` 变空格与下划线常量断裂；
+     - 基于最外侧像素行笔画切口密度、行内峰值比值、完整参考行高与置信度，自动过滤上下边缘被裁切的残行与左右孤立半字碎片，同时 0px 紧贴完整单行/多行 0% 误杀。
+2. **M7 方向 1 · 白名单目录受控关键字检索（`search_text_files`）**：
+   - **前置安全评审与契约增补**：新增 [M7-file-search-security-review.md](M7-file-search-security-review.md)（8 类威胁模型、8 项有界限额、12 条宪法核对与 `FS-01`～`FS-14` 测试矩阵），同步更新 [agent-safety-contract.md](agent-safety-contract.md) 与 [DEVELOPMENT.md](DEVELOPMENT.md)；
+   - **纯 C# 5.0 本地内核句柄链实现（零新增跨进程 IPC / Python 依赖 / 发布白名单变动）**：
+     - [LocalFileHandles.cs](../src/LocalFileHandles.cs)：新增句柄栈 `Frame` / `CaptureFrame` / `RestoreFrame` / `PushChild`，保持 `O(MaxDepth)` 恒定内核句柄全程锁住祖先目录链防重解析点/TOCTOU 逃逸；
+     - [FileSearchEngine.cs](../src/Modules/Files/FileSearchEngine.cs)：实现第 12 个内置只读工具 `search_text_files`（纯字面量禁正则、关键字 `1..120` 字禁控制字符、深度 `8` / 条目 `2000` / 文件 `200` / 单文件 `1 MiB` / 总读 `4 MiB` / 命中 `100` / 单文件 `10` / 代理对安全摘要 `120` 字、`TryPublish` `ChangeTime` 复查、防伪造 `SelectMatch`）；
+     - [FileTools.cs](../src/FileTools.cs)、[AgentTools.cs](../src/AgentTools.cs)：复用白名单扩展名、二进制魔数与严格 UTF-8 解码，注册 `ToolMetadata.SearchTextFiles`（`CanReturnResultToModel = false`）；
+     - [FileToolUi.cs](../src/FileToolUi.cs)、[PersonalityUi.cs](../src/PersonalityUi.cs)：新增精确意图「搜索文件」（带尾缀输入本地拦截）、独立受控搜索窗口 `ShowFileSearchWindow`（10 秒硬超时、取消/切根/关窗即时中止、选中命中走独立 `read_text_file` 权限复查预览）及「更多操作 → 搜索白名单文件…」入口，零改动原有 `ShowFileBrowser` 与托盘/右键顶层 9 项菜单。
+3. **全量自动化验收与日常版切换**：
+   - [TestBuild.ps1](../tests/TestBuild.ps1) 接入 `Files` 模块；[FileToolTests.cs](../tests/FileToolTests.cs) 补齐 `FS-01`～`FS-08` 无头单测与模型零出网边界；新增 [test-file-search-wpf.ps1](../tests/test-file-search-wpf.ps1)（`FS-09`～`FS-14`）并随 `test-file-tools-wpf.ps1` 接入 [test-v2.ps1](../tests/test-v2.ps1) `-Wpf`；
+   - 已全绿通过：双构建（`csc` + `MSBuild Release`）与 `test-build-parity.ps1`（21 引用、10 资源完全一致）、`test-logic.ps1`、`test-personality.ps1`、`test-v2.ps1 -SkipWinOcr`（Run ID `5db7d975-3264-4349-99ab-92e3570a5a06`，Benchmark `100/100`，误报 `0/30`）、三套留出集 B/B2/B3（各 258 请求、预检 `9/9`、配对 `30/30`）、Python 单测 `22/22`、`test-pin-ocr.ps1`（含 GDI+ `ClearTypeGridFit` 破折号/边缘残行/连续大写与 WinOCR 兜底）、`test-release-package.ps1`，以及全套隔离 WPF（`test-ui-navigation`、`test-file-tools-wpf`、双构建版 `test-file-search-wpf`、M4/M5/安全缺口/提醒/Python/Codex 轮次 4 组/`test-pin-ocr-wpf`）；
+   - 本机已单独配置迭代自动换新日常版规则与部署脚本（留在本地私有排除、未推至远端），已完成日常版上线 `19344EEC`。
+
+### 尚未完成 / 下一步建议
+
+1. **P0 · 日常实机体验与托管 CI 复核**：推送后核对 GitHub Actions `Windows offline replay` 全绿；日常使用 `19344EEC` 实测「搜索文件」与最新 `Alt+S` 截字体验（边缘残行过滤、破折号 `——` 与连续大写字母），随自然使用补齐 M4.7.4 Codex 失败/中断/勿扰样本。
+2. **P1 · 后续演进候选（立项前由用户选定）**：
+   - **方向 2a（工程架构深化）**：延续 M6-B4 模式，将 `src/` 顶层核心文件按领域分批迁入 `src/Modules/`（保持双构建对照与回退演练）；
+   - **方向 2b（.NET 8 LTS 迁移可行性评估）**：调研 WinRT OCR / WPF / UIA / 单文件体积与启动耗时，不贸然切换；
+   - **方向 3（记忆与上下文治理演进）**：在现有 M5 四层隔离基础上评估可控情景/语义记忆整理与本地检索评测（不扩大出网披露）；
+   - **扩展更多受控只读能力**：按需评估新增本地只读工具或只读 MCP（先写安全评审再编码）。
+3. **P2 · 长期按需**：托管 CI Node 24 Action 升级消除弃用提示；`-Live` 真实付费模型评测继续保持关闭直至用户明确新预算与单独授权。
+
+---
+
+## 历史交接（2026-12-20 早 · M6 B0～B5 与托管 CI 全绿收口）
 
 **接手入口：`D:\Codex_Work\霜铃personal_agent\shuangling-python-v2`。**  
 霜铃是 C# WPF 桌宠，负责交互、本地工具、权限审批与执行验证；Python 负责可选规划、本地 MCP、离线 RapidOCR 和 Codex 轮次探针。截至 2026-12-20，原定 **M0～M5 主线、贴图与坐窗功能、M6 B0～B5 工程化收口、以及 GitHub Actions 托管 `windows-2022` CI 首次全绿验收** 均已完成。

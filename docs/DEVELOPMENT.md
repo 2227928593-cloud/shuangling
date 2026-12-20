@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **旧便携版** | GitHub Releases、`release/大肥龙桌宠.exe`、原版目录 `../shuangling/` | 原版桌宠、学习陪伴与基础感知；**不含** V2 Python 规划、M5 记忆治理与贴图联动 | `../shuangling/` 存放共享 Git 对象库（`shuangling-python-v2` 是其 worktree），**严禁删除** |
 | **V2 源码候选版** | `shuangling-python-v2` 源码构建输出：`artifacts/大肥龙桌宠.exe`（`csc`）、`artifacts-msbuild-Release/大肥龙桌宠.exe`（`MSBuild`）或 `tools/prepare-release.ps1` 产出的发布目录 | M0～M5、纯净截图贴图与本地离线 RapidOCR、坐窗选边修复、M6 B0～B5 工程化 | 按 EXE 同目录读写数据，报告与测试程序统一隔离在 `artifacts/`；**禁止**指向或覆盖 `dist/` |
-| **本机日常版** | `dist/大肥龙桌宠-V2-<SHA8>.exe`（当前运行与自启为 `dist/大肥龙桌宠-V2-00C99469.exe`） | 已完成本地验证并投入日常使用的个人实例 | 同目录存放 `companion.json`、`agent-audit.log` 等个人数据；开发、测试与打包脚本均不得写入、清空或打包此目录 |
+| **本机日常版** | `dist/大肥龙桌宠-V2-<SHA8>.exe`（当前运行与自启为 `dist/大肥龙桌宠-V2-19344EEC.exe`） | 已完成本地验证并投入日常使用的个人实例 | 同目录存放 `companion.json`、`agent-audit.log` 等个人数据；开发、测试与打包脚本均不得写入、清空或打包此目录 |
 
 ## 目录与模块归属
 
@@ -16,6 +16,7 @@
   - `src/Modules/Infrastructure/RuntimePaths.cs`：EXE 位置、数据目录与 Python worker 定位（仅接受受支持的目录布局，禁止向上搜索或穿过重解析点）；
   - `src/Modules/Capture/`：截屏（`ScreenCapture.cs`）与本地离线 OCR（`LocalImageOcr.cs`）；
   - `src/Modules/CodexWatch/`：Codex 窗口状态与 UIA 监测（`CodexWatch.cs`）；
+  - `src/Modules/Files/`：白名单目录受控关键字检索引擎（`FileSearchEngine.cs`）；
   - `src/BuildInputs.ps1`：脚本构建与组件测试共享的源码收集和桌面引用；
   - `src/Shuangling.Desktop.csproj`（配合根目录 `Shuangling.sln`）：.NET Framework 4.8 标准工程。
 - `python/`：可选 Python 规划器、本地 MCP（`clock_server.py`）、常驻 RapidOCR worker（`local_ocr.py`）、依赖清单（`requirements.in` / `requirements.txt`）与只读环境检查（`check_environment.py`）。
@@ -63,7 +64,7 @@ python -m venv .venv
 |---|---|---|
 | 独立逻辑（无需 Python/WPF） | `./tests/test-logic.ps1` | 路径隔离、Codex 状态、待办与提醒存储边界 |
 | 非 WPF 离线综合回归 | `./tests/test-v2.ps1 -RunId $id -SkipWinOcr` | 托管 CI 同款，覆盖 Python 环境/单测、探针、窗口监测、RapidOCR、AgentLoop、M3 与 Benchmark 100 |
-| 全量离线 + 隔离 WPF | `./tests/test-v2.ps1 -Wpf`（可加 `-MSBuild`） | 需要交互式 Windows 桌面，追加 M4/M4Restart、读写工具、Python WPF、提醒、M5、安全缺口、Codex 轮次 4 组、UI 导航与贴图联动 |
+| 全量离线 + 隔离 WPF | `./tests/test-v2.ps1 -Wpf`（可加 `-MSBuild`） | 需要交互式 Windows 桌面，追加 M4/M4Restart、读写工具、Python WPF、提醒、M5、安全缺口、Codex 轮次 4 组、UI 导航、文件浏览/搜索（`test-file-tools-wpf.ps1`、`test-file-search-wpf.ps1`）与贴图联动 |
 | 模拟留出集 | `'b','b2','b3' \| ForEach-Object { ./tests/test-holdout.ps1 -RunId $id -Dataset $_ }` | 三路离线模拟与冻结清单校验，真实付费评测保持关闭 |
 | 发布包白名单校验 | `./tests/test-release-package.ps1` | 覆盖正常打包、`dist/` 拒写、禁入文件拦截与篡改检测 |
 
