@@ -162,6 +162,8 @@ internal static class FileToolTests
         Check(freshResult.Status == ToolStatus.Success, "fresh root listing succeeds before restore test");
         var cfgBytes = File.ReadAllBytes(config);
         var cfgTime = File.GetLastWriteTimeUtc(config);
+        // Cross Windows' 15.625ms coarse system clock tick so NTFS ChangeTime advances reliably on Windows Server.
+        Thread.Sleep(25);
         File.WriteAllText(config, "{\"roots\":[]}");
         File.WriteAllBytes(config, cfgBytes);
         File.SetLastWriteTimeUtc(config, cfgTime);

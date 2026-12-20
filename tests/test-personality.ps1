@@ -10,5 +10,16 @@ $modules += Join-Path $PSScriptRoot 'M4Tests.cs'
 $test = Join-Path $PSScriptRoot 'PersonalityTests.cs'
 & $compiler @testOptions "/out:$output" @modelRefs @modules $test (Join-Path $PSScriptRoot 'LaunchPresetTests.cs') (Join-Path $PSScriptRoot 'FileToolTests.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Personality test compilation failed.' }
-& $output
-if ($LASTEXITCODE -ne 0) { throw 'Personality tests failed.' }
+$oldEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $runOut = & $output 2>&1
+    $exitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $oldEap
+}
+foreach ($line in @($runOut)) { Write-Output "$line" }
+if ($exitCode -ne 0) {
+    $detail = (@($runOut) | ForEach-Object { "$_".Trim() } | Where-Object { $_.Length -gt 0 } | Select-Object -Last 6) -join ' | '
+    throw "Personality tests failed ($exitCode): $detail"
+}

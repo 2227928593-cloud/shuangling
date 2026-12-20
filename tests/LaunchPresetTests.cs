@@ -176,6 +176,8 @@ internal static class LaunchPresetTests
         var u12AppReq = tools.BeginRequest(ToolIntent.OpenApp);
         var u12UrlGrant = Approve(u12UrlReq, u12UrlPreview);
         var u12AppGrant = Approve(u12AppReq, u12AppPreview);
+        // Cross Windows' 15.625ms coarse system clock tick so NTFS ChangeTime advances reliably on Windows Server.
+        Thread.Sleep(25);
         File.WriteAllText(config, "{}");
         File.WriteAllBytes(config, u12ConfigBytes);
         File.SetLastWriteTimeUtc(config, u12ConfigTime);
@@ -190,6 +192,7 @@ internal static class LaunchPresetTests
         var u12ExePreview = catalog.Entries[1].Preview(catalog.Version);
         var u12ExeReq = tools.BeginRequest(ToolIntent.OpenApp);
         var u12ExeGrant = Approve(u12ExeReq, u12ExePreview);
+        Thread.Sleep(25);
         File.WriteAllText(app, new string('X', u12ExeBytes.Length));
         File.SetLastWriteTimeUtc(app, u12ExeTime);
         Check((await tools.ExecuteAsync(u12ExeReq, u12ExePreview, u12ExeGrant)).Text.Contains("重新预览") && calls.Count == 4,
