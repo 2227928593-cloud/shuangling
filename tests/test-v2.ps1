@@ -1,6 +1,6 @@
-﻿param([switch]$Wpf, [switch]$SkipWinOcr, [string]$OutFile, [switch]$MSBuild)
+﻿param([switch]$Wpf, [switch]$SkipWinOcr, [string]$OutFile, [switch]$MSBuild, [guid]$RunId = [guid]::NewGuid())
 $ErrorActionPreference = 'Stop'
-$runId = [guid]::NewGuid()
+$runId = $RunId
 Write-Output "Run ID: $runId"
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {

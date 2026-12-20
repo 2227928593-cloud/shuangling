@@ -5,7 +5,7 @@ permissions:
 jobs:
   runtime:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -14,21 +14,64 @@ jobs:
       - name: Prepare isolated Python environment
         shell: pwsh
         run: |
+          $runId = [guid]::NewGuid().ToString()
+          "RUN_ID=$runId" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           python -m venv .venv
           ./.venv/Scripts/python.exe -m pip install -r python/requirements.txt
-      - name: Build and replay with synthetic inputs
+          $reportDir = "artifacts/reports/$runId"
+          New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
+          ./.venv/Scripts/python.exe -I -B python/check_environment.py | Tee-Object -FilePath "$reportDir/env-check.txt"
+          ./.venv/Scripts/python.exe -m pip check | Tee-Object -FilePath "$reportDir/pip-check.txt"
+      - name: Legacy build and offline replay (non-WPF)
         shell: pwsh
         run: |
-          ./tests/test-v2.ps1 -SkipWinOcr
-          ./tests/test-holdout.ps1
-          ./tests/test-holdout.ps1 -Dataset b2
-          ./tests/test-holdout.ps1 -Dataset b3
+          ./tests/test-v2.ps1 -RunId $env:RUN_ID -SkipWinOcr
+      - name: MSBuild Release build and binary contract parity
+        shell: pwsh
+        run: |
+          $legacyExe = "artifacts/tests/$($env:RUN_ID)/大肥龙桌宠.exe"
+          $projectExe = "artifacts/tests/$($env:RUN_ID)/msbuild/大肥龙桌宠.exe"
+          ./build.ps1 -MSBuild -OutFile $projectExe
+          ./tests/test-build-parity.ps1 -LegacyExe $legacyExe -ProjectExe $projectExe
+      - name: Offline holdout replay (B, B2, B3)
+        shell: pwsh
+        run: |
+          foreach ($dataset in 'b', 'b2', 'b3') {
+            ./tests/test-holdout.ps1 -RunId $env:RUN_ID -Dataset $dataset
+          }
+      - name: Release package whitelist and SHA-256 verification
+        shell: pwsh
+        run: |
+          $projectExe = "artifacts/tests/$($env:RUN_ID)/msbuild/大肥龙桌宠.exe"
+          $releaseDir = "artifacts/reports/$($env:RUN_ID)/release-package"
+          ./tools/prepare-release.ps1 -ExePath $projectExe -OutDir $releaseDir -MSBuild
+          ./tests/test-release-package.ps1 -ExePath $projectExe
           if (Test-Path -LiteralPath ./dist) { throw 'Offline tests wrote to dist' }
+      - name: Summarize CI results
+        shell: pwsh
+        if: always()
+        run: |
+          if ($env:RUN_ID) {
+            $reportDir = "artifacts/reports/$($env:RUN_ID)"
+            ./tools/summarize-ci.ps1 `
+              -RunId $env:RUN_ID `
+              -LegacyExe "artifacts/tests/$($env:RUN_ID)/大肥龙桌宠.exe" `
+              -ProjectExe "artifacts/tests/$($env:RUN_ID)/msbuild/大肥龙桌宠.exe" `
+              -EnvCheckFile "$reportDir/env-check.txt" `
+              -PipCheckFile "$reportDir/pip-check.txt" `
+              -ReleaseDir "$reportDir/release-package" `
+              -EnvironmentLabel 'github-hosted-windows-2022'
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: offline-scores
           path: |
+            artifacts/reports/*/ci-summary.md
+            artifacts/reports/*/env-check.txt
+            artifacts/reports/*/pip-check.txt
             artifacts/reports/*/benchmark.md
             artifacts/reports/*/benchmark.json
             artifacts/reports/*/holdout-*/offline.*
+            artifacts/reports/*/release-package/BUILD_METADATA.json
+            artifacts/reports/*/release-package/SHA256SUMS.txt

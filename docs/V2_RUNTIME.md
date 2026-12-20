@@ -1,8 +1,8 @@
 # Shuangling · Windows Personal Agent 候选版
 
-2026-12-19 · experiment/python-agent-v2 · 在 `ABDE522E`（M5 + 纯净贴图 RapidOCR）基础上收口方向 A 本地联动与统一隔离回归
+2026-12-20 · experiment/python-agent-v2 · M6 B0～B5 工程化收口，日常版已切换为 `00C99469`（含坐窗选边修复）
 
-**交付状态**　V2 已完成 M0～M5 既定主线、`Alt+S` 纯净截图贴图 + 本地离线 RapidOCR PP-OCRv6（含聊天草稿与明日待办预览受控联动）。日常运行与登录自启仍保持 `dist\大肥龙桌宠-V2-BA3AD653.exe`，本轮验证全部通过 `tests/test-v2.ps1` 的分批隔离构建执行，未覆盖日常程序或个人配置。当前代码与旧版 Python 的通信协议不兼容，回退时要一起还原 C# 与 Python。
+**交付状态**　V2 已完成 M0～M5 既定主线、`Alt+S` 纯净截图贴图 + 本地离线 RapidOCR PP-OCRv6（含聊天草稿与明日待办预览受控联动）、菜单「坐到窗口边缘」选窗与最大化放置修复，以及 M6 B0～B5 工程化（产物隔离、双构建对照、固定运行路径与环境检查、测试分层、CI 汇总与受控发布清单）。日常运行与登录自启当前为 `dist\大肥龙桌宠-V2-00C99469.exe`（自然登录已核实单实例拉起），开发与评测全部在 `artifacts/` 下隔离执行，未覆盖日常程序或个人配置。当前代码与旧版 Python 的通信协议不兼容，回退时要一起还原 C# 与 Python。版本区分与维护命令见 [开发与交付指南](DEVELOPMENT.md) 与 [M6-B5 验收记录](M6-B5.md)。
 
 ## 完成判定与留出评测（2026-12-16）
 
@@ -30,7 +30,7 @@ python -m venv .venv
 - 单跑回放用 `./tests/test-agent-loop.ps1 -Benchmark`。在脚本打印的 `artifacts/reports/<RunId>/` 下查看 benchmark.md、benchmark.json 与 benchmark-raw.json。
 - `./tests/test-v2.ps1` 默认通过 `build.ps1 -OutFile` 在 `artifacts/tests/<RunId>/` 隔离构建，避免覆盖 `dist\大肥龙桌宠.exe`；并已补齐 `test_codex_turn_probe.py`、`test-codex-watch.ps1 -Window` 与 `test-pin-ocr.ps1`（CI 传 `-SkipWinOcr`）。
 - 交互式 Windows 桌面执行 `./tests/test-v2.ps1 -Wpf` 可追加全套隔离 WPF 回归（M4/M4Restart、读写工具、Python、提醒、M5 记忆治理、安全缺口、Codex 轮次 4 组、UI 导航、截图贴图 OCR 与本地联动）。提醒崩溃互斥专项单独运行，已有桌宠时保持跳过。完整旧 AgentLoop 套件另用 `./tests/test-agent-loop.ps1`，其中包含本机 PNG 截图夹具。
-- [CI 定义](../.github/workflows/offline.yml)上传 Benchmark 汇总与留出集 offline.* 文件。本地回归与托管 CI 分开记录。BGE 文件为可选项，详见[环境说明](learning/architecture.md)。
+- [CI 定义](../.github/workflows/offline.yml)（`windows-2022`）执行 Python 依赖检查、`test-v2.ps1 -RunId $env:RUN_ID -SkipWinOcr`、MSBuild 构建与 `test-build-parity.ps1` 契约对照、Holdout B/B2/B3、`prepare-release.ps1` 白名单与 SHA-256 核验、以及 `summarize-ci.ps1` 汇总，并上传 `ci-summary.md`、依赖检查、Benchmark 汇总、留出集 `offline.*` 和发布包元数据/校验清单。托管 CI 与本机交互桌面覆盖边界分开记录。BGE 文件为可选项，详见[环境说明](learning/architecture.md)。
 - 不要把模型密钥、个人配置、工作笔记、SQLite 文件、截图、原始运行目录或旧日志放进演示包。源码包不含旧便携程序。
 
 ## 先看三个实验
