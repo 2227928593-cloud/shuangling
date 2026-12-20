@@ -15,6 +15,7 @@ internal enum CaptureAction
 {
     Cancel,
     Pin,
+    CopyText,
     CopyImage,
     SavePng
 }
@@ -187,11 +188,14 @@ internal sealed class ScreenCaptureOverlay : Window
     private readonly Border selectionBorder;
     private readonly Border sizePill;
     private readonly TextBlock sizeText;
+    private readonly StackPanel barStack;
     private readonly Border actionBar;
 
     private bool dragging;
     private bool hasSelection;
     private bool completed;
+    private CaptureAction lastAction = CaptureAction.Cancel;
+    private Bitmap retainedTestCrop;
     private System.Windows.Point dragStart;
     private Rect currentSelection;
 
@@ -247,8 +251,9 @@ internal sealed class ScreenCaptureOverlay : Window
             Child = sizeText
         };
 
-        var barStack = new StackPanel { Orientation = Orientation.Horizontal };
+        barStack = new StackPanel { Orientation = Orientation.Horizontal };
         barStack.Children.Add(BarButton("贴到桌面", delegate { Finish(CaptureAction.Pin); }));
+        barStack.Children.Add(BarButton("复制全部文字", delegate { Finish(CaptureAction.CopyText); }));
         barStack.Children.Add(BarButton("复制图片", delegate { Finish(CaptureAction.CopyImage); }));
         barStack.Children.Add(BarButton("保存 PNG", delegate { Finish(CaptureAction.SavePng); }));
         barStack.Children.Add(BarButton("取消", delegate { Finish(CaptureAction.Cancel); }));
@@ -422,7 +427,7 @@ internal sealed class ScreenCaptureOverlay : Window
         actionBar.UpdateLayout();
         double maxW = Math.Max(1.0, rootCanvas.ActualWidth);
         double maxH = Math.Max(1.0, rootCanvas.ActualHeight);
-        double barW = actionBar.ActualWidth > 0 ? actionBar.ActualWidth : 320.0;
+        double barW = actionBar.ActualWidth > 0 ? actionBar.ActualWidth : 410.0;
         double barH = actionBar.ActualHeight > 0 ? actionBar.ActualHeight : 34.0;
         double x = Math.Max(6.0, Math.Min(maxW - barW - 6.0, sel.Right - barW));
         double y = sel.Bottom + 8.0;
@@ -452,10 +457,10 @@ internal sealed class ScreenCaptureOverlay : Window
                 Math.Max(1, (int)Math.Round(currentSelection.Height * sy)));
             cropped = ScreenCapture.Crop(screenBitmap, rect);
 
-            var screenPt = rootCanvas.PointToScreen(currentSelection.TopLeft);
             var source = PresentationSource.FromVisual(this);
             if (source != null && source.CompositionTarget != null)
             {
+                var screenPt = rootCanvas.PointToScreen(currentSelection.TopLeft);
                 dipLocation = source.CompositionTarget.TransformFromDevice.Transform(screenPt);
             }
             else
@@ -468,8 +473,51 @@ internal sealed class ScreenCaptureOverlay : Window
             action = CaptureAction.Cancel;
         }
 
+        lastAction = action;
         Close();
         if (onComplete != null) onComplete(action, cropped, dipLocation);
+        else retainedTestCrop = cropped;
+    }
+
+    internal CaptureAction LastAction { get { return lastAction; } }
+
+    internal Button FindActionButtonForTest(string label)
+    {
+        for (int i = 0; i < barStack.Children.Count; i++)
+        {
+            var btn = barStack.Children[i] as Button;
+            if (btn != null && btn.Content != null && string.Equals(btn.Content.ToString(), label, StringComparison.Ordinal))
+                return btn;
+        }
+        return null;
+    }
+
+    internal Bitmap TakeTestCrop()
+    {
+        var bmp = retainedTestCrop;
+        retainedTestCrop = null;
+        return bmp;
+    }
+
+    internal string[] ActionButtonLabels
+    {
+        get
+        {
+            var labels = new string[barStack.Children.Count];
+            for (int i = 0; i < barStack.Children.Count; i++)
+            {
+                var btn = barStack.Children[i] as Button;
+                labels[i] = btn != null && btn.Content != null ? btn.Content.ToString() : "";
+            }
+            return labels;
+        }
+    }
+
+    internal void PrepareSelectionForTest(Rect selectionDip)
+    {
+        hasSelection = true;
+        UpdateSelection(selectionDip);
+        PositionActionBar(currentSelection);
     }
 
     private static Button BarButton(string text, Action onClick)

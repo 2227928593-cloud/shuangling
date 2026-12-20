@@ -82,6 +82,45 @@ internal static class PinOcrTests
             "code punctuation join failed: " + LocalImageOcr.JoinSelection(words, new[] { 4, 5, 6, 7 }));
         Check(LocalImageOcr.JoinSelection(words, new[] { 0, 1, 4, 5, 6, 7 }) == "霜铃" + Environment.NewLine + "LocalImageOcr.JoinSelection();",
             "cross-line join failed");
+
+        var jsonWords = new[]
+        {
+            new OcrWordBox("{", 0, 0, new Rect(20, 10, 10, 18), false),
+            new OcrWordBox("\"port\":", 1, 1, new Rect(52, 34, 56, 18), false),
+            new OcrWordBox("8080,", 1, 2, new Rect(116, 34, 40, 18), true),
+            new OcrWordBox("\"nested\":", 2, 3, new Rect(53, 58, 72, 18), false),
+            new OcrWordBox("{", 2, 4, new Rect(133, 58, 10, 18), true),
+            new OcrWordBox("\"ok\":", 3, 5, new Rect(84, 82, 40, 18), false),
+            new OcrWordBox("true", 3, 6, new Rect(132, 82, 32, 18), true),
+            new OcrWordBox("},", 4, 7, new Rect(51, 106, 16, 18), false),
+            new OcrWordBox("\"afterBlank\":", 5, 8, new Rect(52, 154, 104, 18), false),
+            new OcrWordBox("1", 5, 9, new Rect(164, 154, 8, 18), true),
+            new OcrWordBox("}", 6, 10, new Rect(19, 178, 10, 18), false)
+        };
+        string formattedJson = LocalImageOcr.JoinAll(jsonWords);
+        string[] jsonLines = formattedJson.Split(new[] { Environment.NewLine }, StringSplitOptions.None);
+        Check(jsonLines.Length == 8, "expected blank line preserved in 8 lines, got " + jsonLines.Length + ": " + formattedJson);
+        Check(jsonLines[0] == "{" && jsonLines[7] == "}", "outer braces should stay unindented: " + formattedJson);
+        int indent1 = jsonLines[1].Length - jsonLines[1].TrimStart(' ').Length;
+        int indent2 = jsonLines[2].Length - jsonLines[2].TrimStart(' ').Length;
+        int indent3 = jsonLines[3].Length - jsonLines[3].TrimStart(' ').Length;
+        int indent4 = jsonLines[4].Length - jsonLines[4].TrimStart(' ').Length;
+        Check(indent1 > 0 && indent1 == indent2 && indent1 == indent4, "same-level keys should snap to identical indent: " + formattedJson);
+        Check(indent3 > indent1, "nested key should have deeper indent: " + formattedJson);
+        Check(jsonLines[5] == "", "expected preserved blank line at index 5, got: " + jsonLines[5]);
+        Check(jsonLines[1].TrimStart(' ') == "\"port\": 8080," && jsonLines[2].TrimStart(' ') == "\"nested\": {",
+            "intra-line object spacing failed: " + formattedJson);
+
+        var tableWords = new[]
+        {
+            new OcrWordBox("Name", 0, 0, new Rect(20, 10, 36, 18), false),
+            new OcrWordBox("Type", 0, 1, new Rect(160, 10, 36, 18), true),
+            new OcrWordBox("maxRetries", 1, 2, new Rect(20, 36, 84, 18), false),
+            new OcrWordBox("number", 1, 3, new Rect(160, 36, 52, 18), true)
+        };
+        string[] tableLines = LocalImageOcr.JoinAll(tableWords).Split(new[] { Environment.NewLine }, StringSplitOptions.None);
+        Check(tableLines.Length == 2 && tableLines[0].IndexOf("Type") == tableLines[1].IndexOf("number") && tableLines[0].IndexOf("Type") >= 12,
+            "wide table columns should align vertically: " + string.Join(" | ", tableLines));
     }
 
     private static void TestComputeSelection()
@@ -115,6 +154,8 @@ internal static class PinOcrTests
             "empty existing chat draft should accept trimmed incoming text");
         Check(LocalImageOcr.FormatForChatDraft("已有草稿  ", "新内容") == "已有草稿" + Environment.NewLine + "新内容",
             "existing chat draft should append on a new line");
+        Check(LocalImageOcr.FormatForChatDraft("", "    \"key\": 1" + Environment.NewLine + "}") == "    \"key\": 1" + Environment.NewLine + "}",
+            "multiline chat draft should preserve leading indentation on first line");
         string chatTrunc = LocalImageOcr.FormatForChatDraft("ab", "123456", 5);
         Check(chatTrunc.Length == 5 && chatTrunc.StartsWith("ab"),
             "chat draft truncation failed: " + chatTrunc);
@@ -268,6 +309,120 @@ internal static class PinOcrTests
                 "Dark line 1 failed: " + darkText);
             Console.WriteLine("RAPID_DARK: " + darkText.Replace(Environment.NewLine, " | "));
         }
+
+        // 3. Dark background indented JSON object with standalone braces, trailing '],', and blank line
+        using (var jsonBmp = new Bitmap(520, 220, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(jsonBmp))
+            {
+                g.Clear(System.Drawing.Color.FromArgb(30, 30, 30));
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                using (var codeFont = new Font(monoFamily, 15f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var textBrush = new SolidBrush(System.Drawing.Color.FromArgb(216, 220, 228)))
+                {
+                    string[] sample = new[]
+                    {
+                        "{",
+                        "    \"items\": [",
+                        "        { \"id\": 1, \"ok\": true }",
+                        "    ],",
+                        "",
+                        "    \"port\": 8080",
+                        "}"
+                    };
+                    for (int i = 0; i < sample.Length; i++)
+                    {
+                        if (sample[i].Length > 0)
+                            g.DrawString(sample[i], codeFont, textBrush, new PointF(20f, 14f + i * 24f));
+                    }
+                }
+            }
+
+            var jsonRes = await hybrid.RecognizeAsync(jsonBmp);
+            Check(string.IsNullOrEmpty(jsonRes.ErrorMessage), "JSON Hybrid OCR error: " + jsonRes.ErrorMessage);
+            string jsonText = LocalImageOcr.JoinAll(jsonRes.Words);
+            string[] outLines = jsonText.Split(new[] { Environment.NewLine }, StringSplitOptions.None);
+            Check(outLines.Length == 7, "Expected 7 formatted JSON lines (including blank line), got " + outLines.Length + ": " + jsonText);
+            Check(outLines[0] == "{" && outLines[6] == "}", "Standalone braces failed: " + jsonText);
+            Check(outLines[3].Trim() == "],", "Trailing comma on bracket failed: " + outLines[3]);
+            Check(outLines[4] == "", "Blank line inside JSON object was not preserved: " + jsonText);
+            int lv1 = outLines[1].Length - outLines[1].TrimStart(' ').Length;
+            int lv2 = outLines[2].Length - outLines[2].TrimStart(' ').Length;
+            Check(lv1 >= 2 && lv2 > lv1, "Indentation hierarchy not preserved: " + jsonText);
+            Console.WriteLine("RAPID_JSON_LAYOUT: " + jsonText.Replace(Environment.NewLine, " \\n "));
+        }
+
+        // 4. Em-dash, clipped top/bottom edge stubs, and tight ClearType uppercase strips
+        using (var emBmp = new Bitmap(680, 96, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(emBmp))
+            {
+                g.Clear(System.Drawing.Color.White);
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (var f = new Font(hasCjk ? cjkFamily : enFamily, 16f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                {
+                    g.DrawString(hasCjk ? "中文破折号——测试连接效果" : "Alpha——Beta", f, System.Drawing.Brushes.Black, new PointF(20f, 16f));
+                    g.DrawString(hasCjk ? "计划——审核——落地" : "Plan——Review——Ship", f, System.Drawing.Brushes.Black, new PointF(20f, 48f));
+                }
+            }
+            var emRes = await hybrid.RecognizeAsync(emBmp);
+            Check(string.IsNullOrEmpty(emRes.ErrorMessage), "Em-dash OCR error: " + emRes.ErrorMessage);
+            string emText = LocalImageOcr.JoinAll(emRes.Words);
+            string[] emLines = emText.Split(new[] { Environment.NewLine }, StringSplitOptions.None);
+            Check(emLines.Length == 2 && emLines[0].Contains("——") && emLines[1].Contains("——"),
+                "Em-dash should be preserved rather than replaced by spaces: " + emText.Replace(Environment.NewLine, " | "));
+            Console.WriteLine("RAPID_EMDASH: " + emText.Replace(Environment.NewLine, " | "));
+        }
+
+        using (var clipSrc = new Bitmap(680, 120, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(clipSrc))
+            {
+                g.Clear(System.Drawing.Color.FromArgb(24, 24, 28));
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (var f = new Font(hasCjk ? cjkFamily : enFamily, 15f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var b = new SolidBrush(System.Drawing.Color.FromArgb(230, 232, 238)))
+                {
+                    g.DrawString(hasCjk ? "顶部被裁切的残行文字示例" : "TopClippedStubLineTextSample", f, b, new PointF(16f, 12f));
+                    g.DrawString(hasCjk ? "中间完整正文必须完整保留" : "MiddleCompleteBodyMustSurvive", f, b, new PointF(16f, 38f));
+                    g.DrawString(hasCjk ? "底部被裁切的残行文字示例" : "BottomClippedStubLineTextSample", f, b, new PointF(16f, 64f));
+                }
+            }
+            // Slice through both top and bottom lines so only the middle line is complete
+            using (var clipped = ScreenCapture.Crop(clipSrc, new Rectangle(0, 20, 680, 52)))
+            {
+                var clipRes = await hybrid.RecognizeAsync(clipped);
+                Check(string.IsNullOrEmpty(clipRes.ErrorMessage), "Clipped edge OCR error: " + clipRes.ErrorMessage);
+                string clipText = LocalImageOcr.JoinAll(clipRes.Words);
+                string[] clipLines = clipText.Split(new[] { Environment.NewLine }, StringSplitOptions.None);
+                Check(clipLines.Length == 1 && clipLines[0].Contains(hasCjk ? "中间完整正文" : "MiddleCompleteBody"),
+                    "Clipped top/bottom edge lines should be filtered: " + clipText.Replace(Environment.NewLine, " | "));
+                Console.WriteLine("RAPID_EDGE_FILTER: " + clipText);
+            }
+        }
+
+        foreach (string upper in new[] { "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "HTTP_STATUS_CODE", "USER_AGENT", "OUTBOUND_POLICY" })
+        {
+            using (var upBmp = new Bitmap(320, 26, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(upBmp))
+                {
+                    g.Clear(System.Drawing.Color.FromArgb(24, 24, 28));
+                    g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    using (var f = new Font(enFamily, 14f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (var b = new SolidBrush(System.Drawing.Color.FromArgb(230, 232, 238)))
+                    {
+                        g.DrawString(upper, f, b, new PointF(8f, 4f));
+                    }
+                }
+                var upRes = await hybrid.RecognizeAsync(upBmp);
+                Check(string.IsNullOrEmpty(upRes.ErrorMessage), "Tight uppercase OCR error: " + upRes.ErrorMessage);
+                string upText = LocalImageOcr.JoinAll(upRes.Words).Trim();
+                Check(upText == upper, "Tight ClearType uppercase mismatch for " + upper + ": got " + upText);
+            }
+        }
+        Console.WriteLine("RAPID_UPPER_CLEARTYPE: PASS");
     }
 
     private static async Task TestWindowsOcrFallbackAsync(ILocalImageOcr engine)

@@ -403,9 +403,7 @@ internal sealed class PinImageWindow : Window
 
     internal string GetAllText()
     {
-        var all = new List<int>(Words.Length);
-        for (int i = 0; i < Words.Length; i++) all.Add(i);
-        return LocalImageOcr.JoinSelection(Words, all);
+        return LocalImageOcr.JoinAll(Words);
     }
 
     private void RedrawOverlay()

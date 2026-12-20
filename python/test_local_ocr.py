@@ -103,6 +103,126 @@ class LocalOcrTests(unittest.TestCase):
         self.assertIn("LocalImageOcr", line1)
         self.assertIn("JoinSelection", line1)
 
+    def test_dark_json_standalone_braces_and_spaces(self):
+        img = Image.new("RGB", (540, 220), (30, 30, 30))
+        draw = ImageDraw.Draw(img)
+        zh_font, has_cjk = _find_font(CJK_FONTS, 15)
+        mono_font, _ = _find_font(MONO_FONTS, 15)
+        font = zh_font if has_cjk else mono_font
+        name_val = "霜铃 Agent" if has_cjk else "Shuangling Agent"
+        sample_lines = [
+            "{",
+            f'    "name": "{name_val}",',
+            '    "items": [',
+            '        { "id": 1, "ok": true }',
+            "    ],",
+            '    "port": 8080',
+            "}",
+        ]
+        for idx, text in enumerate(sample_lines):
+            draw.text((20, 14 + idx * 24), text, fill=(216, 220, 228), font=font)
+
+        words = local_ocr.recognize_png_bytes(_make_png_bytes(img))
+        by_line = {}
+        for w in words:
+            by_line.setdefault(w["line"], []).append(w)
+        line_ids = sorted(by_line.keys())
+        self.assertEqual(len(line_ids), 7, f"Expected 7 lines, got: {by_line}")
+        self.assertEqual(by_line[line_ids[0]][0]["text"], "{")
+        self.assertEqual(by_line[line_ids[-1]][0]["text"], "}")
+        self.assertEqual("".join(w["text"] for w in by_line[line_ids[4]]), "],")
+        # Indented lines must sit further right than outer braces
+        brace_x = by_line[line_ids[0]][0]["x"]
+        level1_x = by_line[line_ids[1]][0]["x"]
+        level2_x = by_line[line_ids[3]][0]["x"]
+        self.assertGreater(level1_x, brace_x + 8.0)
+        self.assertGreater(level2_x, level1_x + 8.0)
+
+    def test_clipped_edge_lines_filtered_while_complete_tight_preserved(self):
+        zh_font, has_cjk = _find_font(CJK_FONTS, 15)
+        en_font, _ = _find_font(EN_FONTS, 15)
+        font = zh_font if has_cjk else en_font
+        sample_lines = (
+            [
+                "第一行完整正文：测试顶部刚好零留白",
+                "第二行完整正文：中间没有被任何裁剪",
+                "第三行完整正文：测试底部刚好零留白",
+            ]
+            if has_cjk
+            else [
+                "FirstLine Complete Top Boundary Check",
+                "MiddleLine Complete Body Must Survive",
+                "ThirdLine Complete Bottom Boundary Check",
+            ]
+        )
+        canvas = Image.new("RGB", (680, 140), (24, 24, 28))
+        draw = ImageDraw.Draw(canvas)
+        for idx, text in enumerate(sample_lines):
+            draw.text((16, 12 + idx * 24), text, fill=(230, 232, 238), font=font)
+
+        # Tight 0px-padding complete crop: all 3 lines must survive
+        gray = canvas.convert("L")
+        ys = [y for y in range(canvas.height) if any(abs(gray.getpixel((x, y)) - 24) > 25 for x in range(canvas.width))]
+        tight = canvas.crop((0, ys[0], canvas.width, ys[-1] + 1))
+        tight_words = local_ocr.recognize_png_bytes(_make_png_bytes(tight))
+        tight_lines = sorted({w["line"] for w in tight_words})
+        self.assertEqual(len(tight_lines), 3, f"Tight complete 3 lines lost rows: {tight_words}")
+
+        # Slice 5px into both top and bottom lines: clipped top/bottom stubs must be dropped, keeping only middle line
+        clipped = tight.crop((0, 5, tight.width, tight.height - 5))
+        clip_words = local_ocr.recognize_png_bytes(_make_png_bytes(clipped))
+        clip_by_line = {}
+        for w in clip_words:
+            clip_by_line.setdefault(w["line"], []).append(w["text"])
+        self.assertEqual(len(clip_by_line), 1, f"Expected only middle line after edge clip, got: {clip_by_line}")
+        middle_joined = "".join(next(iter(clip_by_line.values())))
+        self.assertIn("第二行完整正文" if has_cjk else "MiddleLine", middle_joined)
+
+    def test_em_dash_preserved_not_turned_into_space(self):
+        zh_font, has_cjk = _find_font(CJK_FONTS, 16)
+        en_font, _ = _find_font(EN_FONTS, 16)
+        font = zh_font if has_cjk else en_font
+        lines = (
+            ["中文破折号——测试连接效果", "计划——审核——落地"]
+            if has_cjk
+            else ["Alpha——Beta", "Plan——Review——Ship"]
+        )
+        for bg, fg in (((255, 255, 255), (20, 20, 20)), ((24, 24, 28), (225, 228, 235))):
+            img = Image.new("RGB", (680, 92), bg)
+            draw = ImageDraw.Draw(img)
+            for idx, text in enumerate(lines):
+                draw.text((20, 14 + idx * 28), text, fill=fg, font=font)
+            words = local_ocr.recognize_png_bytes(_make_png_bytes(img))
+            by_line = {}
+            for w in words:
+                by_line.setdefault(w["line"], []).append(w)
+            self.assertEqual(len(by_line), 2, f"Expected 2 em-dash lines, got: {by_line}")
+            for lid in sorted(by_line):
+                joined = "".join((" " if (k > 0 and w["sp"]) else "") + w["text"] for k, w in enumerate(by_line[lid]))
+                self.assertIn("——", joined, f"Em-dash lost in {joined!r} (bg={bg})")
+
+    def test_tight_uppercase_strips_and_underscore_constants(self):
+        font, _ = _find_font(EN_FONTS + MONO_FONTS, 14)
+        samples = [
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            "QWERTYUIOP",
+            "HTTP_STATUS_CODE",
+            "OUTBOUND_POLICY",
+            "USER_AGENT",
+            "MAX_SIDE_LEN",
+            "SEARCH_TEXT_FILES",
+        ]
+        for text in samples:
+            tmp = Image.new("RGB", (700, 60), (24, 24, 28))
+            bbox = ImageDraw.Draw(tmp).textbbox((10, 10), text, font=font)
+            w_img = max(16, bbox[2] - bbox[0] + 12)
+            h_img = max(14, bbox[3] - bbox[1] + 8)
+            im = Image.new("RGB", (w_img, h_img), (24, 24, 28))
+            ImageDraw.Draw(im).text((6 - (bbox[0] - 10), 4 - (bbox[1] - 10)), text, fill=(228, 232, 240), font=font)
+            words = local_ocr.recognize_png_bytes(_make_png_bytes(im))
+            joined = "".join((" " if (k > 0 and w["sp"]) else "") + w["text"] for k, w in enumerate(words))
+            self.assertEqual(joined, text, f"Tight uppercase strip failed for {text!r}: got {joined!r}")
+
     def test_worker_stdio_protocol(self):
         img = Image.new("RGB", (440, 100), "white")
         draw = ImageDraw.Draw(img)

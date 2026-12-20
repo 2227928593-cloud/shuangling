@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -96,6 +97,10 @@ internal sealed partial class ShuanglingDesktop
                     {
                         ShowPinWindow(crop, location);
                     }
+                    else if (action == CaptureAction.CopyText)
+                    {
+                        var ignored = CopyCapturedTextAsync(crop);
+                    }
                     else if (action == CaptureAction.CopyImage)
                     {
                         if (ScreenCapture.CopyBitmapToClipboard(crop))
@@ -184,6 +189,52 @@ internal sealed partial class ShuanglingDesktop
             catch (Exception) { }
         }
         pinWindows.Clear();
+    }
+
+    internal async Task<bool> CopyCapturedTextAsync(Bitmap sourceBitmap)
+    {
+        if (sourceBitmap == null || sourceBitmap.Width <= 0 || sourceBitmap.Height <= 0)
+        {
+            Say("截图为空，无法识别文字。", Inspect, false);
+            return false;
+        }
+        var owned = new Bitmap(sourceBitmap);
+        try
+        {
+            var ocrTask = imageOcr.RecognizeAsync(owned);
+            if (!ocrTask.IsCompleted)
+            {
+                Say("正在识别截图文字…", Inspect, false);
+            }
+            var result = await ocrTask;
+            if (result != null && !string.IsNullOrEmpty(result.ErrorMessage))
+            {
+                Say(result.ErrorMessage, Inspect, false);
+                return false;
+            }
+            string text = result == null ? "" : LocalImageOcr.JoinAll(result.Words);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                Say("未识别到可复制的文字。", Inspect, false);
+                return false;
+            }
+            if (ScreenCapture.CopyTextToClipboard(text))
+            {
+                Say("已复制全部 " + text.Length + " 字到剪贴板。", Inspect, false);
+                return true;
+            }
+            Say("剪贴板被占用，请重试。", Inspect, false);
+            return false;
+        }
+        catch (Exception)
+        {
+            Say("本地文字识别失败，请重试。", Inspect, false);
+            return false;
+        }
+        finally
+        {
+            owned.Dispose();
+        }
     }
 
     private void SaveCapturedPng(Bitmap bitmap)

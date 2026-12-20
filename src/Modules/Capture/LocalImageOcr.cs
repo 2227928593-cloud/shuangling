@@ -22,13 +22,20 @@ internal sealed class OcrWordBox
     public readonly int LineIndex;
     public readonly int WordIndex;
     public readonly System.Windows.Rect Bounds;
+    public readonly bool? HasLeadingSpace;
 
     public OcrWordBox(string text, int lineIndex, int wordIndex, System.Windows.Rect bounds)
+        : this(text, lineIndex, wordIndex, bounds, null)
+    {
+    }
+
+    public OcrWordBox(string text, int lineIndex, int wordIndex, System.Windows.Rect bounds, bool? hasLeadingSpace)
     {
         Text = text;
         LineIndex = lineIndex;
         WordIndex = wordIndex;
         Bounds = bounds;
+        HasLeadingSpace = hasLeadingSpace;
     }
 }
 
@@ -120,37 +127,275 @@ internal static class LocalImageOcr
         return best;
     }
 
+    public static string JoinAll(IList<OcrWordBox> words)
+    {
+        if (words == null || words.Count == 0) return "";
+        var all = new List<int>(words.Count);
+        for (int i = 0; i < words.Count; i++) all.Add(i);
+        return JoinSelection(words, all);
+    }
+
+    private sealed class LineGroup
+    {
+        public int LineIndex;
+        public double MinTop = double.MaxValue;
+        public double MaxBottom = double.MinValue;
+        public double CenterY;
+        public readonly List<OcrWordBox> Words = new List<OcrWordBox>();
+    }
+
+    private sealed class XCluster
+    {
+        public readonly List<double> Values = new List<double>();
+        public double Mean;
+    }
+
     public static string JoinSelection(IList<OcrWordBox> words, ICollection<int> selectedIndices)
     {
         if (words == null || words.Count == 0 || selectedIndices == null || selectedIndices.Count == 0) return "";
         var ordered = new List<int>(selectedIndices.Count);
         foreach (int idx in selectedIndices)
         {
-            if (idx >= 0 && idx < words.Count) ordered.Add(idx);
+            if (idx >= 0 && idx < words.Count && !string.IsNullOrEmpty(words[idx].Text))
+                ordered.Add(idx);
         }
         if (ordered.Count == 0) return "";
         ordered.Sort();
 
-        var sb = new StringBuilder();
-        int prevLine = -1;
-        string prevText = null;
-        for (int i = 0; i < ordered.Count; i++)
+        var selectedLines = BuildLineGroups(words, ordered);
+        if (selectedLines.Count == 0) return "";
+
+        var allIndices = new List<int>(words.Count);
+        for (int i = 0; i < words.Count; i++)
         {
-            var word = words[ordered[i]];
-            if (string.IsNullOrEmpty(word.Text)) continue;
-            if (prevLine != -1 && word.LineIndex != prevLine)
+            if (!string.IsNullOrEmpty(words[i].Text)) allIndices.Add(i);
+        }
+        var docLines = BuildLineGroups(words, allIndices);
+
+        var heights = new List<double>(allIndices.Count);
+        var asciiCharWidths = new List<double>();
+        for (int i = 0; i < allIndices.Count; i++)
+        {
+            var w = words[allIndices[i]];
+            if (w.Bounds.Height > 0.0) heights.Add(w.Bounds.Height);
+            if (w.Text.Length >= 2 && IsPureVisibleAscii(w.Text) && w.Bounds.Width > 0.0)
+                asciiCharWidths.Add(w.Bounds.Width / w.Text.Length);
+        }
+
+        double medH = Percentile(heights, 0.5, 18.0);
+        double asciiW = Percentile(asciiCharWidths, 0.5, medH * 0.48);
+
+        var spGaps = new List<double>();
+        var lineSteps = new List<double>();
+        for (int l = 0; l < docLines.Count; l++)
+        {
+            var lw = docLines[l].Words;
+            for (int i = 1; i < lw.Count; i++)
+            {
+                var prev = lw[i - 1];
+                var cur = lw[i];
+                bool expectsSpace = cur.HasLeadingSpace.HasValue
+                    ? cur.HasLeadingSpace.Value
+                    : NeedsSpace(prev.Text, cur.Text);
+                if (!expectsSpace) continue;
+                double gap = cur.Bounds.Left - prev.Bounds.Right;
+                if (gap >= 1.0 && gap <= medH * 1.1) spGaps.Add(gap);
+            }
+            if (l > 0)
+            {
+                double step = docLines[l].CenterY - docLines[l - 1].CenterY;
+                if (step > 0.0) lineSteps.Add(step);
+            }
+        }
+
+        double rawSp = spGaps.Count > 0 ? Percentile(spGaps, 0.5, asciiW * 0.75) + 0.6 : asciiW * 0.75;
+        double spaceW = Math.Max(2.5, Math.Min(medH * 0.8, Math.Max(rawSp, asciiW * 0.52)));
+        double colW = Math.Max(3.0, asciiW * 0.85);
+        double baseStep = Math.Max(medH * 1.05, Percentile(lineSteps, 0.35, medH * 1.3));
+
+        var firstXs = new List<double>(selectedLines.Count);
+        for (int l = 0; l < selectedLines.Count; l++)
+            firstXs.Add(selectedLines[l].Words[0].Bounds.Left);
+        firstXs.Sort();
+
+        var clusters = new List<XCluster>();
+        double clusterTol = Math.Max(spaceW * 0.85, medH * 0.22);
+        for (int i = 0; i < firstXs.Count; i++)
+        {
+            double x = firstXs[i];
+            if (clusters.Count > 0 && Math.Abs(x - clusters[clusters.Count - 1].Mean) <= clusterTol)
+            {
+                var last = clusters[clusters.Count - 1];
+                last.Values.Add(x);
+                double sum = 0.0;
+                for (int k = 0; k < last.Values.Count; k++) sum += last.Values[k];
+                last.Mean = sum / last.Values.Count;
+            }
+            else
+            {
+                var c = new XCluster { Mean = x };
+                c.Values.Add(x);
+                clusters.Add(c);
+            }
+        }
+
+        double minLeft = clusters[0].Mean;
+        bool multiLine = selectedLines.Count > 1;
+        double wideGapThresh = Math.Max(spaceW * 2.4, medH * 0.75);
+
+        var sb = new StringBuilder();
+        for (int l = 0; l < selectedLines.Count; l++)
+        {
+            var line = selectedLines[l];
+            if (l > 0)
             {
                 sb.Append(Environment.NewLine);
+                var prevLine = selectedLines[l - 1];
+                double dy = line.CenterY - prevLine.CenterY;
+                double vGap = line.MinTop - prevLine.MaxBottom;
+                if (dy >= baseStep * 1.65 && vGap >= medH * 0.55)
+                {
+                    int extraBlanks = Math.Min(2, Math.Max(1, (int)Math.Round(dy / baseStep) - 1));
+                    for (int b = 0; b < extraBlanks; b++) sb.Append(Environment.NewLine);
+                }
             }
-            else if (prevText != null && NeedsSpace(prevText, word.Text))
+
+            int curCols = 0;
+            var lw = line.Words;
+            if (multiLine)
             {
-                sb.Append(' ');
+                double snappedX = SnapToCluster(lw[0].Bounds.Left, clusters);
+                double dx = snappedX - minLeft;
+                if (dx >= Math.Max(spaceW * 1.4, medH * 0.25))
+                {
+                    int indent = Math.Min(32, (int)Math.Round(dx / spaceW));
+                    if (indent > 0)
+                    {
+                        sb.Append(' ', indent);
+                        curCols += indent;
+                    }
+                }
             }
-            sb.Append(word.Text);
-            prevLine = word.LineIndex;
-            prevText = word.Text;
+
+            for (int i = 0; i < lw.Count; i++)
+            {
+                var word = lw[i];
+                if (i > 0)
+                {
+                    var prev = lw[i - 1];
+                    double gap = word.Bounds.Left - prev.Bounds.Right;
+                    bool allowWideGap = !word.HasLeadingSpace.HasValue || word.HasLeadingSpace.Value;
+                    if (allowWideGap && gap >= wideGapThresh)
+                    {
+                        int targetCol = (int)Math.Round((word.Bounds.Left - minLeft) / colW);
+                        int padSpaces = Math.Max(2, Math.Min(24, targetCol - curCols));
+                        sb.Append(' ', padSpaces);
+                        curCols += padSpaces;
+                    }
+                    else if (word.HasLeadingSpace.HasValue)
+                    {
+                        if (word.HasLeadingSpace.Value)
+                        {
+                            sb.Append(' ');
+                            curCols += 1;
+                        }
+                    }
+                    else
+                    {
+                        bool asciiGapSpace = gap >= medH * 0.18
+                            && !IsCjkOrFullWidth(prev.Text[prev.Text.Length - 1])
+                            && !IsCjkOrFullWidth(word.Text[0]);
+                        if (NeedsSpace(prev.Text, word.Text) || asciiGapSpace)
+                        {
+                            sb.Append(' ');
+                            curCols += 1;
+                        }
+                    }
+                }
+                sb.Append(word.Text);
+                curCols += GetDisplayWidth(word.Text);
+            }
         }
         return sb.ToString();
+    }
+
+    private static List<LineGroup> BuildLineGroups(IList<OcrWordBox> words, List<int> sortedIndices)
+    {
+        var map = new Dictionary<int, LineGroup>();
+        var order = new List<int>();
+        for (int i = 0; i < sortedIndices.Count; i++)
+        {
+            var w = words[sortedIndices[i]];
+            LineGroup grp;
+            if (!map.TryGetValue(w.LineIndex, out grp))
+            {
+                grp = new LineGroup { LineIndex = w.LineIndex };
+                map[w.LineIndex] = grp;
+                order.Add(w.LineIndex);
+            }
+            grp.Words.Add(w);
+            if (w.Bounds.Top < grp.MinTop) grp.MinTop = w.Bounds.Top;
+            if (w.Bounds.Bottom > grp.MaxBottom) grp.MaxBottom = w.Bounds.Bottom;
+        }
+        order.Sort();
+        var result = new List<LineGroup>(order.Count);
+        for (int i = 0; i < order.Count; i++)
+        {
+            var grp = map[order[i]];
+            grp.CenterY = (grp.MinTop + grp.MaxBottom) * 0.5;
+            grp.Words.Sort(delegate(OcrWordBox a, OcrWordBox b) {
+                int cmp = a.Bounds.Left.CompareTo(b.Bounds.Left);
+                return cmp != 0 ? cmp : a.WordIndex.CompareTo(b.WordIndex);
+            });
+            result.Add(grp);
+        }
+        return result;
+    }
+
+    private static double SnapToCluster(double x, List<XCluster> clusters)
+    {
+        double best = clusters[0].Mean;
+        double bestDist = Math.Abs(x - best);
+        for (int i = 1; i < clusters.Count; i++)
+        {
+            double d = Math.Abs(x - clusters[i].Mean);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = clusters[i].Mean;
+            }
+        }
+        return best;
+    }
+
+    private static double Percentile(List<double> values, double p, double fallback)
+    {
+        if (values == null || values.Count == 0) return fallback;
+        values.Sort();
+        double pos = (values.Count - 1) * Math.Max(0.0, Math.Min(1.0, p));
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        if (lo == hi) return values[lo];
+        double frac = pos - lo;
+        return values[lo] * (1.0 - frac) + values[hi] * frac;
+    }
+
+    private static bool IsPureVisibleAscii(string s)
+    {
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c <= 0x20 || c >= 0x7F) return false;
+        }
+        return true;
+    }
+
+    private static int GetDisplayWidth(string s)
+    {
+        int cols = 0;
+        for (int i = 0; i < s.Length; i++)
+            cols += IsCjkOrFullWidth(s[i]) ? 2 : 1;
+        return cols;
     }
 
     private static bool NeedsSpace(string left, string right)
@@ -172,18 +417,22 @@ internal static class LocalImageOcr
 
     private static bool IsLeftNoSpacePunct(char c)
     {
-        return c == '(' || c == '[' || c == '{' || c == '/' || c == '\\' || c == '_' || c == '\'' || c == '"';
+        return c == '(' || c == '[' || c == '{' || c == '/' || c == '\\' || c == '_' || c == '\'' || c == '"' || c == '\u2014';
     }
 
     private static bool IsRightNoSpacePunct(char c)
     {
         return c == '.' || c == ',' || c == ':' || c == ';' || c == ')' || c == ']' || c == '}'
-            || c == '/' || c == '\\' || c == '_' || c == '?' || c == '!' || c == '%' || c == '\'' || c == '"';
+            || c == '/' || c == '\\' || c == '_' || c == '?' || c == '!' || c == '%' || c == '\'' || c == '"' || c == '\u2014';
     }
 
     internal static string FormatForChatDraft(string existing, string incoming, int maxLength = 1000)
     {
-        string cleaned = string.IsNullOrEmpty(incoming) ? "" : incoming.Trim();
+        if (string.IsNullOrWhiteSpace(incoming)) return existing ?? "";
+        bool hasNewLine = incoming.IndexOf('\n') >= 0 || incoming.IndexOf('\r') >= 0;
+        string cleaned = hasNewLine
+            ? incoming.TrimStart('\r', '\n').TrimEnd()
+            : incoming.Trim();
         if (cleaned.Length == 0) return existing ?? "";
         string combined = string.IsNullOrWhiteSpace(existing)
             ? cleaned
@@ -366,7 +615,8 @@ internal sealed class RapidOcrLocalImageOcr : ILocalImageOcr
                 double y = GetDouble(item, "y");
                 double w = Math.Max(1.0, GetDouble(item, "w"));
                 double h = Math.Max(1.0, GetDouble(item, "h"));
-                boxes.Add(new OcrWordBox(text, line, idx++, new System.Windows.Rect(x, y, w, h)));
+                bool? sp = GetNullableBool(item, "sp");
+                boxes.Add(new OcrWordBox(text, line, idx++, new System.Windows.Rect(x, y, w, h), sp));
             }
         }
         return new OcrRecognitionResult(boxes.ToArray(), engineTag, null);
@@ -451,6 +701,14 @@ internal sealed class RapidOcrLocalImageOcr : ILocalImageOcr
         object val;
         if (!dict.TryGetValue(key, out val) || val == null) return 0.0;
         return Convert.ToDouble(val);
+    }
+
+    private static bool? GetNullableBool(Dictionary<string, object> dict, string key)
+    {
+        object val;
+        if (!dict.TryGetValue(key, out val) || val == null) return null;
+        if (val is bool) return (bool)val;
+        return Convert.ToBoolean(val);
     }
 }
 
@@ -550,14 +808,63 @@ internal sealed class WindowsLocalImageOcr : ILocalImageOcr
             if (tl.Words.Count > 0)
             {
                 tl.CenterY = (tl.MinY + tl.MaxY) * 0.5;
-                var all = new List<int>(tl.Words.Count);
-                for (int i = 0; i < tl.Words.Count; i++) all.Add(i);
-                tl.JoinedText = LocalImageOcr.JoinSelection(tl.Words, all);
+                tl.JoinedText = LocalImageOcr.JoinAll(tl.Words);
                 lines.Add(tl);
                 lineIdx++;
             }
         }
-        return lines;
+        return MergeSameRowLines(lines);
+    }
+
+    private static List<TempLine> MergeSameRowLines(List<TempLine> rawLines)
+    {
+        if (rawLines.Count <= 1) return rawLines;
+        rawLines.Sort(delegate(TempLine a, TempLine b) {
+            int cmp = a.CenterY.CompareTo(b.CenterY);
+            if (cmp != 0) return cmp;
+            return a.Words[0].Bounds.Left.CompareTo(b.Words[0].Bounds.Left);
+        });
+
+        var grouped = new List<TempLine>();
+        for (int i = 0; i < rawLines.Count; i++)
+        {
+            var item = rawLines[i];
+            double itemH = Math.Max(1.0, item.MaxY - item.MinY);
+            bool placed = false;
+            for (int j = 0; j < grouped.Count; j++)
+            {
+                var row = grouped[j];
+                double rowH = Math.Max(1.0, row.MaxY - row.MinY);
+                double maxH = Math.Max(rowH, itemH);
+                double overlap = Math.Min(row.MaxY, item.MaxY) - Math.Max(row.MinY, item.MinY);
+                if (Math.Abs(item.CenterY - row.CenterY) <= Math.Max(6.0, 0.50 * maxH) ||
+                    (overlap >= 0.55 * Math.Min(rowH, itemH) && Math.Abs(item.CenterY - row.CenterY) <= 0.68 * maxH))
+                {
+                    row.Words.AddRange(item.Words);
+                    row.MinY = Math.Min(row.MinY, item.MinY);
+                    row.MaxY = Math.Max(row.MaxY, item.MaxY);
+                    row.CenterY = (row.MinY + row.MaxY) * 0.5;
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) grouped.Add(item);
+        }
+
+        grouped.Sort(delegate(TempLine a, TempLine b) { return a.CenterY.CompareTo(b.CenterY); });
+        int wordIdx = 0;
+        for (int lineIdx = 0; lineIdx < grouped.Count; lineIdx++)
+        {
+            var row = grouped[lineIdx];
+            row.Words.Sort(delegate(OcrWordBox a, OcrWordBox b) { return a.Bounds.Left.CompareTo(b.Bounds.Left); });
+            for (int k = 0; k < row.Words.Count; k++)
+            {
+                var w = row.Words[k];
+                row.Words[k] = new OcrWordBox(w.Text, lineIdx, wordIdx++, w.Bounds, w.HasLeadingSpace);
+            }
+            row.JoinedText = LocalImageOcr.JoinAll(row.Words);
+        }
+        return grouped;
     }
 
     private static List<TempLine> MergeEnglishFallbackLines(List<TempLine> zhLines, List<TempLine> enLines)
@@ -681,7 +988,7 @@ internal sealed class WindowsLocalImageOcr : ILocalImageOcr
     {
         uint maxDim = OcrEngine.MaxImageDimension;
         int availMax = (int)maxDim - PaddingPx * 2;
-        bool upscale = source.Width < 1200 && source.Height < 900 &&
+        bool upscale = (source.Width < 1200 || source.Height < 900) &&
                        source.Width * 2 <= availMax && source.Height * 2 <= availMax;
         scale = upscale ? 2.0 : 1.0;
         int scaledW = upscale ? source.Width * 2 : source.Width;

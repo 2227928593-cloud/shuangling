@@ -240,11 +240,67 @@ try {
     Assert-Case (-not $pinType.GetProperty('HasSelection', $flags).GetValue($pin, $null)) 'Selection should be cleared.'
     Assert-Case ($overlay.Children.Count -eq 0) 'Overlay boxes should be cleared after ClearSelection.'
 
-    # 6. Close all pins cleanly
+    # 6. Verify initial capture overlay includes '复制全部文字' and copies formatted OCR text directly to clipboard
+    $overlayType = $assembly.GetType('ScreenCaptureOverlay', $true)
+    $capBmp = New-Object System.Drawing.Bitmap(460, 170, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $capturedCrop = $null
+    try {
+        $cg = [System.Drawing.Graphics]::FromImage($capBmp)
+        $cg.Clear([System.Drawing.Color]::FromArgb(30, 30, 30))
+        $cg.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $cg.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+        $cFont = New-Object System.Drawing.Font('Consolas', 16, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        $cBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(220, 224, 232))
+        $cg.DrawString('{', $cFont, $cBrush, 20, 16)
+        $cg.DrawString('    "port": 8080', $cFont, $cBrush, 20, 52)
+        $cg.DrawString('}', $cFont, $cBrush, 20, 88)
+        $cBrush.Dispose()
+        $cFont.Dispose()
+        $cg.Dispose()
+
+        $bmpCopy = New-Object System.Drawing.Bitmap($capBmp)
+        $ctor = $overlayType.GetConstructors([Reflection.BindingFlags]'Instance,Public,NonPublic')[0]
+        $overlayWin = $ctor.Invoke(@(
+            $bmpCopy.PSObject.BaseObject,
+            [System.Drawing.Rectangle]::new(0, 0, 460, 170),
+            $null
+        ))
+        $overlayWin.Width = 460
+        $overlayWin.Height = 170
+        $overlayWin.Content.Measure([Windows.Size]::new(460, 170))
+        $overlayWin.Content.Arrange([Windows.Rect]::new(0, 0, 460, 170))
+        $btnLabels = $overlayType.GetProperty('ActionButtonLabels', $flags).GetValue($overlayWin, $null)
+        Assert-Case ($btnLabels -contains '复制全部文字' -and $btnLabels.Count -eq 5) "Expected '复制全部文字' in 5 capture overlay buttons, got: $($btnLabels -join ', ')"
+        $overlayType.GetMethod('PrepareSelectionForTest', $flags).Invoke($overlayWin, @([Windows.Rect]::new(0, 0, 460, 170)))
+        $copyAllBtn = $overlayType.GetMethod('FindActionButtonForTest', $flags).Invoke($overlayWin, @('复制全部文字'))
+        Assert-Case ($null -ne $copyAllBtn) "Button '复制全部文字' not found in action bar."
+        $copyAllBtn.RaiseEvent((New-Object Windows.RoutedEventArgs([Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+        $lastAct = "$($overlayType.GetProperty('LastAction', $flags).GetValue($overlayWin, $null))"
+        $capturedCrop = $overlayType.GetMethod('TakeTestCrop', $flags).Invoke($overlayWin, @())
+        Assert-Case ($lastAct -eq 'CopyText' -and $null -ne $capturedCrop) "Overlay CopyText click failed: action=$lastAct"
+
+        try {
+            [Windows.Clipboard]::Clear()
+        } catch {}
+        $copyTask = Invoke-Pet 'CopyCapturedTextAsync' @($capturedCrop)
+        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        while (!$copyTask.IsCompleted -and [DateTime]::UtcNow -lt $deadline) {
+            [void]$app.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Background, [Action]{})
+            Start-Sleep -Milliseconds 20
+        }
+        Assert-Case ($copyTask.IsCompleted -and $copyTask.GetAwaiter().GetResult()) 'CopyCapturedTextAsync did not succeed.'
+        $clipText = [Windows.Clipboard]::GetText()
+        Assert-Case ($clipText.Contains('{') -and $clipText.Contains('"port": 8080') -and $clipText.Contains('}') -and $clipText.Contains("`n  ")) "Unexpected clipboard OCR text: $clipText"
+    } finally {
+        if ($null -ne $capturedCrop) { $capturedCrop.Dispose() }
+        $capBmp.Dispose()
+    }
+
+    # 7. Close all pins cleanly
     Invoke-Pet 'CloseAllPinWindows' @()
     Assert-Case ((Field 'pinWindows').Count -eq 0 -and !$pin.IsVisible) 'CloseAllPinWindows left pin window open.'
 
-    Write-Output "PASS: Lossless 1:1 pin rendering, automatic background RapidOCR ($engineTag), mode-free selection, controlled local chat/todo bridge, and teardown"
+    Write-Output "PASS: Lossless 1:1 pin rendering, automatic background RapidOCR ($engineTag), layout-preserving join, initial capture CopyText, mode-free selection, controlled local chat/todo bridge, and teardown"
 } finally {
     Invoke-Pet 'CloseAllPinWindows' @()
     $pet.Close()
