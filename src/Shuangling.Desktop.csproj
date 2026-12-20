@@ -24,8 +24,12 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <Optimize>true</Optimize>
   </PropertyGroup>
+  <PropertyGroup>
+    <HasNet48TargetingPack>false</HasNet48TargetingPack>
+    <HasNet48TargetingPack Condition="Exists('$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\mscorlib.dll')">true</HasNet48TargetingPack>
+  </PropertyGroup>
   <!-- The inbox compiler can use the same runtime assemblies as build.ps1 on machines without a targeting pack. -->
-  <PropertyGroup Condition="!Exists('$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\mscorlib.dll')">
+  <PropertyGroup Condition="'$(HasNet48TargetingPack)' != 'true'">
     <_TargetFrameworkDirectories>$(Framework64);$(Framework64)\WPF</_TargetFrameworkDirectories>
     <_FullFrameworkReferenceAssemblyPaths>$(_TargetFrameworkDirectories)</_FullFrameworkReferenceAssemblyPaths>
   </PropertyGroup>
@@ -45,15 +49,15 @@
     <Reference Include="WindowsBase" />
     <Reference Include="UIAutomationClient" />
     <Reference Include="UIAutomationTypes" />
-    <Reference Include="System.Runtime">
+    <Reference Include="System.Runtime" Condition="'$(HasNet48TargetingPack)' != 'true'">
       <HintPath>$(Framework64)\System.Runtime.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="System.Runtime.WindowsRuntime">
-      <HintPath>$(Framework64)\System.Runtime.WindowsRuntime.dll</HintPath>
+      <HintPath Condition="!Exists('$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\System.Runtime.WindowsRuntime.dll')">$(Framework64)\System.Runtime.WindowsRuntime.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="System.Runtime.InteropServices.WindowsRuntime">
+    <Reference Include="System.Runtime.InteropServices.WindowsRuntime" Condition="'$(HasNet48TargetingPack)' != 'true'">
       <HintPath>$(Framework64)\System.Runtime.InteropServices.WindowsRuntime.dll</HintPath>
       <Private>false</Private>
     </Reference>
