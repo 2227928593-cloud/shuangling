@@ -25,28 +25,48 @@ jobs:
       - name: Legacy build and offline replay (non-WPF)
         shell: pwsh
         run: |
-          ./tests/test-v2.ps1 -RunId $env:RUN_ID -SkipWinOcr
+          try {
+            ./tests/test-v2.ps1 -RunId $env:RUN_ID -SkipWinOcr
+          } catch {
+            Write-Output "::error::Legacy build and offline replay failed: $($_.Exception.Message)"
+            throw
+          }
       - name: MSBuild Release build and binary contract parity
         shell: pwsh
         run: |
-          $legacyExe = "artifacts/tests/$($env:RUN_ID)/大肥龙桌宠.exe"
-          $projectExe = "artifacts/tests/$($env:RUN_ID)/msbuild/大肥龙桌宠.exe"
-          ./build.ps1 -MSBuild -OutFile $projectExe
-          ./tests/test-build-parity.ps1 -LegacyExe $legacyExe -ProjectExe $projectExe
+          try {
+            $legacyExe = "artifacts/tests/$($env:RUN_ID)/大肥龙桌宠.exe"
+            $projectExe = "artifacts/tests/$($env:RUN_ID)/msbuild/大肥龙桌宠.exe"
+            ./build.ps1 -MSBuild -OutFile $projectExe
+            ./tests/test-build-parity.ps1 -LegacyExe $legacyExe -ProjectExe $projectExe
+          } catch {
+            Write-Output "::error::MSBuild build or parity check failed: $($_.Exception.Message)"
+            throw
+          }
       - name: Offline holdout replay (B, B2, B3)
         shell: pwsh
         run: |
-          foreach ($dataset in 'b', 'b2', 'b3') {
-            ./tests/test-holdout.ps1 -RunId $env:RUN_ID -Dataset $dataset
+          try {
+            foreach ($dataset in 'b', 'b2', 'b3') {
+              ./tests/test-holdout.ps1 -RunId $env:RUN_ID -Dataset $dataset
+            }
+          } catch {
+            Write-Output "::error::Offline holdout replay failed: $($_.Exception.Message)"
+            throw
           }
       - name: Release package whitelist and SHA-256 verification
         shell: pwsh
         run: |
-          $projectExe = "artifacts/tests/$($env:RUN_ID)/msbuild/大肥龙桌宠.exe"
-          $releaseDir = "artifacts/reports/$($env:RUN_ID)/release-package"
-          ./tools/prepare-release.ps1 -ExePath $projectExe -OutDir $releaseDir -MSBuild
-          ./tests/test-release-package.ps1 -ExePath $projectExe
-          if (Test-Path -LiteralPath ./dist) { throw 'Offline tests wrote to dist' }
+          try {
+            $projectExe = "artifacts/tests/$($env:RUN_ID)/msbuild/大肥龙桌宠.exe"
+            $releaseDir = "artifacts/reports/$($env:RUN_ID)/release-package"
+            ./tools/prepare-release.ps1 -ExePath $projectExe -OutDir $releaseDir -MSBuild
+            ./tests/test-release-package.ps1 -ExePath $projectExe
+            if (Test-Path -LiteralPath ./dist) { throw 'Offline tests wrote to dist' }
+          } catch {
+            Write-Output "::error::Release package verification failed: $($_.Exception.Message)"
+            throw
+          }
       - name: Summarize CI results
         shell: pwsh
         if: always()

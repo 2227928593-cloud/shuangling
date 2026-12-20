@@ -14,12 +14,35 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import local_ocr
 
+CJK_FONTS = [
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/msyhl.ttc",
+    "C:/Windows/Fonts/simhei.ttf",
+    "C:/Windows/Fonts/simsun.ttc",
+    "C:/Windows/Fonts/Deng.ttf",
+    "C:/Windows/Fonts/msjh.ttc",
+]
+EN_FONTS = [
+    "C:/Windows/Fonts/segoeui.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+    "C:/Windows/Fonts/calibri.ttf",
+    "C:/Windows/Fonts/tahoma.ttf",
+]
+MONO_FONTS = [
+    "C:/Windows/Fonts/consola.ttf",
+    "C:/Windows/Fonts/cour.ttf",
+    "C:/Windows/Fonts/lucon.ttf",
+]
 
-def _load_font(candidates, size):
+
+def _find_font(candidates, size):
     for path in candidates:
         if Path(path).is_file():
-            return ImageFont.truetype(path, size)
-    return ImageFont.load_default()
+            return ImageFont.truetype(path, size), True
+    try:
+        return ImageFont.load_default(size=size), False
+    except TypeError:
+        return ImageFont.load_default(), False
 
 
 def _make_png_bytes(image: Image.Image) -> bytes:
@@ -32,10 +55,11 @@ class LocalOcrTests(unittest.TestCase):
     def test_mixed_light_and_confusable_characters(self):
         img = Image.new("RGB", (740, 210), "white")
         draw = ImageDraw.Draw(img)
-        zh_font = _load_font(["C:/Windows/Fonts/msyh.ttc"], 26)
-        en_font = _load_font(["C:/Windows/Fonts/segoeui.ttf"], 24)
-        mono_font = _load_font(["C:/Windows/Fonts/consola.ttf"], 24)
-        draw.text((24, 24), "霜铃 Personal Agent", fill="black", font=zh_font)
+        zh_font, has_cjk = _find_font(CJK_FONTS, 26)
+        en_header_font, _ = _find_font(EN_FONTS, 26)
+        en_font, _ = _find_font(EN_FONTS, 24)
+        header_text = "霜铃 Personal Agent" if has_cjk else "Shuangling Personal Agent"
+        draw.text((24, 24), header_text, fill="black", font=zh_font if has_cjk else en_header_font)
         draw.text((24, 84), "Build Bill Ball Bell Illegal Intel", fill="black", font=en_font)
         draw.text((24, 140), "B8 O0 HelloWorld_2026", fill="black", font=en_font)
 
@@ -50,8 +74,11 @@ class LocalOcrTests(unittest.TestCase):
         line0 = " ".join(w["text"] for w in words if w["line"] == 0)
         line1 = " ".join(w["text"] for w in words if w["line"] == 1)
         line2 = " ".join(w["text"] for w in words if w["line"] == 2)
-        self.assertIn("霜", line0)
-        self.assertIn("铃", line0)
+        if has_cjk:
+            self.assertIn("霜", line0)
+            self.assertIn("铃", line0)
+        else:
+            self.assertIn("Shuangling", line0)
         self.assertIn("Personal", line0)
         self.assertIn("Agent", line0)
         for expected in ("Build", "Bill", "Ball", "Bell", "Illegal", "Intel"):
@@ -63,7 +90,7 @@ class LocalOcrTests(unittest.TestCase):
     def test_dark_background_code_reading_order(self):
         img = Image.new("RGB", (760, 180), (28, 30, 40))
         draw = ImageDraw.Draw(img)
-        mono_font = _load_font(["C:/Windows/Fonts/consola.ttf"], 24)
+        mono_font, _ = _find_font(MONO_FONTS, 24)
         draw.text((24, 24), "var B8 = InvalidInput + O0;", fill=(235, 240, 248), font=mono_font)
         draw.text((24, 92), "return LocalImageOcr.JoinSelection();", fill=(235, 240, 248), font=mono_font)
 
@@ -77,10 +104,12 @@ class LocalOcrTests(unittest.TestCase):
         self.assertIn("JoinSelection", line1)
 
     def test_worker_stdio_protocol(self):
-        img = Image.new("RGB", (400, 100), "white")
+        img = Image.new("RGB", (440, 100), "white")
         draw = ImageDraw.Draw(img)
-        font = _load_font(["C:/Windows/Fonts/msyh.ttc"], 26)
-        draw.text((24, 28), "霜铃测试 B8", fill="black", font=font)
+        zh_font, has_cjk = _find_font(CJK_FONTS, 26)
+        en_font, _ = _find_font(EN_FONTS, 26)
+        sample_text = "霜铃测试 B8" if has_cjk else "Shuangling Test B8"
+        draw.text((24, 28), sample_text, fill="black", font=zh_font if has_cjk else en_font)
         b64 = base64.b64encode(_make_png_bytes(img)).decode("ascii")
 
         script = Path(__file__).resolve().parent / "local_ocr.py"
@@ -106,7 +135,10 @@ class LocalOcrTests(unittest.TestCase):
             self.assertTrue(lines[1]["ok"])
             self.assertIn("rapidocr", lines[1]["engine"])
             joined = "".join(w["text"] for w in lines[1]["words"])
-            self.assertIn("霜铃", joined)
+            if has_cjk:
+                self.assertIn("霜铃", joined)
+            else:
+                self.assertIn("Shuangling", joined)
             self.assertIn("B8", joined)
             self.assertTrue(lines[2]["quit"])
         finally:

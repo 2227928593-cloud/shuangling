@@ -161,11 +161,33 @@ internal static class PinOcrTests
         }
     }
 
+    private static string FindInstalledFont(params string[] preferred)
+    {
+        using (var installed = new InstalledFontCollection())
+        {
+            var families = installed.Families;
+            for (int p = 0; p < preferred.Length; p++)
+            {
+                for (int i = 0; i < families.Length; i++)
+                {
+                    if (string.Equals(families[i].Name, preferred[p], StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(families[i].GetName(1033), preferred[p], StringComparison.OrdinalIgnoreCase))
+                        return families[i].Name;
+                }
+            }
+        }
+        return null;
+    }
+
     private static async Task TestHybridRapidOcrAsync()
     {
         var hybrid = new HybridLocalImageOcr();
+        string cjkFamily = FindInstalledFont("Microsoft YaHei", "微软雅黑", "SimHei", "黑体", "SimSun", "宋体", "DengXian", "等线", "Microsoft JhengHei");
+        string enFamily = FindInstalledFont("Segoe UI", "Arial", "Calibri", "Tahoma") ?? "Arial";
+        string monoFamily = FindInstalledFont("Consolas", "Courier New", "Lucida Console") ?? "Courier New";
+        bool hasCjk = cjkFamily != null;
 
-        // 1. Light background: Chinese + English + confusables (B8, O0, Build/Bill/Illegal/Intel, HelloWorld_2026)
+        // 1. Light background: Chinese (when CJK font installed) + English + confusables
         using (var lightBmp = new Bitmap(760, 220, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
         {
             using (var g = Graphics.FromImage(lightBmp))
@@ -173,10 +195,10 @@ internal static class PinOcrTests
                 g.Clear(System.Drawing.Color.White);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                using (var zhFont = new Font("Microsoft YaHei", 26f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var enFont = new Font("Segoe UI", 24f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var headerFont = new Font(hasCjk ? cjkFamily : enFamily, 26f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var enFont = new Font(enFamily, 24f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
                 {
-                    g.DrawString("霜铃 Personal Agent", zhFont, System.Drawing.Brushes.Black, new PointF(24f, 22f));
+                    g.DrawString(hasCjk ? "霜铃 Personal Agent" : "Shuangling Personal Agent", headerFont, System.Drawing.Brushes.Black, new PointF(24f, 22f));
                     g.DrawString("Build Bill Ball Bell Illegal Intel", enFont, System.Drawing.Brushes.Black, new PointF(24f, 84f));
                     g.DrawString("B8 O0 HelloWorld_2026", enFont, System.Drawing.Brushes.Black, new PointF(24f, 142f));
                 }
@@ -196,7 +218,10 @@ internal static class PinOcrTests
                 all.Add(i);
             }
             string text = LocalImageOcr.JoinSelection(lightRes.Words, all);
-            Check(text.Contains("霜铃") && text.Contains("Personal Agent"), "Missing mixed header: " + text);
+            if (hasCjk)
+                Check(text.Contains("霜铃") && text.Contains("Personal Agent"), "Missing mixed header: " + text);
+            else
+                Check(text.Contains("Shuangling") && text.Contains("Personal Agent"), "Missing English header: " + text);
             Check(text.Contains("Build Bill Ball Bell") && text.IndexOf("Illegal Intel", StringComparison.OrdinalIgnoreCase) >= 0,
                 "Missing spaced English l/I words: " + text);
             Check(text.Contains("B8 O0 HelloWorld_2026"), "Confusable chars failed: " + text);
@@ -211,7 +236,7 @@ internal static class PinOcrTests
                 g.Clear(System.Drawing.Color.FromArgb(28, 30, 40));
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                using (var monoFont = new Font("Consolas", 24f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var monoFont = new Font(monoFamily, 24f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var textBrush = new SolidBrush(System.Drawing.Color.FromArgb(235, 240, 248)))
                 {
                     g.DrawString("var B8 = InvalidInput + O0;", monoFont, textBrush, new PointF(24f, 24f));
