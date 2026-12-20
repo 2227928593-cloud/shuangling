@@ -205,8 +205,20 @@ internal static class PinOcrTests
             }
 
             var lightRes = await hybrid.RecognizeAsync(lightBmp);
-            Check(string.IsNullOrEmpty(lightRes.ErrorMessage), "Hybrid OCR returned error: " + lightRes.ErrorMessage);
-            Check(lightRes.LanguageTag.Contains("rapidocr"), "Expected rapidocr engine, got: " + lightRes.LanguageTag);
+            if (!string.IsNullOrEmpty(lightRes.ErrorMessage) || !lightRes.LanguageTag.Contains("rapidocr"))
+            {
+                string pyPath, scPath;
+                bool hasWorker = RuntimePaths.Current.TryWorker(PythonWorker.Ocr, out pyPath, out scPath);
+                var direct = await new RapidOcrLocalImageOcr().RecognizeAsync(lightBmp);
+                Check(false, "RapidOCR/Hybrid failed: hybridTag=" + lightRes.LanguageTag
+                    + " hybridErr=" + lightRes.ErrorMessage
+                    + " directTag=" + direct.LanguageTag
+                    + " directErr=" + direct.ErrorMessage
+                    + " hasWorker=" + hasWorker
+                    + " root=" + (RuntimePaths.Current.Root ?? "<null>")
+                    + " exe=" + RuntimePaths.Current.Executable
+                    + " cjk=" + (cjkFamily ?? "<none>"));
+            }
             Check(lightRes.Words.Length > 0, "Hybrid OCR returned zero words");
 
             var all = new List<int>(lightRes.Words.Length);
@@ -218,13 +230,14 @@ internal static class PinOcrTests
                 all.Add(i);
             }
             string text = LocalImageOcr.JoinSelection(lightRes.Words, all);
+            string diag = " [cjk=" + (cjkFamily ?? "<none>") + ", en=" + enFamily + "] text=" + text.Replace(Environment.NewLine, " | ");
             if (hasCjk)
-                Check(text.Contains("霜铃") && text.Contains("Personal Agent"), "Missing mixed header: " + text);
+                Check(text.Contains("霜铃") && text.Contains("Personal Agent"), "Missing mixed header:" + diag);
             else
-                Check(text.Contains("Shuangling") && text.Contains("Personal Agent"), "Missing English header: " + text);
+                Check(text.Contains("Shuangling") && text.Contains("Personal Agent"), "Missing English header:" + diag);
             Check(text.Contains("Build Bill Ball Bell") && text.IndexOf("Illegal Intel", StringComparison.OrdinalIgnoreCase) >= 0,
-                "Missing spaced English l/I words: " + text);
-            Check(text.Contains("B8 O0 HelloWorld_2026"), "Confusable chars failed: " + text);
+                "Missing spaced English l/I words:" + diag);
+            Check(text.Contains("B8 O0 HelloWorld_2026"), "Confusable chars failed:" + diag);
             Console.WriteLine("RAPID_LIGHT: " + text.Replace(Environment.NewLine, " | "));
         }
 

@@ -10,8 +10,19 @@ try {
     $sources = @(Get-ModuleSources Infrastructure) + @(Get-ModuleSources Capture)
     & $compiler @testOptions "/out:$output" @refs @sources "$PSScriptRoot\PinOcrTests.cs"
     if ($LASTEXITCODE -ne 0) { throw 'PinOcrTests compilation failed.' }
-    if ($SkipWinOcr) { & $output --skip-win-ocr } else { & $output }
-    if ($LASTEXITCODE -ne 0) { throw 'PinOcrTests failed.' }
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $runOut = if ($SkipWinOcr) { & $output --skip-win-ocr 2>&1 } else { & $output 2>&1 }
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
+    foreach ($line in @($runOut)) { Write-Output "$line" }
+    if ($exitCode -ne 0) {
+        $detail = (@($runOut) | ForEach-Object { "$_".Trim() } | Where-Object { $_.Length -gt 0 } | Select-Object -First 3) -join ' | '
+        throw "PinOcrTests failed ($exitCode): $detail"
+    }
     if (!$SkipWinOcr) {
         $isolated = Join-Path $dir 'dist'
         [void][IO.Directory]::CreateDirectory($isolated)
