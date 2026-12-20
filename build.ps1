@@ -18,8 +18,20 @@ if ($MSBuild) {
         if ($env:TEMP -match '[{}]' -or $env:TMP -match '[{}]') {
             $env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory((Join-Path $root 'artifacts\msbuild-temp')).FullName
         }
-        & "$framework\MSBuild.exe" (Join-Path $root 'Shuangling.sln') /nologo /v:minimal /p:Configuration=Release @projectArgs | Out-Host
-        if ($LASTEXITCODE -or !(Test-Path -LiteralPath $output -PathType Leaf)) { throw "MSBuild failed ($LASTEXITCODE)." }
+        $oldEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $msbuildOut = & "$framework\MSBuild.exe" (Join-Path $root 'Shuangling.sln') /nologo /v:minimal /p:Configuration=Release @projectArgs 2>&1
+            $msbuildExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $oldEap
+        }
+        foreach ($line in @($msbuildOut)) { Write-Host "$line" }
+        if ($msbuildExit -or !(Test-Path -LiteralPath $output -PathType Leaf)) {
+            $errLines = @($msbuildOut | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match 'error\s+[A-Z0-9]+:|MSB\d+|CS\d+|FAILED' } | Select-Object -First 4)
+            if (-not $errLines) { $errLines = @($msbuildOut | ForEach-Object { "$_".Trim() } | Where-Object { $_.Length -gt 0 } | Select-Object -Last 4) }
+            throw ("MSBuild failed ($msbuildExit): " + ($errLines -join ' | '))
+        }
     } finally {
         $env:TEMP, $env:TMP = $oldTemp, $oldTmp
     }
