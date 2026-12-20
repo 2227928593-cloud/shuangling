@@ -89,6 +89,53 @@ internal sealed class LocalFileHandles : IDisposable
         catch { chain.Dispose(); throw; }
     }
 
+    internal struct Frame
+    {
+        internal readonly int HandleCount;
+        internal readonly string Path, FinalPath;
+        internal readonly Identity Identity;
+
+        internal Frame(int handleCount, string path, string finalPath, Identity identity)
+        {
+            HandleCount = handleCount;
+            Path = path;
+            FinalPath = finalPath;
+            Identity = identity;
+        }
+    }
+
+    internal Frame CaptureFrame()
+    {
+        return new Frame(handles.Count, path, finalPath, identity);
+    }
+
+    internal void RestoreFrame(Frame frame)
+    {
+        for (int i = handles.Count - 1; i >= frame.HandleCount; i--)
+        {
+            handles[i].Dispose();
+            handles.RemoveAt(i);
+        }
+        path = frame.Path;
+        finalPath = frame.FinalPath;
+        identity = frame.Identity;
+    }
+
+    internal Frame PushChild(Entry entry, bool enumerate, bool read)
+    {
+        var frame = CaptureFrame();
+        try
+        {
+            OpenChild(entry, enumerate, read);
+            return frame;
+        }
+        catch
+        {
+            RestoreFrame(frame);
+            throw;
+        }
+    }
+
     public void OpenChild(Entry entry, bool enumerate, bool read)
     {
         if (entry.Reparse) throw new IOException("Reparse points are excluded.");

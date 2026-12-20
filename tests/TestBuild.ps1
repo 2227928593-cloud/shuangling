@@ -30,6 +30,7 @@ function Get-TestSources([string]$Group) {
         default { throw "Unknown test group: $Group" }
     }
     foreach ($name in $names) { Join-Path $src "$name.cs" }
+    if ($Group -in @('Todo','Personality','Desktop','Agent')) { Get-ModuleSources Files }
     if ($Group -eq 'Agent') { Get-ModuleSources Infrastructure }
 }
 

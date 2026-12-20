@@ -24,13 +24,18 @@ internal sealed class FileTools
 
     private readonly FileRoots roots;
     private readonly Action<int> visited, readBytes;
+    private readonly FileSearchEngine search;
 
     public FileTools(FileRoots roots, Action<int> visited = null, Action<int> readBytes = null)
     {
         this.roots = roots;
         this.visited = visited;
         this.readBytes = readBytes;
+        this.search = new FileSearchEngine(roots, OnVisited, OnReadBytes);
     }
+
+    private void OnVisited(int count) { if (visited != null) visited(count); }
+    private void OnReadBytes(int count) { if (readBytes != null) readBytes(count); }
 
     public sealed class Location
     {
@@ -107,6 +112,12 @@ internal sealed class FileTools
             args => Valid(args, false), (args, begin) => Run((Operation)args["selection"], begin));
         tools.RegisterReadAsync(ToolMetadata.ReadTextFile,
             args => Valid(args, true), (args, begin) => Run((Operation)args["selection"], begin));
+        search.Register(tools);
+    }
+
+    public bool TryPublishSearch(FileSearchEngine.SearchOperation operation, bool success, Action publish)
+    {
+        return search.TryPublish(operation, success, publish);
     }
 
     private static bool Valid(IDictionary<string, object> args, bool file)
@@ -132,7 +143,8 @@ internal sealed class FileTools
                     {
                         if (!Extensions.Contains(Path.GetExtension(operation.File.Name)))
                             return new ToolResult(ToolStatus.Denied, "请选择支持的文本文件。");
-                        if (!TrySingleLinkLength(handles, out length))
+                        bool ignoredNotSingleLink;
+                        if (!TrySingleLinkLength(handles, out length, out ignoredNotSingleLink))
                             return new ToolResult(ToolStatus.Denied, "文件链接数无法确认或不为 1，已拒绝读取。");
                         if (length > MaxFileBytes) return new ToolResult(ToolStatus.Denied, "文件超过 1 MiB，已拒绝读取。");
                     }
@@ -162,7 +174,8 @@ internal sealed class FileTools
             using (var handles = Open(operation, false))
             {
                 long length;
-                if (operation.File != null && !TrySingleLinkLength(handles, out length)) return false;
+                bool ignoredNotSingleLink;
+                if (operation.File != null && !TrySingleLinkLength(handles, out length, out ignoredNotSingleLink)) return false;
                 publish();
                 return true;
             }
@@ -170,10 +183,50 @@ internal sealed class FileTools
         catch (Exception error) { if (!FileRoots.IsBoundaryError(error)) throw; return false; }
     }
 
-    private static bool TrySingleLinkLength(LocalFileHandles handles, out long length)
+    internal static bool TrySingleLinkLength(LocalFileHandles handles, out long length, out bool notSingleLink)
     {
+        notSingleLink = false;
         try { length = handles.SingleLinkLength(); return true; }
+        catch (IOException error)
+        {
+            notSingleLink = error.Message != null && error.Message.IndexOf("hard link", StringComparison.OrdinalIgnoreCase) >= 0;
+            length = 0;
+            return false;
+        }
         catch (Exception error) { if (!FileRoots.IsBoundaryError(error)) throw; length = 0; return false; }
+    }
+
+    internal static bool IsSupportedExtension(string fileName)
+    {
+        return !String.IsNullOrEmpty(fileName) && Extensions.Contains(Path.GetExtension(fileName));
+    }
+
+    internal static bool LooksBinaryPrefix(byte[] bytes, int count)
+    {
+        if (bytes == null || count <= 0) return false;
+        int start = count >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
+        int available = count - start;
+        foreach (var signature in BinarySignatures)
+        {
+            if (available < signature.Length) continue;
+            bool match = true;
+            for (int i = 0; i < signature.Length; i++)
+            {
+                if (bytes[start + i] != signature[i]) { match = false; break; }
+            }
+            if (match) return true;
+        }
+        for (int i = start; i < count; i++)
+        {
+            byte b = bytes[i];
+            if (b < 0x20 && b != 0x09 && b != 0x0a && b != 0x0d) return true;
+        }
+        return false;
+    }
+
+    internal static string DecodeText(byte[] bytes, bool limited)
+    {
+        return Decode(bytes, limited);
     }
 
     private static LocalFileHandles Open(Operation operation, bool accessData)

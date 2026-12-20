@@ -365,6 +365,7 @@ internal sealed partial class ShuanglingDesktop
         controls.Children.Add(FormButton("专注状态", delegate { QueryReadTool(ToolIntent.GetFocusStatus); }));
         controls.Children.Add(FormButton("添加明日待办", delegate { RequestTodo("", null, false); }));
         more.Children.Add(FormButton("打开应用…", delegate { RequestLaunch(ToolIntent.OpenApp); }));
+        more.Children.Add(FormButton("搜索白名单文件…", RequestFileSearch));
         more.Children.Add(FormButton("切到已打开的应用", RequestAppWindowSwitch));
         more.Children.Add(FormButton("最大化已打开的应用窗口", RequestAppWindowMaximize));
         more.Children.Add(FormButton("查看屏幕…", delegate { Navigate(Page.Execute); screenButton.Focus(); }));

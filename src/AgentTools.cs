@@ -60,7 +60,7 @@ internal class ToolResult
     }
 }
 
-internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo, StartFocus, UpdateTodo, OpenUrl, OpenApp, ListDir, ReadTextFile }
+internal enum ToolIntent { TodayTasks, CreateTodo, ListTodos, GetFocusStatus, CompleteTodo, StartFocus, UpdateTodo, OpenUrl, OpenApp, ListDir, ReadTextFile, SearchTextFiles }
 
 internal sealed class ToolMetadata
 {
@@ -80,7 +80,8 @@ internal sealed class ToolMetadata
     internal static readonly ToolMetadata OpenApp = new ToolMetadata(LaunchPresets.OpenApp, "预览并确认打开一条本地应用预设。", ToolAccess.Write, false);
     internal static readonly ToolMetadata ListDir = new ToolMetadata(FileTools.ListDir, "列出从本地白名单选择的当前目录。", ToolAccess.ReadOnly, false);
     internal static readonly ToolMetadata ReadTextFile = new ToolMetadata(FileTools.ReadText, "预览从本地白名单目录选择的文本文件。", ToolAccess.ReadOnly, false);
-    private static readonly ToolMetadata[] builtIn = { TodayTasks, FocusStatus, StartFocus, CompleteTodo, UpdateTodo, ListTodos, CreateTodo, OpenUrl, OpenApp, ListDir, ReadTextFile };
+    internal static readonly ToolMetadata SearchTextFiles = new ToolMetadata(FileSearchEngine.ToolName, "在本地白名单目录内按关键字搜索文本文件。", ToolAccess.ReadOnly, false);
+    private static readonly ToolMetadata[] builtIn = { TodayTasks, FocusStatus, StartFocus, CompleteTodo, UpdateTodo, ListTodos, CreateTodo, OpenUrl, OpenApp, ListDir, ReadTextFile, SearchTextFiles };
     internal static bool IsBuiltIn(ToolMetadata item) { return Array.IndexOf(builtIn, item) >= 0; }
 
     public ToolMetadata(string name, string description, ToolAccess access, bool canReturnResultToModel)
@@ -216,6 +217,10 @@ internal sealed class AgentTools
             case ToolIntent.ReadTextFile:
                 name = FileTools.ReadText;
                 text = FileTools.ReadIntent;
+                break;
+            case ToolIntent.SearchTextFiles:
+                name = FileSearchEngine.ToolName;
+                text = FileSearchEngine.SearchIntent;
                 break;
             case ToolIntent.OpenUrl:
                 name = LaunchPresets.OpenUrl;

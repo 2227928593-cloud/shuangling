@@ -1,5 +1,17 @@
 # 霜铃一期安全契约
 
+## M7 受控只读能力增补（2026-12-20：`search_text_files`）
+
+以下条款增补第 12 个内置只读工具 `search_text_files`（白名单目录受控关键字检索），前置威胁模型与测试矩阵详见 [M7-file-search-security-review.md](M7-file-search-security-review.md)。后文原一期 11 工具冻结基线保持不变。
+
+| 栏目 | 增补契约与证据 |
+| --- | --- |
+| 入口与权限级别 | 对话精确意图「搜索文件」（带尾缀路径或关键字由本地直接拦截，零模型请求）或折叠区「更多操作 → 搜索白名单文件…」，独立窗口。`ToolAccess.ReadOnly`，`CanReturnResultToModel=false`。 [FileToolUi.cs](../src/FileToolUi.cs) · [FileSearchEngine.cs](../src/Modules/Files/FileSearchEngine.cs) · [AgentTools.cs](../src/AgentTools.cs) |
+| 模型能看到和提议什么 | 仅在线开启搜索窗口时发送固定意图 `"搜索文件"` 与单项目录 `search_text_files`，仅接受空参数 `arguments: {}`；选根、输入关键字、执行搜索、取消与命中预览均为纯本地独立请求，路径/关键字/匹配行永不出网。 |
+| 本地参数与安全边界 | 仅允许 `file-roots.json` 校验通过的本地固定卷绝对目录；严禁 `Directory.EnumerateFiles(..., AllDirectories)`，全程通过 `LocalFileHandles` 祖先句柄链（`CaptureFrame`/`RestoreFrame`）防重解析点/junction/TOCTOU 逃逸；仅扫描 `.txt/.md/.json/.csv/.log`、单硬链接（`SingleLinkLength`）、≤ 1 MiB、严格 UTF-8。 |
+| 有界限额与取消 | 禁用正则（纯字面量 `IndexOf`，关键字 `1..120` 字符禁控制字符）；硬上限：递归深度 `8`、遍历条目 `2000`、扫描文件 `200`、总读字节 `4 MiB`、总命中 `100`（单文件 `10`）、摘要 `120` 字符（保护代理对）、硬超时 `10 秒`。支持取消按钮、切根、关窗立即中止。 |
+| 发布复查、预览与审计 | 结果发布前经 `TryPublishSearch`（复查取消、`file-roots.json` SHA-256 + `ChangeTime`、根句柄身份）与 `agentTools.TryPresent` 原子核验；点击「预览所选文件」走受绑定 `SearchResult.SelectMatch` 与独立 `read_text_file` 权限复查。结果永不入对话历史或长期记忆；沿用六字段匿名审计（零关键字/路径/正文泄露）。 |
+
 ## 当前源码试用版补充（2026-12-12）
 
 以下条款适用于「对话与记忆」中的桌面分析、自主执行、个人工作流和定时任务。后文的冻结基线仅描述旧版单步工具，不能用来判断新入口的权限。

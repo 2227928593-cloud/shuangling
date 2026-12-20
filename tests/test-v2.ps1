@@ -57,6 +57,8 @@ try {
             }
         }
         ./tests/test-ui-navigation.ps1 -Exe $isoExe
+        ./tests/test-file-tools-wpf.ps1 -Exe $isoExe
+        ./tests/test-file-search-wpf.ps1 -Exe $isoExe
         ./tests/test-pin-ocr-wpf.ps1 -Exe $isoExe
     }
 } finally {
