@@ -2,37 +2,38 @@
 
 2026-12-19 · Windows x64 · 面向下一位开发者或 Codex
 
-## 当前交接 · M6 B0～B5 已完成本机离线验收，待决定是否推送触发托管 CI
+## 当前交接 · M6 B0～B5 与托管 CI 全绿收口（2026-12-20）
 
-**从 `shuangling-python-v2` 的当前工作区接手。** 霜铃是 C# WPF 桌宠，负责交互、本地工具、权限审批与执行验证。Python 负责可选规划、本地 MCP、OCR 和 Codex 轮次探针。工程化 B0～B5 与菜单「坐到窗口边缘」选窗修复均已完成本机离线验收并整理提交至本地 `experiment/python-agent-v2`（基线提交 `10db01a`，随后提交 B5 改动），尚未推送远端或合并 `main`。版本区分、常用命令与托管 CI 边界详见 [开发与交付指南](DEVELOPMENT.md)。
+**从 `shuangling-python-v2` 的当前工作区接手。** 霜铃是 C# WPF 桌宠，负责交互、本地工具、权限审批与执行验证。Python 负责可选规划、本地 MCP、OCR 和 Codex 轮次探针。工程化 B0～B5、菜单「坐到窗口边缘」选窗修复、以及 4 项托管 `windows-2022` 跨环境兼容修复均已完成本机与 GitHub Actions 托管 CI 双重验收，并同步对齐至 `experiment/python-agent-v2` 与 `main`。版本区分、常用命令与托管 CI 边界详见 [开发与交付指南](DEVELOPMENT.md)。
 
 ### 当前版本与日常运行实例
 
-- 分支：`experiment/python-agent-v2`（`shuangling-python-v2` 是挂在 `../shuangling/.git` 下的 worktree，**严禁删除 `../shuangling/`**）。
-- **基线提交 `10db01a`**（M6 B0～B4 + 坐窗选边与最大化放置修复）：本地全量 `tests/test-v2.ps1 -Wpf` 通过（Run ID `70f52f75-7eca-4cb2-842c-5fa988adfd63`，隔离 EXE SHA-256 `7403DF70AECBD8254FDF8DD861A55B266B7827B50D9563EA36F276BCD396D25F`，耗时 2m31s），含 `PASS window seat selection, edge placement, full work area, leave and timeout`。`build.ps1 -MSBuild` Release 编译通过。
-- **日常运行实例**：`dist/大肥龙桌宠-V2-00C99469.exe`（完整 SHA-256 `00C994692B49DFA9367BA50C3164445365783FA8D5B7F654F514592C6D1098A8`）。2026-12-19 晚完成切换并更新 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\大肥龙桌宠` 为该 EXE 加 `--login`；2026-12-20 早核实**全系统仅此 1 个启动项**，且自然登录已单实例拉起（PID `11400`，带 `--login`）。旧版 `BA3AD653`、`ABDE522E`、`FE264BB0`、`2F2152AB`、`5B97AB76` 与同目录配置完整保留。
+- 分支：`experiment/python-agent-v2` 与 `main` 同步对齐并推送至 `origin`（`shuangling-python-v2` 是挂在 `../shuangling/.git` 下的 worktree，**严禁删除 `../shuangling/`**）。
+- **基线提交 `10db01a`**（M6 B0～B4 + 坐窗选边与最大化放置修复）：本地全量 `tests/test-v2.ps1 -Wpf` 通过（Run ID `70f52f75-7eca-4cb2-842c-5fa988adfd63`，隔离 EXE SHA-256 `7403DF70AECBD8254FDF8DD861A55B266B7827B50D9563EA36F276BCD396D25F`，耗时 2m31s），含 `PASS window seat selection, edge placement, full work area, leave and timeout`。
+- **托管 CI 全绿验收（`71a1dc6`）**：GitHub Actions `Windows offline replay` Run `#17`（ID `50571342836`，https://github.com/2227928593-cloud/shuangling/actions/runs/50571342836 ）在 `windows-2022` 托管 runner 上 **13/13 步骤全部通过**（耗时 `2m 23s`，0 错误，上传工件 `offline-scores` `35.5 KB`），并顺带修复了 cp65001 stdin UTF-8 BOM（`3d0907d`）、Windows Server 15.6ms NTFS `ChangeTime` 刻度（`54604f2`）、.NET 4.8 Targeting Pack 重复 Facade 与 `System.Net.Http 4.0.0.0` 绑定（`d686082`、`71a1dc6`）及确定性图标像素对照。
+- **日常运行实例与 `dist/` 清理**：当前运行与唯一登录自启为 `dist/大肥龙桌宠-V2-00C99469.exe`（完整 SHA-256 `00C994692B49DFA9367BA50C3164445365783FA8D5B7F654F514592C6D1098A8`），2026-12-20 早核实自然登录已单实例拉起（PID `11400`，带 `--login`）。已清理 `dist/` 旧测试残留与 5 个更早回退 EXE（释放 **29.3 MB**），现仅保留 4 项：`大肥龙桌宠-V2-00C99469.exe`、`大肥龙桌宠-V2-BA3AD653.exe`（回退备份）、`companion.json` 与 `agent-audit.log`。
 
 ### 已完成的工程化工作
 
 | 阶段 | 接手时需要知道的变化 |
 |---|---|
 | [B0 / B1](M6-B0-B1.md) | 复现基线，开发构建、测试程序、报告与日常数据分开存放 |
-| [B2](M6-B2.md) | 默认保留 Framework64 csc，可通过 [Shuangling.sln](../Shuangling.sln) 构建 .NET Framework 4.8 程序 |
+| [B2](M6-B2.md) | 默认保留 Framework64 csc，可通过 [Shuangling.sln](../Shuangling.sln) 构建 .NET Framework 4.8 程序（已兼容有/无 4.8 Targeting Pack 两类机器） |
 | [B3](M6-B3.md) | 固定 Python 解释器、三个入口和支持的目录布局。8 项直接依赖、76 项锁定依赖。任意自定义目录不会向上搜索 Python |
 | [B4](M6-B4.md) | 统一测试编译清单，增加独立逻辑入口。路径、截图与 OCR、Codex 状态三组分别做过回退演练。留出评测仅在测试编译时启用计量代码 |
-| [B5](M6-B5.md) | `test-v2.ps1` 支持 `-RunId`；`test-build-parity.ps1` 兼容 PS 5.1 & 7+；新增 `prepare-release.ps1`（白名单 + `BUILD_METADATA.json` + `SHA256SUMS.txt`）、`test-release-package.ps1`、`summarize-ci.ps1` 与 [DEVELOPMENT.md](DEVELOPMENT.md)；升级 [offline.yml](../.github/workflows/offline.yml) 并完成干净源码副本复现 |
+| [B5](M6-B5.md) | `test-v2.ps1` 支持 `-RunId`；`test-build-parity.ps1` 兼容 PS 5.1 & 7+；新增 `prepare-release.ps1`（白名单 + `BUILD_METADATA.json` + `SHA256SUMS.txt`）、`test-release-package.ps1`、`summarize-ci.ps1` 与 [DEVELOPMENT.md](DEVELOPMENT.md)；升级 [offline.yml](../.github/workflows/offline.yml)，完成干净副本复现与 GitHub Actions `windows-2022` 首次全绿实跑（Run `#17`） |
 
-### B5 干净副本复现与验收证据
+### B5 验收证据摘要
 
-- 干净源码副本（226 文件，不含 `.git/`、`dist/`、`.venv/`）离线复用本机 `.venv`，Run ID `2f55922a-f23c-47e0-8c4a-6d6a16b31dbf`（耗时 2m11s，退出码 `0`）：
-  - Legacy `csc` SHA-256：`6B45B6C3EF13DFC5F8F8DF3B543885D046EB39B315CDA586E6666D1AB9840BFC`
-  - MSBuild Release SHA-256：`8F03314CC3767A0BAF2B0AECDC97A4C4674A380427C1ECB9B8D511E88CACDF82`
-  - `test-build-parity.ps1`（PS 5.1）、`check_environment.py`（8/76）、`pip check`、Benchmark `100/100`（`benchmark.json` SHA-256 `B27D7B4A042D0572C3FD34793512BA67E893CB011664B579EC376AE53EC30DEF`）、Holdout B/B2/B3、发布包 17 项白名单与 `SHA256SUMS.txt`、`test-release-package.ps1` 全部通过；未生成 `dist/`。
-- 主工作区验证 `test-release-package.ps1` 与 `prepare-release.ps1 -MSBuild` 通过（正确记录 `source: "git"`, `branch: "experiment/python-agent-v2"`, `commit: "10db01a"`）。详情见 [M6-B5.md](M6-B5.md)。
+- **干净源码副本**（226 文件，不含 `.git/`、`dist/`、`.venv/`，Run ID `2f55922a-f23c-47e0-8c4a-6d6a16b31dbf`，耗时 2m11s，退出码 `0`）：`csc`（`6B45B6C3`）/ `MSBuild`（`8F03314C`）契约对照、Benchmark `100/100`（`benchmark.json` SHA-256 `B27D7B4A042D0572C3FD34793512BA67E893CB011664B579EC376AE53EC30DEF`）、Holdout B/B2/B3、17 项发布包白名单与 `SHA256SUMS.txt` 全过，未生成 `dist/`。
+- **托管 CI**（Run `#17` / `50571342836` @ `71a1dc6`）：全新联网 `.venv` 安装 + 非 WPF 离线回归 + MSBuild 对照 + 三套 Holdout + 发布包核验 + `dist/` 零写入检查全过（`2m 23s`，`offline-scores` `35.5 KB`）。详情见 [M6-B5.md](M6-B5.md)。
 
-### 仍待处理与边界
+### 仍待处理与后续候选方向
 
-1. **推送与托管 CI 实跑**：当前 B0～B5 提交仅在本地 `experiment/python-agent-v2`，尚未推送远端或合并 `main`，新版 `.github/workflows/offline.yml` 尚未在 GitHub Actions `windows-2022` runner 上实际运行。
+1. **新功能/架构方向（均按需立项）**：
+   - 新增受控只读能力（如白名单目录关键字检索或新的本地只读 MCP，须先写安全评审再动手）；
+   - 继续将 `src/` 顶层其余文件按领域迁入 `src/Modules/`，或评估 .NET 8 LTS 迁移兼容性；
+   - 推进情景/语义记忆治理或桌宠日常体验打磨（若需在日常版纳入 `3d0907d` 的 cp65001 stdin BOM 修复，可按需重新构建并切换日常 EXE）。
 2. **实机体验与自然样本**：`00C99469` 的 `Alt+S` 纯净贴图/联动与「坐到窗口边缘」日常手测；Codex 轮次监测仍缺自然失败（0/5）、中断（0/3）与勿扰期结束样本；审批提醒保持关闭。
 3. **环境/权限受限未验项**：文件和程序符号链接、映射盘仍缺实测；真实付费模型评测暂停，历史 32,768 Token 预留未结算。下方历史记录如有冲突，以本节为准。
 
