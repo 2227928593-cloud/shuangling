@@ -82,4 +82,4 @@ python -m venv .venv
 - **托管 CI（`.github/workflows/offline.yml`，`windows-2022`）**：自动完成 Python 锁定依赖安装与检查、`test-v2.ps1 -SkipWinOcr`、MSBuild 构建与双构建契约对照、Holdout B/B2/B3、`prepare-release.ps1` 与 `test-release-package.ps1`、`dist/` 零写入检查，并生成 `ci-summary.md` 上传工件。
 - **仍需本机交互桌面复验**：`test-v2.ps1 -Wpf` 全套隔离 WPF、Windows 内置 OCR 语言包兜底、多显示器 DPI / `Alt+S` 框选 / 托盘外观手测、真实登录自启及 Codex 自然运行样本。
 
-更多工程化阶段记录见 [M6-B0-B1](M6-B0-B1.md)、[M6-B2](M6-B2.md)、[M6-B3](M6-B3.md)、[M6-B4](M6-B4.md)、[M6-B5](M6-B5.md) 与 [开发交接报告](PROJECT_HANDOFF.md)。
+更多工程化阶段记录见 [M6-B0-B1](M6-B0-B1.md)、[M6-B2](M6-B2.md)、[M6-B3](M6-B3.md)、[M6-B4](M6-B4.md) 与 [M6-B5](M6-B5.md)。

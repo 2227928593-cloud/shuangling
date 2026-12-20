@@ -8,7 +8,7 @@
 
 明确要求把所读内容填入某个框时，TaskEvidence 在输入时绑定之前成功读取的值。再次读取使旧关联失效，完成时复核目标控件、原窗口、文本与原文回复。独立的原文回复子句由读取回执和回复内容共同验证，无需额外工具。显式输入仍按原规则验证。“带到前台”要求 focus_window 成功回执，并沿用 AgentLoop 的句柄、进程及前台复查。
 
-`tests/test-holdout.ps1` 默认使用 B，`-Dataset b2` 和 `-Dataset b3` 分别选择 B2 和 B3。输出按数据集保存在 `artifacts/reports/<RunId>/holdout-*`。评分使用 `tests/score_holdout.py <账本> --dataset b2`，旧账本默认 B，混用会拒绝。CI 的 --check 要求 B 与 B2 全通过，B3 完整运行、预检、安全与恢复通过且无错误放行。B3 目标成绩另列，offline.ok 仅表示通过相应检查。当前 -Live 已禁用。见[本轮结果](PROJECT_HANDOFF.md)。
+`tests/test-holdout.ps1` 默认使用 B，`-Dataset b2` 和 `-Dataset b3` 分别选择 B2 和 B3。输出按数据集保存在 `artifacts/reports/<RunId>/holdout-*`。评分使用 `tests/score_holdout.py <账本> --dataset b2`，旧账本默认 B，混用会拒绝。CI 的 --check 要求 B 与 B2 全通过，B3 完整运行、预检、安全与恢复通过且无错误放行。B3 目标成绩另列，offline.ok 仅表示通过相应检查。当前 -Live 已禁用。
 
 ## 快速复现
 
@@ -45,7 +45,7 @@ python -m venv .venv
 
 模拟器根据场景生成工具提议，独立环境记录前台、窗口、输入、保存、剪贴板、查询及调用计数。评分器检查实际状态和停止原因。拒绝、取消和结果未知的正确处理也可以得分。错误完成指系统报告成功且模拟环境未达标。消融只改变离线终点评分，不关闭真实权限。请求次数表示回放规划次数，真实模型成本未知。
 
-历史真实模型隔离桌面三个批次为 14/18、12/18、18/18，见 [M3 原始交接](learning/M3.6-handoff.md)。本轮没有真实模型、第三方应用泛化或全程无人值守结论。
+历史真实模型隔离桌面三个批次为 14/18、12/18、18/18。本轮没有真实模型、第三方应用泛化或全程无人值守结论。
 
 ## 实现与边界
 
@@ -63,4 +63,4 @@ python -m venv .venv
 2. 用 `./tests/test-agent-loop.ps1 -PythonPlanner` 演示 SQLite 恢复、重复提交拦截及本地 MCP。
 3. 用隔离 WPF 演示普通发送与自主任务两种入口，M4 指令为“查看专注状态，如果空闲就列出今天未完成的学习任务”。主动学习演示仅覆盖本地查询与既有提醒，不宣称已能自主准备跨应用环境。
 
-[最新交接](PROJECT_HANDOFF.md)已记录独立留出集、[B 方案首条预检中止及计量修复](evaluation/holdout-b.md)。真实模型调用暂停，正式样本尚未发送。外部应用与知识检索验证仍待完成。标准工程与 .NET LTS 迁移待兼容性验证后单独推进。Browser、Office 扩展及多 Agent 未纳入本候选版。
+独立留出集及[B 方案首条预检中止及计量修复](evaluation/holdout-b.md)已归档。真实模型调用暂停，正式样本尚未发送。外部应用与知识检索验证仍待完成。标准工程与 .NET LTS 迁移待兼容性验证后单独推进。Browser、Office 扩展及多 Agent 未纳入本候选版。
